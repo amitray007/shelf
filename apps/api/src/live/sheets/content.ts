@@ -1,4 +1,4 @@
-import { LIVE_PROJECTION_BYTES, LIVE_SNAPSHOT_FILES, type LiveSlotRow } from '@shelf/contracts';
+import { LIVE_PROJECTION_BYTES, LIVE_SNAPSHOT_FILES } from '@shelf/contracts';
 import {
   ArtifactNotFoundError,
   assertLiveSnapshotLimits,
@@ -21,7 +21,7 @@ import {
   type EngineCell,
 } from '@shelf/core/live/sheets';
 import * as Y from 'yjs';
-import { captureSlotRows, parseSlotRows, readLiveBytes, slotPayloadBytes } from '../slots.js';
+import { captureSlotRows, parseSlotRows, readLiveBytes } from '../slots.js';
 import { sheetError } from './operations.js';
 
 export function emptySheetState() {
@@ -68,39 +68,27 @@ async function selectBoundSlots(
   signal: AbortSignal,
 ) {
   const versions = new Map<string, LiveSlotVersion>();
-  let bytes = 0;
   for (const slotName of boundSlotNames(bindings)) {
     signal.throwIfAborted();
     const version = await snapshot.readSlotVersion({ artifactId, slotName });
     if (version === undefined) continue;
-    bytes += slotPayloadBytes(version.payload);
-    assertSheetInputBudget(bytes);
     versions.set(slotName, version);
   }
   return versions;
 }
 
-async function captureBoundSlots(
+function projectBoundSlots(
+  bindings: ReturnType<typeof sheetBindings>,
   versions: ReadonlyMap<string, LiveSlotVersion>,
   reader: ContentReader,
   signal: AbortSignal,
 ) {
-  const captured = new Map<string, LiveSlotRow[] | Buffer>();
-  for (const [slotName, version] of versions) {
-    signal.throwIfAborted();
-    captured.set(slotName, await captureSlotRows(version, reader, signal));
-  }
-  return captured;
-}
-
-function projectCapturedBindings(
-  bindings: ReturnType<typeof sheetBindings>,
-  captured: ReadonlyMap<string, LiveSlotRow[] | Buffer>,
-  signal: AbortSignal,
-) {
   return projectSheetBindings(bindings, async (name) => {
     signal.throwIfAborted();
-    return parseSlotRows(captured.get(name) ?? []);
+    const version = versions.get(name);
+    return version === undefined
+      ? []
+      : parseSlotRows(await captureSlotRows(version, reader, signal));
   }).catch(sheetError);
 }
 
@@ -152,11 +140,15 @@ export async function readWorkingSheet(
     },
     async (selection) => ({
       ...selection,
-      captured: await captureBoundSlots(selection.versions, options.contentReader, signal),
+      overrides: await projectBoundSlots(
+        selection.projection.bindings,
+        selection.versions,
+        options.contentReader,
+        signal,
+      ),
     }),
   );
-  const { captured, versions, projection, cells, inserted } = sheet;
-  const overrides = await projectCapturedBindings(projection.bindings, captured, signal);
+  const { overrides, versions, projection, cells, inserted } = sheet;
   return {
     ...projection,
     cells: sheetInputs(projection.rows, projection.columns, [...cells, ...overrides], inserted),
@@ -182,8 +174,7 @@ export async function readSealedSheet(
   const files = new Map(snapshot?.entries.map((entry) => [entry.path, entry]));
   const content = files.get(LIVE_SNAPSHOT_FILES.content);
   if (content?.kind !== 'file') throw new ShareNotFoundError();
-  let bytes = content.content.byteCount;
-  assertSheetInputBudget(bytes);
+  assertSheetInputBudget(content.content.byteCount);
   const { rows, columns, widths, bindings, cells, bindingValues } = JSON.parse(
     (await readLiveBytes(reader, content.content, signal)).toString('utf8'),
   ) as SealedSheet;
@@ -191,8 +182,7 @@ export async function readSealedSheet(
     return { rows, columns, widths, bindings, cells };
   const index = files.get(LIVE_SNAPSHOT_FILES.slots);
   if (index?.kind !== 'file') throw new ShareNotFoundError();
-  bytes += index.content.byteCount;
-  assertSheetInputBudget(bytes);
+  assertSheetInputBudget(index.content.byteCount);
   const slots = JSON.parse(
     (await readLiveBytes(reader, index.content, signal)).toString('utf8'),
   ) as {
@@ -207,11 +197,10 @@ export async function readSealedSheet(
     if (path === undefined) continue;
     const file = files.get(path);
     if (!path.startsWith('slots/') || file?.kind !== 'file') throw new ShareNotFoundError();
-    bytes += file.content.byteCount;
-    assertSheetInputBudget(bytes);
     sources.set(slot, file.content);
   }
   const projected = await projectSheetBindings(bindings, async (slot) => {
+    signal.throwIfAborted();
     const source = sources.get(slot);
     return source === undefined ? [] : parseSlotRows(await readLiveBytes(reader, source, signal));
   }).catch(sheetError);
@@ -302,11 +291,9 @@ export async function readSheetBindings(
       });
     },
     async (selection) =>
-      selection && {
-        bindings: selection.bindings,
-        captured: await captureBoundSlots(selection.versions, options.contentReader, signal),
-      },
+      selection &&
+      projectBoundSlots(selection.bindings, selection.versions, options.contentReader, signal),
   );
   if (sheet === undefined) return undefined;
-  return [...(await projectCapturedBindings(sheet.bindings, sheet.captured, signal))];
+  return [...sheet];
 }

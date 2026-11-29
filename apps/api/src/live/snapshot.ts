@@ -1,10 +1,11 @@
 import type { LiveRepositories, LiveSnapshotInput, LiveSnapshotSource } from '@shelf/core';
 import { dataTileSlot, readDataDashboard } from '@shelf/core/live/data';
 import { sheetModel } from '@shelf/core/live/sheets';
-import { slideChartSlots } from '@shelf/core/live/slides';
+import { type JSONContent, slideChartSlots } from '@shelf/core/live/slides';
 import { replayYjsState } from '@shelf/core/live/yjs';
 import * as Y from 'yjs';
 import { readDoc } from './content/doc.js';
+import { projectOwnedImages } from './content/images.js';
 import { projectRichText } from './content/rich-text.js';
 import { liveTreeBudget } from './content/tree.js';
 
@@ -78,6 +79,10 @@ export const yjsSnapshotSource: LiveSnapshotSource = {
     try {
       replayYjsState(doc, { state, tail: tail.filter((entry) => entry.sequence <= sequence) });
       const content = yjsProjection(doc, settings.liveType);
+      const assets =
+        settings.liveType === 'doc' || settings.liveType === 'slides'
+          ? projectOwnedImages(doc, content as JSONContent, settings.artifactId)
+          : [];
       const slots: { slotName: string; version: number }[] = [];
       if (slotReader !== undefined) {
         for (const slotName of projectionSlotNames(content)) {
@@ -92,7 +97,7 @@ export const yjsSnapshotSource: LiveSnapshotSource = {
         state: Y.encodeStateAsUpdate(doc),
         content: Buffer.from(JSON.stringify(canonical(content))),
         slots,
-        assets: [],
+        assets,
       };
     } finally {
       doc.destroy();

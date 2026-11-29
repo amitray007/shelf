@@ -37,6 +37,7 @@ export interface SealedDataSource {
 export interface LiveEditorProps {
   readonly sync?: LiveSyncSource;
   readonly sealedSource?: SealedDataSource;
+  readonly shareExportUrl?: string;
   readonly snapshot?: Readonly<Record<string, unknown>>;
   readonly boardLicenseKey?: string;
   readonly onSync?: (state: LiveSyncState) => void;

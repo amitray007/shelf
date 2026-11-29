@@ -439,11 +439,12 @@ Use `tools/list` to discover input schemas and edit examples.
 - `live_lock`, `live_unlock`, `live_restore`, `live_slots_set`, `live_push`
 - `artifacts_list`, `artifacts_show`
 
-`live_create` requires `liveType`. It accepts optional declarations in `slots` and import content
-as `importContent: { format, content }`. Use base64 for XLSX import content.
+`live_create` requires `liveType` and a stable `idempotencyKey`. It accepts optional declarations
+in `slots` and import content as `importContent: { format, content }`. Use base64 for XLSX content.
 `live_edit` takes `operations` and a stable `idempotencyKey`. `live_push` also requires a key.
-For `live_export`, supply the destination as `output` on the MCP server host. It returns the
-absolute path, media type, and byte count. Use `overwrite: true` to replace an existing file.
+For `live_export`, supply the destination as `output` within the MCP server's starting working
+directory. It returns the absolute path, media type, and byte count. Use `overwrite: true` to
+replace an existing file.
 
 ## Idempotency
 

@@ -201,15 +201,7 @@ export function createYjsEngine(options: YjsEngineOptions) {
         }
         context.saved = await track(
           withYjsRoom(room, () =>
-            commitYjsUpdate(
-              room,
-              authority.actorId,
-              update,
-              journal,
-              context.signal,
-              authority.kind === 'human-session',
-              write,
-            ),
+            commitYjsUpdate(room, authority, update, journal, context.signal, write),
           ),
         );
         // A conflicted agent write must never reach the normal Hocuspocus apply path.

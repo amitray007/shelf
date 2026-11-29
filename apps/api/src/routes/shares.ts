@@ -18,6 +18,7 @@ import {
   createProtectedSessionEstablishmentService,
   createShareAccessService,
   createShareResolutionService,
+  type LiveRepositories,
   ShareNotFoundError,
 } from '@shelf/core';
 import { allowTransferCompression } from '@shelf/renderer';
@@ -27,6 +28,8 @@ import { Type } from 'typebox';
 import type { ShelfAppDependencies } from '../app.js';
 import { authenticate } from '../authenticate.js';
 import { contentDisposition, deliverContent } from '../content-delivery.js';
+import { liveExportSender } from '../live/export-route.js';
+import { liveVisitorReadLimiter } from '../live/visitor-limits.js';
 import { liveRevocationsFor } from '../live/revocations.js';
 import { requestCancellationSignal } from '../request-cancellation.js';
 import type { ShareDocumentReader } from '../share-documents.js';
@@ -330,6 +333,7 @@ export async function registerShareRoutes(
   app: FastifyInstance,
   dependencies: ShelfAppDependencies,
   liveLifecycle?: LiveArtifactLifecycleHooks,
+  liveRepositories?: LiveRepositories,
 ): Promise<ShareDocumentReader> {
   app.addContentTypeParser(
     'application/x-www-form-urlencoded',
@@ -448,6 +452,47 @@ export async function registerShareRoutes(
     const token = readViewerSessionCookie(request, shareId);
     if (token === undefined) throw new ShareNotFoundError();
     return protectedAuthority(shareId, token);
+  }
+
+  if (liveRepositories !== undefined) {
+    const sendExport = liveExportSender(app);
+    const limitVisitor = liveVisitorReadLimiter(app, clock);
+    for (const route of ['/shares/:shareId', '/links/:publicCode']) {
+      app.get<{
+        Params: { shareId?: string; publicCode?: string };
+        Querystring: { revisionId?: string };
+      }>(
+        `/api/v1/public${route}/live/export`,
+        { schema: { hide: true, querystring: RevisionSelectionQuerySchema } },
+        async (request, reply) => {
+          if (!limitVisitor(request, reply)) return reply;
+          const { shareId, publicCode } = request.params;
+          const authority =
+            shareId === undefined
+              ? { type: 'public' as const, publicCode: publicCode ?? '' }
+              : protectedCookieAuthority(request, shareId);
+          const { revisionId } = request.query;
+          const signal = requestCancellationSignal(request, reply);
+          const resolved = await resolution({
+            authority,
+            ...(revisionId === undefined ? {} : { revisionId }),
+            signal,
+          });
+          if (resolved.artifact.kind !== 'folder' || resolved.artifact.liveType !== 'slides')
+            throw new ShareNotFoundError();
+          return sendExport(reply, liveRepositories, dependencies, {
+            artifactId: resolved.artifact.artifactId,
+            format: 'html',
+            share: true,
+            revisionId:
+              revisionId !== undefined || resolved.target.mode === 'pinned'
+                ? resolved.revision.revisionId
+                : undefined,
+            signal,
+          });
+        },
+      );
+    }
   }
 
   function issueAuthority(authorization: {

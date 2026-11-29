@@ -1,7 +1,7 @@
 import { getSchema, type JSONContent, Node, mergeAttributes } from '@tiptap/core';
 import type { UniqueID } from '@tiptap/extension-unique-id';
 
-import { liveDocExtensions, MarkdownManager } from '../doc/schema.js';
+import { liveDocExtensions, type LiveImage, MarkdownManager } from '../doc/schema.js';
 import { SlotChartNode } from '../doc/chart-node.js';
 
 export { SlotChartNode as SlideChartNode } from '../doc/chart-node.js';
@@ -51,9 +51,10 @@ const Slide = Node.create({
 export function liveSlidesExtensions(
   ids: Partial<typeof UniqueID.options> = {},
   chart = SlotChartNode,
+  image?: typeof LiveImage,
 ) {
   return [
-    ...liveDocExtensions(ids, chart).map((extension) =>
+    ...liveDocExtensions(ids, chart, image).map((extension) =>
       extension.name === 'starterKit'
         ? extension.configure({ document: false, undoRedo: false })
         : extension,

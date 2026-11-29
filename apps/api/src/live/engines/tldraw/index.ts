@@ -7,7 +7,7 @@ import type { ShelfAppDependencies } from '../../../app.js';
 import type { LiveEngineHandler, LiveFirstMessage } from '../../engines.js';
 import type { LiveRoutesOptions, MintBoardAgentTicket } from '../../routes.js';
 import { connectHeadlessBoardPeer } from './agent-presence.js';
-import { registerBoardAssets } from './assets.js';
+import { registerLiveAssets } from './assets.js';
 import { boardConflict, validateOperations } from './operations.js';
 import { boardPeer } from './presence.js';
 import {
@@ -141,7 +141,7 @@ export function createBoardEngine(
         );
       };
       live.engines.register('tldraw', handler, decode);
-      registerBoardAssets(app, appDependencies, live, dependencies.repositories);
+      registerLiveAssets(app, appDependencies, live, dependencies.repositories, true);
       app.addHook('onClose', close);
     },
     async applyBoardOperations(input) {

@@ -587,7 +587,8 @@ export class BoardRoom {
       .update(JSON.stringify(canonicalJson(operations)))
       .digest('hex');
     return this.#dependencies.repositories.transaction(this.#artifactId, async (repositories) => {
-      if (!(await input.authority.isActive())) throw new AuthorizationDeniedError();
+      if (!(await repositories.isMemberAuthorityActive(input.authority)))
+        throw new AuthorizationDeniedError();
       return repositories.beginOperation({
         ...this.#epoch(),
         actorId,
@@ -615,7 +616,8 @@ export class BoardRoom {
       const result = await this.#dependencies.repositories.transaction(
         this.#artifactId,
         async (repositories) => {
-          if (!(await input.authority.isActive())) throw new AuthorizationDeniedError();
+          if (!(await repositories.isMemberAuthorityActive(input.authority)))
+            throw new AuthorizationDeniedError();
           return this.#saveAgentBatch(repositories, input, operation, steps, final);
         },
       );

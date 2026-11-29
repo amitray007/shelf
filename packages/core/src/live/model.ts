@@ -1,5 +1,6 @@
 import type { LiveRestoreRecords } from './restore/service.js';
 import type { LiveSnapshotRepository } from './sealing/ports.js';
+import type { LiveMemberAuthority } from './tickets/index.js';
 import type { LiveEditMode, LiveSlotDeclaration, LiveSlotRow, LiveType } from '@shelf/contracts';
 
 export interface LiveSettings {
@@ -158,6 +159,19 @@ export interface LiveSlotRepository {
   ): Promise<LiveSlotReference[]>;
 }
 
+export interface LivePreparedImport {
+  state: Uint8Array;
+  register(
+    repository: Pick<LiveRepositories, 'registerLiveAsset'>,
+    key: LiveEpoch,
+  ): Promise<ReadonlySet<string>>;
+  discard(retained: ReadonlySet<string>): Promise<void>;
+  discardAfterFailure(
+    repository: Pick<LiveRepositories, 'transaction'>,
+    artifactId: string,
+  ): Promise<void>;
+}
+
 export interface LiveRepositories
   extends
     LiveSettingsRepository,
@@ -167,6 +181,9 @@ export interface LiveRepositories
     LiveSlotRepository,
     LiveSnapshotRepository,
     LiveRestoreRecords {
+  isMemberAuthorityActive(
+    authority: Pick<LiveMemberAuthority, 'kind' | 'id' | 'installationId' | 'actorId'>,
+  ): Promise<boolean>;
   /** Use the supplied repositories for changes that must commit with the engine update. */
   transaction<Result>(
     artifactId: string,

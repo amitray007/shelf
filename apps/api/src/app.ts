@@ -69,6 +69,7 @@ import { createLiveEngineRegistry } from './live/engines.js';
 import type { BoardEngine } from './live/engines/tldraw/index.js';
 import { liveRevocationsFor } from './live/revocations.js';
 import { type LiveRoutesOptions, registerLiveRoutes } from './live/routes.js';
+import { registerLiveAssets } from './live/engines/tldraw/assets.js';
 import { liveSlotCaptureLimiter } from './live/slot-captures.js';
 import { registerErrorHandler } from './plugins/errors.js';
 import { registerArtifactRoutes } from './routes/artifacts.js';
@@ -323,7 +324,16 @@ export async function createShelfApp(options: CreateShelfAppOptions): Promise<Fa
     options.live?.yjs?.register(live.engines);
     const { mint, mintBoardAgentTicket } = await registerLiveRoutes(app, dependencies, live);
     mintLiveTicket = mint;
-    options.live?.board?.register(app, dependencies, live, mintBoardAgentTicket);
+    if (options.live?.board !== undefined)
+      options.live.board.register(app, dependencies, live, mintBoardAgentTicket);
+    else if (options.liveArtifacts !== undefined)
+      registerLiveAssets(
+        app,
+        dependencies,
+        live,
+        options.liveArtifacts.persistence.repositories,
+        false,
+      );
   }
   if (options.liveArtifacts !== undefined || options.documentLiveRoutes === true) {
     registerLiveArtifactRoutes(
@@ -385,6 +395,7 @@ export async function createShelfApp(options: CreateShelfAppOptions): Promise<Fa
     app,
     dependencies,
     options.liveArtifacts?.lifecycle,
+    options.liveArtifacts?.persistence.repositories,
   );
   await registerCommentRoutes(app, dependencies);
   if (options.dashboardAccess !== undefined) {

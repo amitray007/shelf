@@ -105,7 +105,11 @@ export function useSealedSlotSource(
     const { signal } = controller;
     async function load(url: string) {
       try {
-        const response = await fetch(url, { credentials: 'same-origin', cache: 'no-store', signal });
+        const response = await fetch(url, {
+          credentials: 'same-origin',
+          cache: 'no-store',
+          signal,
+        });
         if (!response.ok) throw new Error('Slot index unavailable.');
         const slots = (await response.json()) as SealedSlot[];
         if (!signal.aborted) setIndex({ path: url, slots: Array.isArray(slots) ? slots : [] });
@@ -231,14 +235,22 @@ export function useSlots(
       const request = routes.get(name);
       if (request !== undefined) void read(name, request);
     }
+    function refresh() {
+      for (const [name, request] of routes) void read(name, request);
+    }
+    function synced({ state }: { state: boolean }) {
+      if (state) refresh();
+    }
     provider?.on('stateless', stateless);
+    provider?.on('synced', synced);
     setSlots((current) => {
       const keysInUse = new Set([...routes].map((entry) => JSON.stringify(entry)));
       return new Map([...current].filter(([key]) => keysInUse.has(key)));
     });
-    for (const [name, request] of routes) void read(name, request);
+    refresh();
     return () => {
       provider?.off('stateless', stateless);
+      provider?.off('synced', synced);
       for (const controller of active.values()) controller.abort();
     };
   }, [paths, provider]);

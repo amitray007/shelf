@@ -262,8 +262,22 @@ describePostgres('tldraw board gateway on PostgreSQL', () => {
         engineVersion: '5.6.2',
         state: emptyBoardSnapshot(),
       });
+      let checkAuthority = async () => true;
       const dependencies = {
-        repositories,
+        repositories: {
+          ...repositories,
+          transaction<Result>(
+            artifact: string,
+            run: Parameters<typeof repositories.transaction<Result>>[1],
+            options?: Parameters<typeof repositories.transaction<Result>>[2],
+          ) {
+            const work = (tx: typeof repositories) =>
+              run({ ...tx, isMemberAuthorityActive: () => checkAuthority() });
+            return options === undefined
+              ? repositories.transaction(artifact, work)
+              : repositories.transaction(artifact, work, options);
+          },
+        },
         grouping,
         now,
         onError: (error: unknown) => errors.push(error),
@@ -816,20 +830,17 @@ describePostgres('tldraw board gateway on PostgreSQL', () => {
         index: 'a3' as never,
       });
       let authorityChecks = 0;
+      checkAuthority = async () => {
+        authorityChecks += 1;
+        if (authorityChecks === 2) {
+          committing.resolve(undefined);
+          await commitAllowed.promise;
+        }
+        return true;
+      };
       const startPaced = viewer.events.length;
       const paced = board.applyBoardOperations({
         ...op,
-        authority: {
-          ...op.authority,
-          async isActive() {
-            authorityChecks += 1;
-            if (authorityChecks === 2) {
-              committing.resolve(undefined);
-              await commitAllowed.promise;
-            }
-            return true;
-          },
-        },
         idempotencyKey: 'paced-shapes',
         operations: [
           {

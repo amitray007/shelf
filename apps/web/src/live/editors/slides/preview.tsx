@@ -85,8 +85,12 @@ export function slideExportUrl(artifactId: string, format: 'html' | 'pptx', revi
   return `/api/v1/live/artifacts/${encodeURIComponent(artifactId)}/export?${query}`;
 }
 
-export async function downloadSlideExport(artifactId: string, format: 'html' | 'pptx') {
-  const response = await fetch(slideExportUrl(artifactId, format), {
+export async function downloadSlideExport(
+  artifactId: string,
+  format: 'html' | 'pptx',
+  url = slideExportUrl(artifactId, format),
+) {
+  const response = await fetch(url, {
     credentials: 'same-origin',
     cache: 'no-store',
   });

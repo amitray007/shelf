@@ -12,6 +12,7 @@ import {
   type SealedContent,
 } from '@shelf/core';
 import { Ajv, type ValidateFunction } from 'ajv';
+import type { liveSlotCaptureLimiter } from './slot-captures.js';
 
 const schemaValidator = new Ajv({ addUsedSchema: false, ownProperties: true });
 const MAX_CACHED_SCHEMAS = 128;
@@ -213,6 +214,7 @@ interface SlotPushDependencies {
   repositories: LiveRepositories;
   contentReader: ContentReader;
   contentStore: ContentStore;
+  captureSlots: ReturnType<typeof liveSlotCaptureLimiter>;
   writableEpoch(repositories: LiveRepositories): Promise<number>;
   reportCleanupError(error: unknown): void;
 }
@@ -263,7 +265,8 @@ export async function pushLiveSlot(
 
   async function attempt() {
     signal.throwIfAborted();
-    const previous = slot.mode === 'append' ? await captureAppendBase() : undefined;
+    const previous =
+      slot.mode === 'append' ? await dependencies.captureSlots(captureAppendBase) : undefined;
     signal.throwIfAborted();
     const combined = previous === undefined ? rows : [...parseSlotRows(previous.rows), ...rows];
     enforceRowCap(combined.length);

@@ -4,12 +4,12 @@ import {
   createReadRevisionService,
   type LiveRepositories,
 } from '@shelf/core';
+import { liveImageNodes } from '@shelf/core/live/doc';
 import type { JSONContent } from '@shelf/core/live/slides';
 import { imageSize } from 'image-size';
 
 import type { ShelfAppDependencies } from '../app.js';
 import type { AuthenticationContext } from '../authenticate.js';
-import { boardAssetUrl } from './engines/tldraw/snapshot.js';
 
 const imageFormats = new Map<string, ExportImage['type']>([
   ['image/png', 'png'],
@@ -51,11 +51,28 @@ export function imageLabel({ attrs }: JSONContent): string {
   return label ? `${label} (${src})` : src;
 }
 
+function sameOriginImage(src: string, origin: string | undefined) {
+  if (origin === undefined) return undefined;
+  const url = URL.parse(src, origin);
+  return url?.origin === origin && !url.username && !url.password ? url : undefined;
+}
+
+function revisionImage(url: URL) {
+  return /^\/api\/v1\/revisions\/(rev_[A-Za-z0-9_-]{22})\/(content|preview|tree\/content(?:\/preview)?)$/u.exec(
+    url.pathname,
+  );
+}
+
+export function isShelfRevisionImage(src: string, origin: string) {
+  const url = sameOriginImage(src, origin);
+  return url !== undefined && revisionImage(url) !== null;
+}
+
 export function resolveShelfExportImage(
   dependencies: Pick<ShelfAppDependencies, 'authorizer' | 'revisionRepository' | 'contentReader'>,
   repositories: Pick<LiveRepositories, 'getSettings' | 'readLiveAsset'>,
   origin: string | undefined,
-  actor: AuthenticationContext,
+  actor: Pick<AuthenticationContext, 'actorId' | 'installationId'>,
   signal: AbortSignal,
 ): ResolveExportImage {
   const readRevision = createReadRevisionService(dependencies);
@@ -65,13 +82,9 @@ export function resolveShelfExportImage(
   });
   const scope = { ...actor, signal };
   return async (src) => {
-    const url = origin === undefined ? undefined : URL.parse(src, origin);
-    if (url === undefined || url === null || url.origin !== origin || url.username || url.password)
-      return undefined;
-    const revision =
-      /^\/api\/v1\/revisions\/(rev_[A-Za-z0-9_-]{22})\/(content|preview|tree\/content(?:\/preview)?)$/u.exec(
-        url.pathname,
-      );
+    const url = sameOriginImage(src, origin);
+    if (url === undefined) return undefined;
+    const revision = revisionImage(url);
     const revisionId = revision?.[1];
     if (revisionId !== undefined) {
       const path = url.searchParams.get('path');
@@ -81,17 +94,12 @@ export function resolveShelfExportImage(
           : readEntry({ ...scope, revisionId, path })
         : readRevision({ ...scope, revisionId });
     }
-    const board = /^\/api\/v1\/live\/(art_[A-Za-z0-9_-]{22})\/assets\/([a-f0-9]{64})$/u.exec(
+    const asset = /^\/api\/v1\/live\/(art_[A-Za-z0-9_-]{22})\/assets\/([a-f0-9]{64})$/u.exec(
       url.pathname,
     );
-    const artifactId = board?.[1];
-    const name = board?.[2];
-    if (
-      artifactId === undefined ||
-      name === undefined ||
-      boardAssetUrl(artifactId, name) !== url.pathname
-    )
-      return undefined;
+    const artifactId = asset?.[1];
+    const name = asset?.[2];
+    if (artifactId === undefined || name === undefined) return undefined;
     const artifact = await dependencies.revisionRepository.findArtifactIdentity(artifactId);
     if (artifact?.installationId !== actor.installationId) return undefined;
     await dependencies.authorizer.authorize(
@@ -102,7 +110,7 @@ export function resolveShelfExportImage(
       },
       signal,
     );
-    if ((await repositories.getSettings(artifactId))?.liveType !== 'board') return undefined;
+    if ((await repositories.getSettings(artifactId)) === undefined) return undefined;
     const file = await repositories.readLiveAsset(artifactId, `assets/${name}`);
     if (file === undefined) return undefined;
     return {
@@ -121,7 +129,7 @@ function measuredImage(mediaType: string, data: Buffer, docx: boolean): ExportIm
     return { data, mediaType, type, width: size.width, height: size.height };
 }
 
-async function loadImage(
+export async function loadExportImage(
   src: string,
   limit: number,
   docx: boolean,
@@ -148,11 +156,6 @@ async function loadImage(
   return offset === bytes.length ? measuredImage(mediaType, bytes, docx) : undefined;
 }
 
-function* imageNodes(node: JSONContent): Generator<JSONContent> {
-  if (node.type === 'image') yield node;
-  for (const child of node.content ?? []) yield* imageNodes(child);
-}
-
 export async function collectExportImages(
   document: JSONContent,
   options: { resolveImage?: ResolveExportImage; signal: AbortSignal; bytes: number; docx: boolean },
@@ -161,13 +164,13 @@ export async function collectExportImages(
   const sources = new Map<string, ExportImage | undefined>();
   const { signal } = options;
   let remaining = options.bytes;
-  for (const node of imageNodes(document)) {
+  for (const node of liveImageNodes(document)) {
     if (remaining <= 0) break;
     signal.throwIfAborted();
     const src = node.attrs?.src;
     if (typeof src !== 'string') continue;
     if (!sources.has(src) && sources.size < MAX_IMAGE_SOURCES) {
-      const image = await loadImage(
+      const image = await loadExportImage(
         src,
         Math.min(MAX_IMAGE_BYTES, remaining),
         options.docx,
