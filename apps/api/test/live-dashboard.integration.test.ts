@@ -42,10 +42,25 @@ const skipReason = !adminUrl
     ? undefined
     : 'install Chromium and WebKit to run';
 
-it.skipIf(Boolean(skipReason)).each(['dashboard', 'data'])(
+const suites = {
+  dashboard: {
+    config: 'src/dashboard/testing/playwright.config.ts',
+    password: 'dashboard-test-password',
+  },
+  data: {
+    config: 'src/live/editors/data/testing/playwright.config.ts',
+    password: 'data-browser-fixture-password',
+  },
+  'slides charts': {
+    config: 'src/live/editors/slides/testing/playwright-charts.config.ts',
+    password: 'slides-browser-fixture-password',
+  },
+} as const;
+
+it.skipIf(Boolean(skipReason)).each(Object.keys(suites) as (keyof typeof suites)[])(
   `%s browser proof in Chromium and WebKit${skipReason ? ` (skipped: ${skipReason})` : ''}`,
   async (suite) => {
-    const charts = suite === 'data';
+    const fixture = suites[suite];
     const { createShelfServer: createBuiltServer } = await import('../dist/server.js');
     const { loadShelfServerConfig } = await import('../dist/server-config.js');
     const directory = await mkdtemp(join(tmpdir(), 'shelf-live-dashboard-'));
@@ -53,7 +68,7 @@ it.skipIf(Boolean(skipReason)).each(['dashboard', 'data'])(
     const url = new URL(adminUrl as string);
     const admin = new Pool({ connectionString: url.href });
     url.pathname = `/${database}`;
-    const port = charts ? 43891 : await availablePort();
+    const port = suite === 'slides charts' ? 43891 : await availablePort();
     const origin = `http://127.0.0.1:${port}`;
     const env = {
       ...process.env,
@@ -69,6 +84,8 @@ it.skipIf(Boolean(skipReason)).each(['dashboard', 'data'])(
       SHELF_TLDRAW_LICENSE_KEY: '',
       SHELF_LIVE_SHEETS: 'false',
       SHELF_LIVE_DASHBOARD_ORIGIN: origin,
+      SHELF_TEST_DATA_ORIGIN: origin,
+      SHELF_DATA_DIR: join(directory, 'cli-data'),
       SHELF_CONFIG_DIR: join(directory, 'cli'),
     };
     const runAdmin = (args: string[]) =>
@@ -78,11 +95,7 @@ it.skipIf(Boolean(skipReason)).each(['dashboard', 'data'])(
       await admin.query(`create database ${database}`);
       await runAdmin(['migrate']);
       const password = join(directory, 'owner-password');
-      await writeFile(
-        password,
-        charts ? 'slides-browser-fixture-password' : 'dashboard-test-password',
-        { mode: 0o600 },
-      );
+      await writeFile(password, fixture.password, { mode: 0o600 });
       await runAdmin([
         'owner',
         'bootstrap',
@@ -106,16 +119,13 @@ it.skipIf(Boolean(skipReason)).each(['dashboard', 'data'])(
         },
       );
       await server.start();
-      const config = charts
-        ? 'src/live/editors/slides/testing/playwright-charts.config.ts'
-        : 'src/dashboard/testing/playwright.config.ts';
       const browserEnv: NodeJS.ProcessEnv = { ...env };
-      if (charts) {
+      if (suite !== 'dashboard') {
         const { stdout } = await runAdmin([
           'credential',
           'issue',
           '--name',
-          'Charts fixture',
+          `${suite} browser fixture`,
           '--grant',
           'workspace-main:live.edit',
           '--grant',
@@ -142,7 +152,7 @@ it.skipIf(Boolean(skipReason)).each(['dashboard', 'data'])(
           { cwd, env: browserEnv },
         );
       }
-      const playwright = spawn('pnpm', ['exec', 'playwright', 'test', '--config', config], {
+      const playwright = spawn('pnpm', ['exec', 'playwright', 'test', '--config', fixture.config], {
         cwd: join(cwd, 'apps/web'),
         env: browserEnv,
         stdio: 'inherit',

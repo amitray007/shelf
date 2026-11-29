@@ -8,7 +8,7 @@ import axe from 'axe-core';
 
 const exec = promisify(execFile);
 const cwd = resolve(import.meta.dirname, '../../../../../../..');
-const origin = 'http://127.0.0.1:43982';
+const origin = process.env.SHELF_TEST_DATA_ORIGIN ?? 'http://127.0.0.1:43982';
 const headers = { authorization: `Bearer ${process.env.SHELF_TOKEN ?? ''}` };
 const reportDir = join(cwd, 'apps/web/test-results/live-data');
 

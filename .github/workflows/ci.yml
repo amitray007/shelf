@@ -58,7 +58,9 @@ jobs:
       - run: pnpm install --frozen-lockfile
       # Workspace packages resolve through their dist entry points.
       - run: pnpm build
-      - run: pnpm test --maxWorkers=1
+      - run: |
+          : "${SHELF_TEST_POSTGRES_URL:?Set SHELF_TEST_POSTGRES_URL for PostgreSQL tests}"
+          pnpm test --maxWorkers=1
         env:
           SHELF_TEST_POSTGRES_URL: postgresql://postgres:postgres@localhost:5432/postgres
       - run: pnpm test:streaming-memory

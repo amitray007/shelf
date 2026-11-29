@@ -35,19 +35,21 @@ function run(args, env = process.env) {
   return result.status === 0;
 }
 
+function runDashboardFixture(name) {
+  return run([
+    '-w',
+    'test',
+    'apps/api/test/live-dashboard.integration.test.ts',
+    '-t',
+    `^${name} browser proof`,
+  ]);
+}
+
 async function runSuite(name) {
   if (name === 'board') {
     return run(['-w', 'test', 'apps/web/src/live/editors/board/testing/board.browser.test.mjs']);
   }
-  if (name === 'dashboard' || name === 'data') {
-    return run([
-      '-w',
-      'test',
-      'apps/api/test/live-dashboard.integration.test.ts',
-      '-t',
-      `^${name} browser proof`,
-    ]);
-  }
+  if (name === 'dashboard' || name === 'data') return runDashboardFixture(name);
   const [config, fixture, prefix] = suites[name];
   const args = ['exec', 'playwright', 'test', '--config', config];
   const env = { ...process.env, SHELF_BROWSER_PREBUILT: '1' };
@@ -59,7 +61,8 @@ async function runSuite(name) {
   url.pathname = `/${database}`;
   try {
     await pool.query(`create database ${database}`);
-    return run(args, { ...env, [`SHELF_TEST_LIVE_${fixture}_DATABASE`]: url.href });
+    const passed = run(args, { ...env, [`SHELF_TEST_LIVE_${fixture}_DATABASE`]: url.href });
+    return name === 'slides' ? runDashboardFixture('slides charts') && passed : passed;
   } finally {
     try {
       await pool.query(`drop database if exists ${database} with (force)`);
