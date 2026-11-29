@@ -1,0 +1,127 @@
+.sheet-editor {
+  display: grid;
+  gap: 0.5rem;
+  min-width: 0;
+  color: var(--text);
+}
+
+.sheet-tools,
+.sheet-formula {
+  display: flex;
+  align-items: center;
+  gap: 0.5rem;
+}
+
+.sheet-tools input {
+  width: 5rem;
+}
+
+.sheet-formula {
+  font-family: 'Geist Mono Variable', ui-monospace, monospace;
+}
+
+.sheet-formula > span:first-child {
+  min-width: 3.5rem;
+  text-align: center;
+}
+
+.sheet-formula input {
+  flex: 1;
+}
+
+.sheet-tools input,
+.sheet-formula input {
+  min-width: 0;
+  padding: 0.25rem 0.5rem;
+  border: 1px solid var(--color-kumo-line);
+  border-radius: 0.25rem;
+  background: var(--color-kumo-base);
+}
+
+.sheet-viewport {
+  position: relative;
+  height: clamp(18rem, 65dvh, 56rem);
+  overflow: auto;
+  border: 1px solid var(--color-kumo-line);
+  background: var(--color-kumo-base);
+}
+
+.sheet-grid {
+  width: var(--sheet-width);
+  height: var(--sheet-height);
+  position: relative;
+  font-size: 0.8125rem;
+}
+
+.sheet-head {
+  height: var(--sheet-height);
+  position: sticky;
+  top: 0;
+  z-index: 3;
+  background: var(--color-kumo-elevated);
+  color: var(--text-subtle);
+  text-align: center;
+}
+
+.sheet-row {
+  top: var(--sheet-top);
+  height: var(--sheet-height);
+  position: absolute;
+  inset-inline: 0;
+}
+
+.sheet-row-number,
+.sheet-corner {
+  width: var(--sheet-width);
+  position: sticky;
+  left: 0;
+  z-index: 2;
+  height: 100%;
+  border: 1px solid var(--color-kumo-line);
+  background: var(--color-kumo-elevated);
+  color: var(--text-subtle);
+  text-align: center;
+}
+
+.sheet-cell {
+  left: var(--sheet-left);
+  width: var(--sheet-width);
+  position: absolute;
+  inset-block: 0;
+  padding: 0.125rem 0.375rem;
+  border-inline-end: 1px solid var(--color-kumo-line);
+  border-block-end: 1px solid var(--color-kumo-line);
+}
+
+.sheet-cell > span:first-child {
+  display: block;
+  overflow: hidden;
+  text-overflow: ellipsis;
+  white-space: nowrap;
+}
+
+.sheet-cell[data-bound='true'],
+.sheet-cell[aria-selected='true'] {
+  background: var(--color-kumo-elevated);
+}
+
+.sheet-cell[data-active='true'] {
+  outline: 1px solid var(--color-kumo-brand);
+  outline-offset: -1px;
+}
+
+.sheet-cursor {
+  position: absolute;
+  z-index: 1;
+  top: 100%;
+  left: 0;
+  width: max-content;
+  max-width: 14rem;
+  overflow: hidden;
+  padding-inline: 0.25rem;
+  background: var(--color-kumo-brand);
+  color: var(--text-light);
+  text-overflow: ellipsis;
+  white-space: nowrap;
+  pointer-events: none;
+}

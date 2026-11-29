@@ -38,6 +38,8 @@ export async function liveArtifactLoader({
     artifact.workspaceId !== workspaceId ||
     !('liveType' in artifact) ||
     !isLiveType(artifact.liveType) ||
+    (params.sheetEditor !== undefined &&
+      (params.sheetEditor !== 'sheet' || artifact.liveType !== 'sheet')) ||
     !('name' in artifact) ||
     typeof artifact.name !== 'string'
   ) {
@@ -56,7 +58,8 @@ export function LiveArtifactRoute() {
     artifact.liveType === 'doc' ||
     artifact.liveType === 'board' ||
     artifact.liveType === 'data' ||
-    artifact.liveType === 'slides';
+    artifact.liveType === 'slides' ||
+    artifact.liveType === 'sheet';
   return (
     <LiveViewer
       {...artifact}

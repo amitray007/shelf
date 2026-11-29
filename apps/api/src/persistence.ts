@@ -24,6 +24,7 @@ import {
 } from '@shelf/storage';
 
 import { emptyBoardSnapshot } from './live/engines/tldraw/snapshot.js';
+import { emptySheetState } from './live/sheets/content.js';
 import { liveSnapshotSource } from './live/snapshot.js';
 
 export interface ShelfPersistenceConfig {
@@ -78,7 +79,12 @@ export function createShelfPersistence(
           contentStore: contentStorage,
           contentReader: contentStorage,
         }),
-      (liveType) => (liveType === 'board' ? emptyBoardSnapshot() : new Uint8Array()),
+      (liveType) =>
+        liveType === 'board'
+          ? emptyBoardSnapshot()
+          : liveType === 'sheet'
+            ? emptySheetState()
+            : new Uint8Array(),
     ),
     contentStore: contentStorage,
     contentReader: contentStorage,

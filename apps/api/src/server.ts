@@ -26,6 +26,8 @@ import { createBoardContentAdapter } from './live/content/board.js';
 import { createLiveContentRegistry } from './live/content/registry.js';
 import { createDataAdapter } from './live/data/adapter.js';
 import { createDocAdapter } from './live/edits/doc-adapter.js';
+import { createSheetAdapter } from './live/sheets/adapter.js';
+import { createSheetSnapshotSource, readSheetBindings } from './live/sheets/content.js';
 import { createSlidesAdapter } from './live/slides/adapter.js';
 import { createYjsEngine } from './live/engines/yjs/index.js';
 import { liveSnapshotSource } from './live/snapshot.js';
@@ -219,7 +221,20 @@ export async function createShelfServer(
     const engines = live?.engines ?? createLiveEngineRegistry();
     const repositories = persistence.liveRepositories;
     const now = () => new Date();
-    const sealer = createLiveSealer({ ...persistence, source: liveSnapshotSource });
+    const sheets = createSheetSnapshotSource({
+      repositories,
+      contentReader: persistence.contentReader,
+    });
+    const sealer = createLiveSealer({
+      ...persistence,
+      source: {
+        snapshot(input) {
+          return (input.settings.liveType === 'sheet' ? sheets : liveSnapshotSource).snapshot(
+            input,
+          );
+        },
+      },
+    });
     const reportError = (error: unknown) =>
       app?.log.error({ err: error }, 'Shelf live commit follow-up failed.');
     const grouping = createLiveGroupingService({
@@ -263,6 +278,10 @@ export async function createShelfServer(
     const content = createLiveContentRegistry();
     content.register('doc', createDocAdapter(yjsContent));
     content.register('data', createDataAdapter(yjsContent));
+    content.register(
+      'sheet',
+      createSheetAdapter({ ...yjsContent, contentReader: persistence.contentReader }),
+    );
     content.register('slides', createSlidesAdapter(yjsContent));
     if (board !== undefined) content.register('board', createBoardContentAdapter(repositories));
     const restore = createLiveRestoreService({
@@ -288,6 +307,12 @@ export async function createShelfServer(
         },
         origin,
         engines,
+        sheetBindings: (artifactId, epoch) =>
+          readSheetBindings(
+            { repositories, contentReader: persistence.contentReader },
+            artifactId,
+            epoch,
+          ),
         ...(board === undefined ? {} : { board }),
         artifacts:
           live?.artifacts ??

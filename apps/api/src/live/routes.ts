@@ -31,6 +31,7 @@ import { readViewerSessionCookie } from '../routes/shares.js';
 import { createLiveAccessPolicy } from './access.js';
 import type { LiveEngine } from './engines.js';
 import { type LiveAdmissions, registerLiveGateway } from './gateway.js';
+import type { readSheetBindings } from './sheets/content.js';
 import { liveRevocationsFor } from './revocations.js';
 
 export interface LiveRoutesOptions {
@@ -41,6 +42,7 @@ export interface LiveRoutesOptions {
   artifacts: LiveArtifactAccessReader;
   preAuthConnectionLimit?: number;
   visitorTicketsPerMinute?: number;
+  sheetBindings?: (artifactId: string, epoch: number) => ReturnType<typeof readSheetBindings>;
 }
 
 export type MintBoardAgentTicket = (
@@ -263,6 +265,76 @@ export async function registerLiveRoutes(
       );
     },
   );
+  const sheetBindings = options.sheetBindings;
+  if (sheetBindings !== undefined) {
+    const bindings = async (
+      artifactId: string,
+      authority: LiveAuthority,
+      request: FastifyRequest,
+      reply: FastifyReply,
+    ) => {
+      void reply.header('Cache-Control', 'no-store');
+      const access = await policy.authorize(
+        { artifactId, engine: 'yjs', permission: 'view' },
+        authority,
+        requestCancellationSignal(request, reply),
+      );
+      if (!access) throw new ShareNotFoundError();
+      const cells = await sheetBindings(artifactId, access.epoch);
+      if (!cells) throw new ShareNotFoundError();
+      return { cells };
+    };
+    app.get<{ Params: { id: string } }>(
+      '/api/v1/live/artifacts/:id/sheet-bindings',
+      { schema: { hide: true } },
+      async (request, reply) => {
+        const authority = await dependencies.authenticator.authenticateLive?.(request);
+        if (!authority) throw new AuthenticationRequiredError();
+        return bindings(request.params.id, authority, request, reply);
+      },
+    );
+    app.get<{ Params: { shareId: string } }>(
+      '/api/v1/public/shares/:shareId/live/sheet-bindings',
+      { schema: { hide: true } },
+      async (request, reply) => {
+        const { shareId } = request.params;
+        const cookie = readViewerSessionCookie(request, shareId);
+        const session =
+          cookie === undefined
+            ? undefined
+            : dependencies.viewerSessionTokenCodec.verify(cookie, { shareId, now: clock() });
+        if (!session) throw new ShareNotFoundError();
+        const share = await dependencies.shareRepository.findShare(shareId);
+        if (!share) throw new ShareNotFoundError();
+        return bindings(
+          share.artifactId,
+          {
+            kind: 'protected-session',
+            shareId,
+            sessionId: session.sessionId,
+            expiresAt: Date.parse(session.accessExpiresAt),
+          },
+          request,
+          reply,
+        );
+      },
+    );
+    app.get<{ Params: { selector: string } }>(
+      '/api/v1/public/shares/by-selector/:selector/live/sheet-bindings',
+      { schema: { hide: true } },
+      async (request, reply) => {
+        const { selector } = request.params;
+        const share = await dependencies.shareRepository.findShareByPublicCode(selector);
+        if (!share) throw new ShareNotFoundError();
+        return bindings(
+          share.artifactId,
+          { kind: 'public', shareId: share.shareId, selector },
+          request,
+          reply,
+        );
+      },
+    );
+  }
   const mintBoardAgentTicket: MintBoardAgentTicket = async (artifactId, epoch, authority, name) => {
     const input = { artifactId, engine: 'tldraw', permission: 'edit' } as const;
     if (authority.kind !== 'access-credential') return undefined;

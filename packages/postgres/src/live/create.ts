@@ -25,7 +25,11 @@ export function createPostgresLiveArtifacts(
 ) {
   return {
     repositories: createPostgresLiveRepositories(database),
-    async create(input: CreateInput, actor: { installationId: string; actorId: string }) {
+    async create(
+      input: CreateInput,
+      actor: { installationId: string; actorId: string },
+      importedState?: Uint8Array,
+    ) {
       if (initialSeal === undefined) {
         throw new ShelfCoreError(
           'SERVICE_UNAVAILABLE',
@@ -60,7 +64,7 @@ export function createPostgresLiveArtifacts(
           liveType,
           editMode: 'open',
           engineVersion: 'v1',
-          state: initialState(liveType),
+          state: importedState ?? initialState(liveType),
         });
         for (const slot of slots) await repositories.declareSlot({ ...slot, artifactId });
         const { revisionId } = await initialSeal(transaction).sealInitial({

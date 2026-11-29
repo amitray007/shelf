@@ -9,7 +9,7 @@ export async function readSlidesContent(
   settings: Parameters<typeof yjsSnapshotSource.snapshot>[0]['settings'],
   format: NonNullable<LiveContentQuery['format']>,
 ): Promise<LiveContentResult> {
-  if (format === 'tldr')
+  if (format !== 'json' && format !== 'markdown')
     throw new ShelfCoreError('INVALID_REQUEST', 'Slides support json and markdown.', {
       retryable: false,
     });

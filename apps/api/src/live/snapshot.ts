@@ -5,6 +5,7 @@ import { replayYjsState } from '@shelf/core/live/yjs';
 import * as Y from 'yjs';
 import { readDoc } from './content/doc.js';
 
+import { createSheetSnapshotSource } from './sheets/content.js';
 import { boardSnapshotSource } from './engines/tldraw/snapshot.js';
 
 function prosemirror(node: Y.XmlElement | Y.XmlText): unknown[] {
@@ -99,6 +100,7 @@ export const yjsSnapshotSource: LiveSnapshotSource = {
 
 export const liveSnapshotSource: LiveSnapshotSource = {
   snapshot(input) {
+    if (input.settings.liveType === 'sheet') return createSheetSnapshotSource().snapshot(input);
     const source = input.settings.liveType === 'board' ? boardSnapshotSource : yjsSnapshotSource;
     return source.snapshot(input);
   },

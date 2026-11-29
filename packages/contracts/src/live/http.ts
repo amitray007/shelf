@@ -13,6 +13,7 @@ import {
   LiveDataOperationSchema,
   LiveDocOperationSchema,
   LiveSlidesOperationSchema,
+  LiveSheetOperationSchema,
 } from './operations.js';
 import {
   LiveIdempotencyKeySchema,
@@ -46,7 +47,10 @@ export const LiveCreateRequestSchema = Type.Object(
     description: publisherText,
     importContent: Type.Optional(
       Type.Object(
-        { format: Type.Literal('markdown'), content: Type.String() },
+        {
+          format: Type.Union([Type.Literal('markdown'), Type.Literal('csv'), Type.Literal('xlsx')]),
+          content: Type.String({ maxLength: 10 * 1024 * 1024 }),
+        },
         { additionalProperties },
       ),
     ),
@@ -70,7 +74,13 @@ export const LiveCreateResultSchema = Type.Object(
 export const LiveContentQuerySchema = Type.Object(
   {
     format: Type.Optional(
-      Type.Union([Type.Literal('json'), Type.Literal('markdown'), Type.Literal('tldr')]),
+      Type.Union([
+        Type.Literal('json'),
+        Type.Literal('markdown'),
+        Type.Literal('tldr'),
+        Type.Literal('csv'),
+        Type.Literal('xlsx'),
+      ]),
     ),
   },
   { additionalProperties },
@@ -83,6 +93,14 @@ export const LiveContentResultSchema = Type.Union([
   ),
   Type.Object(
     { ...version, format: Type.Literal('markdown'), content: Type.String() },
+    { additionalProperties },
+  ),
+  Type.Object(
+    { ...version, format: Type.Literal('csv'), content: Type.String() },
+    { additionalProperties },
+  ),
+  Type.Object(
+    { ...version, format: Type.Literal('xlsx'), content: Type.String() },
     { additionalProperties },
   ),
   Type.Object(
@@ -113,6 +131,7 @@ function edits<Kind extends string, Operation extends TSchema>(
 export const LiveEditRequestSchema = Type.Union([
   edits('doc', LiveDocOperationSchema),
   edits('slides', LiveSlidesOperationSchema),
+  edits('sheet', LiveSheetOperationSchema),
   edits('data', LiveDataOperationSchema),
   edits('board', LiveBoardOperationSchema),
 ]);

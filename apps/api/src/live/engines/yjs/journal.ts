@@ -7,6 +7,8 @@ import type {
   LiveSettings,
 } from '@shelf/core';
 import { ShelfCoreError } from '@shelf/core';
+import { validateSheetTransition } from '@shelf/core/live/sheets';
+import { sheetError } from '../../sheets/operations.js';
 import { planYjsAgentUpdate, replayYjsState, validateYjsUpdate } from '@shelf/core/live/yjs';
 import * as Y from 'yjs';
 
@@ -197,7 +199,17 @@ export async function commitYjsUpdate(
       : planYjsAgentUpdate(document, agent.steps);
   if (plan.update.byteLength > UPDATE_LIMIT) throw new Error('The Yjs update is too large.');
   const conflicted = !plan.planned;
-  const update = conflicted ? undefined : validateYjsUpdate(document, plan.update);
+  const validate =
+    settings.liveType === 'sheet'
+      ? (candidate: Y.Doc) => {
+          try {
+            validateSheetTransition(document, candidate, human);
+          } catch (error) {
+            sheetError(error);
+          }
+        }
+      : undefined;
+  const update = conflicted ? undefined : validateYjsUpdate(document, plan.update, validate);
   const changed = update !== undefined;
   if (!changed && agent === undefined) {
     return isEmptyYjsUpdate(bytes) ? undefined : room.sequence;

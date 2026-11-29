@@ -46,6 +46,7 @@ import type { ShelfAppDependencies } from '../app.js';
 import { authenticate, type AuthenticationContext } from '../authenticate.js';
 import { requestCancellationSignal } from '../request-cancellation.js';
 import type { LiveContentRegistry } from './content/registry.js';
+import { importSheet } from './sheets/import.js';
 import type { registerLiveRoutes } from './routes.js';
 import { readSlotRows, registerDataSlotRoutes } from './data/routes.js';
 import { registerSlidesExportRoute } from './slides/export-route.js';
@@ -61,7 +62,11 @@ import {
 
 export interface LiveArtifactPersistence {
   repositories: LiveRepositories;
-  create(input: LiveCreateRequest, actor: AuthenticationContext): Promise<LiveSettings>;
+  create(
+    input: LiveCreateRequest,
+    actor: AuthenticationContext,
+    importedState?: Uint8Array,
+  ): Promise<LiveSettings>;
 }
 
 export interface LiveArtifactHttpOptions {
@@ -141,6 +146,7 @@ export function registerLiveArtifactRoutes(
   app.post<{ Body: LiveCreateRequest }>(
     base,
     {
+      bodyLimit: 11 * 1024 * 1024,
       schema: {
         operationId: 'createLiveArtifactV1',
         body: LiveCreateRequestSchema,
@@ -167,8 +173,9 @@ export function registerLiveArtifactRoutes(
         throw unavailable('Live boards require a tldraw license key.');
       if (input.liveType === 'sheet' && options?.sheetsEnabled !== true)
         throw unavailable('Live sheets are disabled.');
-      if (input.importContent !== undefined)
-        throw unavailable('Live imports require an engine adapter.');
+      const imported = input.importContent;
+      if (imported && (input.liveType !== 'sheet' || imported.format === 'markdown'))
+        throw unavailable('This import format is unavailable for the selected live type.');
       const names = new Set<string>();
       for (const slot of input.slots ?? []) {
         if (names.has(slot.slotName))
@@ -176,7 +183,11 @@ export function registerLiveArtifactRoutes(
         names.add(slot.slotName);
         validateSlotSettings(slot);
       }
-      const state = await persistence().create(input, actor);
+      const importedState =
+        imported && imported.format !== 'markdown'
+          ? await importSheet(imported.format, imported.content)
+          : undefined;
+      const state = await persistence().create(input, actor, importedState);
       return reply.code(201).send({
         ...version(state.artifactId),
         workspaceId: input.workspaceId,

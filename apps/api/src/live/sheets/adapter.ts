@@ -1,0 +1,107 @@
+import type { ContentReader, LiveRepositories } from '@shelf/core';
+import { ArtifactNotFoundError, ShelfCoreError } from '@shelf/core';
+import { replayYjsState } from '@shelf/core/live/yjs';
+import * as Y from 'yjs';
+
+import { withCommittedDocument } from '../content/doc.js';
+import type { LiveContentAdapter } from '../content/registry.js';
+import type { YjsAgentSessionInput } from '../engines/yjs/agent.js';
+import { projectSheet, sheetCsv } from './content.js';
+import { evaluateSheet } from './evaluation.js';
+import { invalidSheet, prepareSheetOperations } from './operations.js';
+
+export function createSheetAdapter(options: {
+  repositories: LiveRepositories;
+  contentReader: ContentReader;
+  runAgentSession(input: YjsAgentSessionInput): Promise<import('@shelf/core').LiveEditOperation>;
+  origin: string;
+  loopbackUrl(): string;
+}): LiveContentAdapter {
+  return {
+    async read(settings, format) {
+      if (format !== 'json' && format !== 'csv' && format !== 'xlsx')
+        return invalidSheet('Sheets support json, csv and xlsx.');
+      const { artifactId } = settings;
+      const committed = await options.repositories.readState(artifactId);
+      if (!committed || committed.state.epoch !== settings.epoch) throw new ArtifactNotFoundError();
+      const doc = new Y.Doc();
+      try {
+        replayYjsState(doc, committed);
+        const { overrides: _overrides, ...sheet } = await projectSheet(doc, artifactId, options);
+        if (format === 'xlsx') {
+          const bytes = await evaluateSheet<Uint8Array>({ kind: 'export', inputs: sheet.cells });
+          return {
+            apiVersion: 'v1',
+            artifactId,
+            format,
+            content: Buffer.from(bytes).toString('base64'),
+          };
+        }
+        const values = sheet.cells.length
+          ? await evaluateSheet<string[]>({ kind: 'evaluate', inputs: sheet.cells })
+          : [];
+        const cells = sheet.cells.map((cell, index) => ({ ...cell, value: values[index] ?? '' }));
+        if (format === 'csv')
+          return { apiVersion: 'v1', artifactId, format, content: sheetCsv(cells) };
+        return { apiVersion: 'v1', artifactId, format, content: { ...sheet, cells } };
+      } finally {
+        doc.destroy();
+      }
+    },
+    async edit(context, request) {
+      if (request.liveType !== 'sheet' || request.idempotencyKey === undefined)
+        return invalidSheet('Sheet edits require an idempotency key.');
+      const { artifactId, epoch } = context.settings;
+      const operations = prepareSheetOperations(request, context.actorId);
+      const input = {
+        artifactId,
+        epoch,
+        actorId: context.actorId,
+        idempotencyKey: request.idempotencyKey,
+        requestHash: operations.requestHash,
+      };
+      const previous = await options.repositories.transaction(artifactId, (transaction) =>
+        transaction.beginOperation({
+          ...input,
+          async preparePlan() {
+            for (const op of request.operations) {
+              if (op.op !== 'bindRange') continue;
+              if (!(await transaction.getSlot({ artifactId, slotName: op.slot })))
+                invalidSheet('Declare the data slot before binding a range.');
+            }
+            return withCommittedDocument(transaction, artifactId, operations.plan);
+          },
+        }),
+      );
+      if (previous.status === 'conflict' || (previous.status === 'pending' && !previous.plan))
+        throw new ShelfCoreError(
+          'LIVE_EDIT_CONFLICT',
+          'A target cell or range changed during the edit.',
+          {
+            retryable: false,
+            committedProgress: previous.committedProgress,
+          },
+        );
+      const operation =
+        previous.status === 'complete'
+          ? previous
+          : await options.runAgentSession({
+              ...input,
+              steps: operations.steps(previous.plan ?? []),
+              name: await context.actorName(),
+              status: request.status ?? 'Editing the sheet',
+              origin: options.origin,
+              loopbackUrl: options.loopbackUrl(),
+              mintTicket: context.mintTicket,
+              signal: context.signal,
+            });
+      return {
+        apiVersion: 'v1',
+        artifactId,
+        epoch,
+        committedProgress: operation.committedProgress,
+        committedSequence: operation.committedSequence ?? 0,
+      };
+    },
+  };
+}

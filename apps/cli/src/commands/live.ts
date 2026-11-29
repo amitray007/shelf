@@ -1,6 +1,6 @@
 import { createHash } from 'node:crypto';
 import { openAsBlob } from 'node:fs';
-import { resolve } from 'node:path';
+import { extname, resolve } from 'node:path';
 import {
   LIVE_LIMITS,
   LiveCheckpointResultSchema,
@@ -90,7 +90,7 @@ async function setEditMode(options: ArtifactOptions, editMode: LiveEditMode, run
 
 async function readLive(
   options: ArtifactOptions,
-  format: 'json' | 'markdown',
+  format: 'json' | 'markdown' | 'csv' | 'xlsx',
   runtime: CliRuntime,
 ) {
   const path = `${artifactPath(options.artifact)}/content?format=${format}`;
@@ -101,6 +101,22 @@ async function readLive(
     LiveContentResultSchema,
     runtime.fetch,
   );
+}
+
+async function readSheetImport(path: string, type: string) {
+  const extension = extname(path).toLowerCase();
+  if (type !== 'sheet' || (extension !== '.csv' && extension !== '.xlsx'))
+    throw usageFailure('Use --from with a CSV or XLSX file and --type sheet.');
+  let file: Blob;
+  try {
+    file = await openAsBlob(path);
+  } catch {
+    throw usageFailure('The sheet import must be a readable file.');
+  }
+  if (file.size > 7 * 1024 * 1024) throw usageFailure('The sheet import exceeds 7 MiB.');
+  return extension === '.csv'
+    ? { format: 'csv', content: await file.text() }
+    : { format: 'xlsx', content: Buffer.from(await file.arrayBuffer()).toString('base64') };
 }
 
 export function registerLiveCommands(
@@ -114,6 +130,7 @@ export function registerLiveCommands(
     .requiredOption('--type <type>', 'doc, sheet, slides, data, or board')
     .requiredOption('--title <title>', 'artifact title')
     .requiredOption('--description <description>', 'artifact description')
+    .option('--from <file>', 'import a CSV or XLSX file into a sheet')
     .option('--slots <file>', 'JSON array of slot declarations')
     .action(
       async (
@@ -122,6 +139,7 @@ export function registerLiveCommands(
           title: string;
           description: string;
           slots?: string;
+          from?: string;
         },
       ) => {
         const context = await resolveWorkspaceContext(options, runtime);
@@ -130,6 +148,9 @@ export function registerLiveCommands(
           liveType: options.type,
           title: options.title,
           description: options.description,
+          ...(options.from === undefined
+            ? {}
+            : { importContent: await readSheetImport(options.from, options.type) }),
           ...(options.slots === undefined ? {} : { slots: await readJson(options.slots) }),
         };
         if (!Value.Check(LiveCreateRequestSchema, body))
@@ -146,16 +167,16 @@ export function registerLiveCommands(
     );
 
   withArtifact(live.command('read').description('Read working live artifact content'))
-    .requiredOption('--format <format>', 'markdown or json')
+    .requiredOption('--format <format>', 'markdown, json or csv')
     .action(async (options: ArtifactOptions & { format: string }) => {
-      if (options.format !== 'json' && options.format !== 'markdown')
-        throw usageFailure('The read format must be json or markdown.');
+      if (options.format !== 'json' && options.format !== 'markdown' && options.format !== 'csv')
+        throw usageFailure('The read format must be json, markdown or csv.');
       finish(await readLive(options, options.format, runtime));
     });
 
   withArtifact(live.command('edit').description('Apply typed operations to a live artifact'))
     .requiredOption('--ops <file>', 'JSON array of live edit operations')
-    .option('--type <type>', 'doc or data', 'doc')
+    .option('--type <type>', 'doc, data or sheet', 'doc')
     .option('--status <text>', 'status displayed to viewers')
     .option('--idempotency-key <key>', 'stable operation key for retries')
     .action(
@@ -237,7 +258,7 @@ export function registerLiveCommands(
   );
 
   withArtifact(live.command('export').description('Export a live artifact'))
-    .requiredOption('--format <format>', 'markdown, docx or pptx')
+    .requiredOption('--format <format>', 'markdown, docx, pptx, csv or xlsx')
     .requiredOption('--output <path>', 'destination file')
     .option('--overwrite', 'replace an existing output file')
     .action(
@@ -245,8 +266,8 @@ export function registerLiveCommands(
         options: ArtifactOptions & { format: string; output: string; overwrite?: boolean },
       ) => {
         const { format, output, overwrite } = options;
-        if (format !== 'markdown' && format !== 'docx' && format !== 'pptx')
-          throw usageFailure('The export format must be markdown, docx or pptx.');
+        if (!['markdown', 'docx', 'pptx', 'csv', 'xlsx'].includes(format))
+          throw usageFailure('The export format must be markdown, docx, pptx, csv or xlsx.');
         finish(
           await downloadToPath(
             {
@@ -260,17 +281,13 @@ export function registerLiveCommands(
                 const context = await resolveRemoteContext(options, runtime);
                 return downloadLivePptx(context, options.artifact, runtime.fetch);
               }
-              const result = await readLive(
-                options,
-                format === 'docx' ? 'json' : 'markdown',
-                runtime,
-              );
+              const result = await readLive(options, format === 'docx' ? 'json' : format, runtime);
               let bytes: Uint8Array;
               if (format === 'docx' && result.format === 'json') {
                 const { exportDocx } = await import('./live-docx.js');
                 bytes = await exportDocx(result.content);
-              } else if (format === 'markdown' && result.format === 'markdown') {
-                bytes = Buffer.from(result.content, 'utf8');
+              } else if (format !== 'docx' && result.format === format) {
+                bytes = Buffer.from(result.content, format === 'xlsx' ? 'base64' : 'utf8');
               } else {
                 throw failure('INTERNAL_ERROR', 'Shelf returned a different document format.');
               }
@@ -284,7 +301,11 @@ export function registerLiveCommands(
                 mediaType:
                   format === 'docx'
                     ? 'application/vnd.openxmlformats-officedocument.wordprocessingml.document'
-                    : 'text/markdown',
+                    : format === 'xlsx'
+                      ? 'application/vnd.openxmlformats-officedocument.spreadsheetml.sheet'
+                      : format === 'csv'
+                        ? 'text/csv'
+                        : 'text/markdown',
                 byteCount: bytes.byteLength,
                 entityTag: null,
               };
