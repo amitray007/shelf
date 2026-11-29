@@ -359,7 +359,7 @@ export async function createShelfApp(options: CreateShelfAppOptions): Promise<Fa
   app.addSchema(InlineContentSchema);
   await registerPublishRoute(app, dependencies, limits);
   await registerFolderRoutes(app, dependencies);
-  await registerArtifactRoutes(app, dependencies);
+  await registerArtifactRoutes(app, dependencies, options.liveArtifacts?.persistence.repositories);
   await registerRevisionRoutes(app, dependencies);
   const shareReader = await registerShareRoutes(app, dependencies);
   await registerCommentRoutes(app, dependencies);
@@ -378,7 +378,12 @@ export async function createShelfApp(options: CreateShelfAppOptions): Promise<Fa
       settings: options.htmlPreviewSettings,
     });
   }
-  registerPublicConfigRoute(app, options.rendererPublicOrigin, options.tldrawLicenseKey);
+  registerPublicConfigRoute(
+    app,
+    options.rendererPublicOrigin,
+    options.tldrawLicenseKey,
+    options.liveArtifacts?.sheetsEnabled,
+  );
   app.get('/llms.txt', { schema: { hide: true } }, async (_request, reply) =>
     reply
       .header('Cache-Control', 'no-store')

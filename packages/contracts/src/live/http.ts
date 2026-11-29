@@ -1,4 +1,5 @@
 import { type Static, type TSchema, Type } from 'typebox';
+import { Check } from 'typebox/value';
 
 import {
   OpaqueArtifactIdSchema,
@@ -179,3 +180,11 @@ export const LiveRestoreResultSchema = Type.Object(
   { additionalProperties },
 );
 export type LiveRestoreRequest = Static<typeof LiveRestoreRequestSchema>;
+
+export function isLiveArtifactSettings(value: unknown): value is LiveCreateResult {
+  return Check(LiveCreateResultSchema, value);
+}
+
+export function isLiveEditModeResult(value: unknown): value is LiveEditModeResult {
+  return Check(LiveEditModeResultSchema, value);
+}

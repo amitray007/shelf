@@ -19658,6 +19658,14 @@
           },
           {
             "schema": {
+              "type": "boolean"
+            },
+            "in": "query",
+            "name": "includeLiveGroups",
+            "required": false
+          },
+          {
+            "schema": {
               "type": "string",
               "pattern": "^art_[A-Za-z0-9_-]{22}$"
             },
@@ -20151,6 +20159,52 @@
                             "additionalProperties": false
                           }
                         ]
+                      },
+                      "maxItems": 100
+                    },
+                    "liveGroups": {
+                      "type": "array",
+                      "items": {
+                        "type": "object",
+                        "required": ["revisionId", "contributors", "steps"],
+                        "properties": {
+                          "revisionId": {
+                            "type": "string",
+                            "pattern": "^rev_[A-Za-z0-9_-]{22}$",
+                            "description": "Opaque revision identifier containing 128 bits of entropy."
+                          },
+                          "contributors": {
+                            "type": "array",
+                            "items": {
+                              "type": "string"
+                            }
+                          },
+                          "steps": {
+                            "type": "array",
+                            "items": {
+                              "type": "object",
+                              "required": ["stepId", "actorId", "startedAt", "endedAt"],
+                              "properties": {
+                                "stepId": {
+                                  "type": "string"
+                                },
+                                "actorId": {
+                                  "type": "string"
+                                },
+                                "startedAt": {
+                                  "type": "string",
+                                  "pattern": "^\\d{4}-\\d{2}-\\d{2}T\\d{2}:\\d{2}:\\d{2}\\.\\d{3}Z$"
+                                },
+                                "endedAt": {
+                                  "type": "string",
+                                  "pattern": "^\\d{4}-\\d{2}-\\d{2}T\\d{2}:\\d{2}:\\d{2}\\.\\d{3}Z$"
+                                }
+                              },
+                              "additionalProperties": false
+                            }
+                          }
+                        },
+                        "additionalProperties": false
                       },
                       "maxItems": 100
                     },
@@ -30289,9 +30343,18 @@
               "application/json": {
                 "schema": {
                   "type": "object",
-                  "required": ["boardsEnabled", "tldrawLicenseKey", "apiVersion", "rendererOrigin"],
+                  "required": [
+                    "boardsEnabled",
+                    "sheetsEnabled",
+                    "tldrawLicenseKey",
+                    "apiVersion",
+                    "rendererOrigin"
+                  ],
                   "properties": {
                     "boardsEnabled": {
+                      "type": "boolean"
+                    },
+                    "sheetsEnabled": {
                       "type": "boolean"
                     },
                     "tldrawLicenseKey": {

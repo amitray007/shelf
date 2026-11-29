@@ -35,6 +35,10 @@ import {
   isErrorEnvelope,
   isFolderTreePage,
   isHtmlPreviewSettings,
+  isLiveArtifactSettings,
+  isLiveEditModeResult,
+  type LiveCreateRequest,
+  type LiveEditMode,
   isRestoreResult,
   isShareCreateResult,
   isSharePage,
@@ -238,8 +242,10 @@ export async function loadArtifactHistory(
   order: 'newest' | 'oldest',
   cursor?: string,
   signal?: AbortSignal,
+  includeLiveGroups = false,
 ): Promise<ArtifactRevisionPage> {
   const query = new URLSearchParams({ limit: '100', order });
+  if (includeLiveGroups) query.set('includeLiveGroups', 'true');
   if (cursor !== undefined) query.set('cursor', cursor);
   const value = await requestJson(
     `/api/v1/artifacts/${encodeURIComponent(artifactId)}/revisions?${query}`,
@@ -790,4 +796,62 @@ export async function revokeDashboardCredential(
     throw new DashboardApiError('INVALID_RESPONSE', 'Shelf returned an invalid response.');
   }
   return value;
+}
+
+const liveArtifactsPath = '/api/v1/live/artifacts';
+
+export async function loadLiveFeatureFlags(signal: AbortSignal) {
+  const value = await requestJson('/api/v1/public/config', { signal });
+  if (typeof value !== 'object' || value === null) {
+    throw new DashboardApiError('INVALID_RESPONSE', 'Shelf returned an invalid response.');
+  }
+  return {
+    boardsEnabled: 'boardsEnabled' in value && value.boardsEnabled === true,
+    sheetsEnabled: 'sheetsEnabled' in value && value.sheetsEnabled === true,
+  };
+}
+
+export async function createLiveArtifact(input: LiveCreateRequest) {
+  const value = await requestJson(liveArtifactsPath, jsonRequest('POST', input));
+  if (
+    !isLiveArtifactSettings(value) ||
+    value.workspaceId !== input.workspaceId ||
+    value.liveType !== input.liveType
+  ) {
+    throw new DashboardApiError('INVALID_RESPONSE', 'Shelf returned an invalid response.');
+  }
+  return value;
+}
+
+export async function loadLiveEditMode(artifactId: string, signal: AbortSignal) {
+  const value = await requestJson(
+    `${liveArtifactsPath}/${encodeURIComponent(artifactId)}/settings`,
+    { signal },
+  );
+  if (!isLiveArtifactSettings(value) || value.artifactId !== artifactId) {
+    throw new DashboardApiError('INVALID_RESPONSE', 'Shelf returned an invalid response.');
+  }
+  return value.editMode;
+}
+
+export async function setLiveEditMode(artifactId: string, editMode: LiveEditMode) {
+  const value = await requestJson(
+    `${liveArtifactsPath}/${encodeURIComponent(artifactId)}/edit-mode`,
+    jsonRequest('POST', { editMode }),
+  );
+  if (!isLiveEditModeResult(value) || value.artifactId !== artifactId) {
+    throw new DashboardApiError('INVALID_RESPONSE', 'Shelf returned an invalid response.');
+  }
+  return value.editMode;
+}
+
+export async function restoreLiveArtifact(
+  artifactId: string,
+  revisionId: string,
+  idempotencyKey: string,
+): Promise<void> {
+  await requestJson(
+    `${liveArtifactsPath}/${encodeURIComponent(artifactId)}/restore`,
+    jsonRequest('POST', { revisionId, idempotencyKey }),
+  );
 }
