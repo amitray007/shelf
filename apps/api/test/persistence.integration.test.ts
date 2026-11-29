@@ -65,17 +65,7 @@ const describePostgres = adminConnectionString === undefined ? describe.skip : d
 
 describePostgres('PostgreSQL with local content storage', () => {
   it('replays a publish and delivers its bytes after the complete data plane restarts', async () => {
-    const firstPersistence = persistence();
-    await firstPersistence.migrate();
-    const firstApp = await createShelfApp({
-      authenticator: {
-        async authenticate() {
-          return { installationId: 'installation-main', actorId: 'actor-agent' };
-        },
-      },
-      authorizer: { async authorize() {} },
-      ...firstPersistence,
-    });
+    const { app: firstApp, dataPlane: firstPersistence } = await openDataPlane(true);
     const body = multipart();
     let firstArtifactId: string;
     let firstRevisionId: string;
@@ -98,16 +88,7 @@ describePostgres('PostgreSQL with local content storage', () => {
       await closeDataPlane(firstApp, firstPersistence);
     }
 
-    const restartedPersistence = persistence();
-    const restartedApp = await createShelfApp({
-      authenticator: {
-        async authenticate() {
-          return { installationId: 'installation-main', actorId: 'actor-agent' };
-        },
-      },
-      authorizer: { async authorize() {} },
-      ...restartedPersistence,
-    });
+    const { app: restartedApp, dataPlane: restartedPersistence } = await openDataPlane(false);
     try {
       const replay = await restartedApp.inject({
         method: 'POST',
@@ -227,7 +208,35 @@ describePostgres('PostgreSQL with local content storage', () => {
   });
 });
 
+async function openDataPlane(migrate: boolean) {
+  const dataPlane = persistence();
+  try {
+    if (migrate) await dataPlane.migrate();
+    const app = await createShelfApp({
+      authenticator: {
+        async authenticate() {
+          return { installationId: 'installation-main', actorId: 'actor-agent' };
+        },
+      },
+      authorizer: { async authorize() {} },
+      contentStore: dataPlane.contentStore,
+      contentReader: dataPlane.contentReader,
+      revisionRepository: dataPlane.revisionRepository,
+      shareRepository: dataPlane.shareRepository,
+      artifactDeletionRepository: dataPlane.artifactDeletionRepository,
+      commentRepository: dataPlane.commentRepository,
+    });
+    return { app, dataPlane };
+  } catch (error) {
+    await dataPlane.close();
+    throw error;
+  }
+}
+
 async function closeDataPlane(app: FastifyInstance, dataPlane: ShelfPersistence): Promise<void> {
-  await app.close();
-  await dataPlane.close();
+  try {
+    await app.close();
+  } finally {
+    await dataPlane.close();
+  }
 }
