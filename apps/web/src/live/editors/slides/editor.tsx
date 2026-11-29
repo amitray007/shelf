@@ -5,7 +5,6 @@ import {
   liveSlidesSchema,
   liveSlidesExtensions,
   liveSlidesField,
-  slideLayouts,
   slideChartSlots,
   type SlideLayout,
 } from '@shelf/core/live/slides';
@@ -24,9 +23,20 @@ import type { LiveEditorModule, LiveEditorProps, LiveSyncState } from '../../edi
 import { editor as placeholder } from '../../placeholder-editor.js';
 import { renderLiveCaret } from '../doc/caret.js';
 import '../doc/editor.css';
-import { DocToolbar } from '../doc/toolbar.js';
-import { PinnedDeck, SlideChartExtension, SlideSlots, useSlideSlots } from './chart.js';
-import { downloadDeck, SlidePreview } from './preview.js';
+import { Button } from '@cloudflare/kumo/components/button';
+import { CaretLeftIcon } from '@phosphor-icons/react/CaretLeft';
+import { CaretRightIcon } from '@phosphor-icons/react/CaretRight';
+import { XIcon } from '@phosphor-icons/react/X';
+import { Modal } from '../../../dashboard/dialogs.js';
+import {
+  ActiveChartSlide,
+  PinnedDeck,
+  SlideChartExtension,
+  SlideSlots,
+  useSlideSlots,
+} from './chart.js';
+import { downloadDeck, downloadPptx, SlideFrame, SlidePreview } from './preview.js';
+import { DeckToolbar } from './toolbar.js';
 import './editor.css';
 
 interface Slide {
@@ -35,15 +45,6 @@ interface Slide {
   node: ProseMirrorNode;
   position: number;
 }
-
-const layoutNames: Record<SlideLayout, string> = {
-  title: 'Title',
-  'title-and-body': 'Title and body',
-  'two-column': 'Two columns',
-  image: 'Image',
-  chart: 'Chart',
-  section: 'Section',
-};
 
 function readSlides(doc: ProseMirrorNode): Slide[] {
   const slides: Slide[] = [];
@@ -190,11 +191,12 @@ function SlideList({
             }}
           >
             <span className="slides-number">{index + 1}</span>
-            <span className="slides-thumbnail" aria-hidden>
-              <strong>{slide.node.firstChild?.textContent || 'Untitled'}</strong>
-              <span>{slide.node.maybeChild(1)?.textContent}</span>
-            </span>
           </button>
+          <div className="slides-thumbnail" inert aria-hidden="true">
+            <SlideFrame>
+              <SlidePreview node={slide.node} />
+            </SlideFrame>
+          </div>
         </li>
       ))}
     </ol>
@@ -233,8 +235,8 @@ function Deck({
   const [exportError, setExportError] = useState(false);
   const pane = useRef<HTMLDialogElement>(null);
   const present = useRef<HTMLButtonElement>(null);
-  const exit = useRef<HTMLButtonElement>(null);
-  const [toolbarHeight, setToolbarHeight] = useState(0);
+  const [deleteId, setDeleteId] = useState<string>();
+  const cancelDelete = useRef<HTMLButtonElement>(null);
   const selected = slides.find((slide) => slide.id === selection) ?? slides[0];
   const selectedId = selected?.id;
 
@@ -256,13 +258,9 @@ function Deck({
     if (!dialog || !selected) return;
     setPresenting(true);
     dialog.showModal();
-    exit.current?.focus();
-    if (dialog.requestFullscreen) void dialog.requestFullscreen().catch(() => undefined);
   }
 
   function stopPresentation() {
-    if (document.fullscreenElement === pane.current)
-      void document.exitFullscreen().catch(() => undefined);
     setPresenting(false);
     present.current?.focus();
   }
@@ -273,121 +271,138 @@ function Deck({
     if (next) setSelection(next.id);
   }
 
+  function exportDeck(download: () => Promise<void>) {
+    setExportError(false);
+    void download().catch(() => setExportError(true));
+  }
+
+  const deleteTarget = slides.find((slide) => slide.id === deleteId);
+  function confirmDelete() {
+    const target = readSlides(editor.state.doc).find((slide) => slide.id === deleteId);
+    if (target && editor.isEditable)
+      editor.view.dispatch(
+        editor.state.tr
+          .delete(target.position, target.position + target.node.nodeSize)
+          .setMeta(deckCommand, true),
+      );
+    setDeleteId(undefined);
+  }
+
   return (
-    <div className="slides-deck">
-      <div className="slides-actions">
-        {editable && (
-          <button type="button" onClick={() => addSlide(editor, setSelection)}>
-            Add slide
-          </button>
+    <SlideSlots.Provider value={slots}>
+      <div className="slides-deck">
+        <DeckToolbar
+          editor={editor}
+          editable={editable}
+          layout={selected?.layout}
+          add={() => addSlide(editor, setSelection)}
+          remove={() => setDeleteId(selectedId)}
+          changeLayout={(layout) => {
+            const current = readSlides(editor.state.doc).find((slide) => slide.id === selectedId);
+            if (current && editor.isEditable)
+              editor.view.dispatch(
+                editor.state.tr.setNodeAttribute(current.position, 'layout', layout),
+              );
+          }}
+          present={startPresentation}
+          presentButton={present}
+          exportHtml={() => exportDeck(() => downloadDeck(slides.map(({ node }) => node)))}
+          exportPptx={
+            source?.kind === 'member' ? () => exportDeck(() => downloadPptx(artifactId)) : undefined
+          }
+        />
+        {exportError && (
+          <output className="slides-export-error">Could not export this deck.</output>
         )}
-        {editable && selected && (
-          <>
-            <label>
-              Layout
-              <select
-                value={selected.layout}
-                onChange={(event) => {
-                  const layout = event.currentTarget.value;
-                  if (isSlideLayout(layout))
-                    editor.view.dispatch(
-                      editor.state.tr.setNodeAttribute(selected.position, 'layout', layout),
-                    );
-                }}
-              >
-                {slideLayouts.map((layout) => (
-                  <option key={layout} value={layout}>
-                    {layoutNames[layout]}
-                  </option>
-                ))}
-              </select>
-            </label>
-            <button
-              type="button"
-              onClick={() =>
-                editor.view.dispatch(
-                  editor.state.tr
-                    .delete(selected.position, selected.position + selected.node.nodeSize)
-                    .setMeta(deckCommand, true),
-                )
-              }
-            >
+        <div className="slides-workspace">
+          <SlideList
+            editor={editor}
+            slides={slides}
+            selected={selectedId}
+            editable={editable}
+            select={setSelection}
+          />
+          <div className="slides-stage">
+            {!selected && <p className="slides-empty">No slides yet.</p>}
+            <div className="slides-canvas" hidden={!selected}>
+              <SlideFrame>
+                <ActiveChartSlide.Provider value={selectedId}>
+                  <EditorContent editor={editor} />
+                </ActiveChartSlide.Provider>
+              </SlideFrame>
+            </div>
+          </div>
+        </div>
+        <Modal
+          title="Delete slide?"
+          description={
+            deleteTarget
+              ? `Remove slide ${slides.indexOf(deleteTarget) + 1} from this deck.`
+              : 'Remove this slide from the deck.'
+          }
+          open={editable && deleteTarget !== undefined}
+          onOpenChange={(open) => {
+            if (!open) setDeleteId(undefined);
+          }}
+          initialFocus={cancelDelete}
+          size="sm"
+        >
+          <div className="dialog-actions">
+            <Button onClick={() => setDeleteId(undefined)} ref={cancelDelete}>
+              Cancel
+            </Button>
+            <Button onClick={confirmDelete} variant="destructive">
               Delete slide
-            </button>
-          </>
-        )}
-        <button type="button" disabled={!selected} onClick={startPresentation} ref={present}>
-          Present
-        </button>
-        <button
-          type="button"
-          disabled={!selected}
-          onClick={() => {
-            setExportError(false);
-            void downloadDeck(slides.map(({ node }) => node)).catch(() => setExportError(true));
+            </Button>
+          </div>
+        </Modal>
+        <dialog
+          className="slides-presentation"
+          aria-label="Present slides"
+          ref={pane}
+          onClose={stopPresentation}
+          onKeyDown={(event) => {
+            if (event.key !== 'ArrowLeft' && event.key !== 'ArrowRight') return;
+            event.preventDefault();
+            advance(event.key === 'ArrowLeft' ? -1 : 1);
           }}
         >
-          Export HTML
-        </button>
-        {exportError && <output>Could not export this deck.</output>}
-      </div>
-      <div className="slides-workspace">
-        <SlideList
-          editor={editor}
-          slides={slides}
-          selected={selectedId}
-          editable={editable}
-          select={setSelection}
-        />
-        <div className="slides-stage">
-          {editable && selected && <DocToolbar editor={editor} measure={setToolbarHeight} />}
-          {!editable && author && <div aria-hidden style={{ blockSize: toolbarHeight }} />}
-          {!selected && <p className="slides-empty">No slides yet.</p>}
-          <div className="slides-canvas" hidden={!selected}>
-            <SlideSlots.Provider value={slots}>
-              <EditorContent editor={editor} />
-            </SlideSlots.Provider>
-          </div>
-        </div>
-      </div>
-      <dialog
-        className="slides-presentation"
-        aria-label="Present slides"
-        ref={pane}
-        onClose={stopPresentation}
-        onKeyDown={(event) => {
-          if (event.key === 'ArrowLeft') advance(-1);
-          if (event.key === 'ArrowRight') advance(1);
-          if (event.key === 'Escape') pane.current?.close();
-        }}
-      >
-        {presenting && selected && (
-          <div className="slides-canvas">
-            <SlideSlots.Provider value={slots}>
+          {presenting && selected && (
+            <SlideFrame>
               <SlidePreview node={selected.node} />
-            </SlideSlots.Provider>
+            </SlideFrame>
+          )}
+          <div className="slides-present-controls">
+            <Button
+              aria-label="Previous slide"
+              icon={CaretLeftIcon}
+              shape="square"
+              variant="ghost"
+              onClick={() => advance(-1)}
+              aria-disabled={selected === slides[0]}
+            />
+            <output aria-label="Slide number">
+              {slides.findIndex((slide) => slide.id === selectedId) + 1} / {slides.length}
+            </output>
+            <Button
+              aria-label="Next slide"
+              icon={CaretRightIcon}
+              shape="square"
+              variant="ghost"
+              onClick={() => advance(1)}
+              aria-disabled={selected === slides.at(-1)}
+            />
+            <Button
+              aria-label="Exit presentation"
+              icon={XIcon}
+              shape="square"
+              variant="ghost"
+              onClick={() => pane.current?.close()}
+            />
           </div>
-        )}
-        <div className="slides-present-controls">
-          <button type="button" onClick={() => advance(-1)} aria-disabled={selected === slides[0]}>
-            Previous
-          </button>
-          <output>
-            {slides.findIndex((slide) => slide.id === selectedId) + 1} / {slides.length}
-          </output>
-          <button
-            type="button"
-            onClick={() => advance(1)}
-            aria-disabled={selected === slides.at(-1)}
-          >
-            Next
-          </button>
-          <button type="button" ref={exit} onClick={() => pane.current?.close()}>
-            Exit presentation
-          </button>
-        </div>
-      </dialog>
-    </div>
+        </dialog>
+      </div>
+    </SlideSlots.Provider>
   );
 }
 
