@@ -39,7 +39,7 @@ import type {
   LiveSyncSource,
 } from '../../editor-module.js';
 import './sheet.css';
-import { readSealedSlotRows, useSealedSlotSource } from '../data/slot-data.js';
+import { fetchLiveRead, readSealedSlotRows, useSealedSlotSource } from '../data/slot-data.js';
 
 interface Position {
   row: number;
@@ -114,21 +114,20 @@ function useBindingInputs(
       active?.abort();
       const controller = new AbortController();
       active = controller;
+      const { signal } = controller;
       try {
-        const response = await fetch(path, {
-          cache: 'no-store',
-          signal: controller.signal,
+        await fetchLiveRead(path, signal, async (response) => {
+          if (!response.ok) {
+            const { error } = (await response.json()) as {
+              error?: { code: string; message: string };
+            };
+            if (!signal.aborted && error?.code === 'LIVE_STATE_TOO_LARGE')
+              setData({ cells: noBindingInputs, error: error.message });
+            return;
+          }
+          const result = (await response.json()) as { cells: [string, SheetInput][] };
+          if (!signal.aborted) setData({ cells: result.cells, error: '' });
         });
-        if (!response.ok) {
-          const { error } = (await response.json()) as {
-            error?: { code: string; message: string };
-          };
-          if (!controller.signal.aborted && error?.code === 'LIVE_STATE_TOO_LARGE')
-            setData({ cells: noBindingInputs, error: error.message });
-          return;
-        }
-        const result = (await response.json()) as { cells: [string, SheetInput][] };
-        if (!controller.signal.aborted) setData({ cells: result.cells, error: '' });
       } catch {
         // A reconnect or slot update will refresh the projection.
       }

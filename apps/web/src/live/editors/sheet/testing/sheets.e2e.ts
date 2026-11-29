@@ -113,6 +113,24 @@ test('sheets recalculate across peers, show agent presence and project slot push
       await expect(bound.locator('.sheet-value')).toHaveText('91', { timeout: 12_000 });
       await expect(bound).toHaveAttribute('data-readonly', 'true');
     }
+
+    let throttledAt: number | undefined;
+    let retriedAfter: number | undefined;
+    await left.route(`**${live}/sheet-bindings`, async (route) => {
+      if (throttledAt === undefined) {
+        throttledAt = performance.now();
+        await route.fulfill({ status: 429, headers: { 'Retry-After': '1' } });
+        return;
+      }
+      retriedAfter ??= performance.now() - throttledAt;
+      await route.continue();
+    });
+    await writeFile(data, '[{"total":137}]');
+    await shelf(['push', '--artifact', artifact, '--slot', 'metrics', '--file', data]);
+    const refreshed = left.getByRole('gridcell', { name: 'B2, slot metrics' });
+    await expect(refreshed.locator('.sheet-value')).toHaveText('137');
+    expect(retriedAfter).toBeGreaterThanOrEqual(1_000);
+
     const deletion = await edit(request, [{ op: 'deleteRows', before: 'A1', count: 1 }]);
     expect(await deletion.json()).toMatchObject({
       error: { code: 'INVALID_REQUEST', message: 'Deleting rows and columns is disabled.' },

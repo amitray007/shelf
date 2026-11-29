@@ -60,16 +60,22 @@ async function waitForRetry(delay: number, signal: AbortSignal) {
   }
 }
 
-export async function fetchLiveRead(path: string, signal: AbortSignal): Promise<Response> {
-  let backoff = 250;
-  for (;;) {
-    const response = await fetch(path, { credentials: 'same-origin', cache: 'no-store', signal });
-    if (response.status !== 429) return response;
-    const delay = Math.max(backoff, retryAfterMs(response.headers.get('Retry-After')));
-    await response.body?.cancel();
-    await waitForRetry(delay, signal);
-    backoff = Math.min(backoff * 2, 5_000);
-  }
+export function fetchLiveRead<T>(
+  path: string,
+  signal: AbortSignal,
+  read: (response: Response) => Promise<T>,
+): Promise<T> {
+  return withSlotDownload(signal, async () => {
+    let backoff = 250;
+    for (;;) {
+      const response = await fetch(path, { credentials: 'same-origin', cache: 'no-store', signal });
+      if (response.status !== 429) return read(response);
+      const delay = Math.max(backoff, retryAfterMs(response.headers.get('Retry-After')));
+      await response.body?.cancel();
+      await waitForRetry(delay, signal);
+      backoff = Math.min(backoff * 2, 5_000);
+    }
+  });
 }
 
 export interface SlotData {
@@ -153,21 +159,18 @@ function slotRequest(source: DataSlotSource, artifactId: string, name: string): 
   return slot ? { path: source.entryUrl(slot.path), sealed: slot } : null;
 }
 
-async function fetchSealedSlotRows(path: string, signal: AbortSignal): Promise<LiveSlotRow[]> {
-  const response = await fetchLiveRead(path, signal);
-  if (!response.ok) throw new Error('The slot is missing or unavailable.');
-  const rows = (await response.json()) as LiveSlotRow[];
-  if (!Array.isArray(rows)) throw new Error('The slot data is invalid.');
-  return rows;
-}
-
 export function readSealedSlotRows(path: string, signal: AbortSignal): Promise<LiveSlotRow[]> {
-  return withSlotDownload(signal, () => fetchSealedSlotRows(path, signal));
+  return fetchLiveRead(path, signal, async (response) => {
+    if (!response.ok) throw new Error('The slot is missing or unavailable.');
+    const rows = (await response.json()) as LiveSlotRow[];
+    if (!Array.isArray(rows)) throw new Error('The slot data is invalid.');
+    return rows;
+  });
 }
 
 async function fetchSlot({ path, sealed }: SlotRequest, signal: AbortSignal): Promise<SlotState> {
   if (sealed !== undefined) {
-    const rows = await fetchSealedSlotRows(path, signal);
+    const rows = await readSealedSlotRows(path, signal);
     return {
       state: 'ready',
       data: {
@@ -178,13 +181,14 @@ async function fetchSlot({ path, sealed }: SlotRequest, signal: AbortSignal): Pr
       },
     };
   }
-  const response = await fetchLiveRead(path, signal);
-  if (!response.ok) return { state: 'error', message: 'The slot is missing or unavailable.' };
-  const data = (await response.json()) as SlotData;
-  if (!Array.isArray(data.rows) || !Array.isArray(data.fields)) {
-    return { state: 'error', message: 'The slot data is invalid.' };
-  }
-  return { state: 'ready', data };
+  return fetchLiveRead(path, signal, async (response) => {
+    if (!response.ok) return { state: 'error', message: 'The slot is missing or unavailable.' };
+    const data = (await response.json()) as SlotData;
+    if (!Array.isArray(data.rows) || !Array.isArray(data.fields)) {
+      return { state: 'error', message: 'The slot data is invalid.' };
+    }
+    return { state: 'ready', data };
+  });
 }
 
 export function useSlots(
@@ -209,7 +213,7 @@ export function useSlots(
         next =
           request === null
             ? { state: 'error', message: 'The slot is missing or unavailable.' }
-            : await withSlotDownload(signal, () => fetchSlot(request, signal));
+            : await fetchSlot(request, signal);
       } catch (error) {
         next = {
           state: 'error',
