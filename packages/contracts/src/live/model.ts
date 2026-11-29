@@ -11,7 +11,7 @@ export const LIVE_SNAPSHOT_FILES = {
 export const LIVE_SNAPSHOT_PAYLOAD_FILE_LIMIT =
   FOLDER_LIMITS.maxFiles - Object.keys(LIVE_SNAPSHOT_FILES).length;
 
-/** Maximum aggregate JSON bytes materialized for sheet bindings or slides export slots. */
+/** Maximum aggregate JSON bytes materialized for sheet bindings or export slots. */
 export const LIVE_PROJECTION_BYTES = 32 * 1024 * 1024;
 
 export const LIVE_TREE_LIMITS = { depth: 64, nodes: 100_000 } as const;
@@ -39,6 +39,7 @@ export const LIVE_LIMITS = {
   stateBytes: 10 * 1024 * 1024,
   inlineSlotBytes: 256 * 1024,
   defaultSlotRowCap: 10_000,
+  maxSlotRowCap: 100_000,
   defaultSlotRetainVersions: 50,
   authorizedConnections: 50,
 } as const;

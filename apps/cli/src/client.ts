@@ -1,6 +1,7 @@
 import { openAsBlob } from 'node:fs';
 import { basename } from 'node:path';
 import {
+  type LiveBinaryExportFormat,
   type Artifact,
   type ArtifactDefaultShares,
   type ArtifactDeletionResult,
@@ -884,7 +885,7 @@ async function requestContentStream(
 export async function downloadLiveExport(
   context: RemoteContext,
   artifactId: string,
-  format: 'pptx' | 'html',
+  format: LiveBinaryExportFormat,
   fetch: typeof globalThis.fetch = defaultDependencies.fetch,
 ): Promise<ContentDownload> {
   const allowInsecureLoopback = context.allowInsecureLoopback ?? false;

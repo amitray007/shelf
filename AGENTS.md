@@ -334,7 +334,8 @@ Types are `doc`, `slides`, `data`, `board`, and `sheet`. Boards require a tldraw
 server. Use `--slots ./slots.json` to declare slots at create time. The file contains an array of
 objects with `slotName`, `schema`, `mode` (`replace` or `append`), and optional `rowCap` and
 `retainVersions`. Use `--from` with a Markdown file for a doc or slide deck, or with a CSV or XLSX
-file for a sheet.
+file for a sheet. A slot defaults to 10,000 rows and can be set to at most
+100,000 rows.
 
 XLSX imports accept up to 10 MiB before base64 encoding. The encoded workbook and its JSON
 fields must fit within the create request limit of 13,981,016 bytes plus 1 MiB.
@@ -344,6 +345,14 @@ Sheet reads and exports allow 32 MiB of evaluated cell results, measured as UTF-
 XLSX exports allow up to 32 MiB before base64 encoding. DOCX exports allow 32 MiB of combined
 chart slot data, 100,000 table cells, and 32 MiB of chart table text. A chart used twice counts
 toward the table limits twice.
+
+HTML and PPTX exports allow 50 facet cells per chart, including the combined row and column grid.
+Each chart can use 5,000 rows, produce 8 MiB of SVG, and render 8 million pixels. Each deck can render
+up to 32 charts, 25,000 rows, 32 MiB of chart inputs, 32 million pixels, and 16 MiB of chart PNGs.
+Each chart counts toward the deck totals, including charts that reuse a slot. The chart worker has
+12 seconds, a 256 MiB old-generation heap, a 16 MiB young-generation heap, and a 4 MiB stack. The
+server accepts two concurrent live export requests per process. PPTX exports include slide text and
+rendered charts. Slide image blocks are omitted.
 
 | Type | Read formats | Export formats |
 | --- | --- | --- |

@@ -9,35 +9,20 @@ import {
   TextRun,
 } from 'docx';
 import { LiveSlotNameSchema, type LiveSlotRow } from '@shelf/contracts';
-import { Type } from 'typebox';
+import { ShelfCoreError } from '@shelf/core';
+import { type JSONContent, slideRecord } from '@shelf/core/live/slides';
 import { Value } from 'typebox/value';
 
-import { failure } from '../output.js';
-
-interface DocNode {
-  type: string;
-  content?: DocNode[];
-  text?: string;
-  attrs?: Record<string, unknown>;
-  marks?: { type: string }[];
-}
-
-const MAX_DOCX_SLOT_BYTES = 32 * 1024 * 1024;
 const MAX_DOCX_TABLE_CELLS = 100_000;
 const MAX_DOCX_CHART_TEXT_BYTES = 32 * 1024 * 1024;
 
-const DocNodeSchema = Type.Cyclic(
-  {
-    Node: Type.Object({
-      type: Type.String(),
-      content: Type.Optional(Type.Array(Type.Ref('Node'))),
-      text: Type.Optional(Type.String()),
-      attrs: Type.Optional(Type.Record(Type.String(), Type.Unknown())),
-      marks: Type.Optional(Type.Array(Type.Object({ type: Type.String() }))),
-    }),
-  },
-  'Node',
-);
+function invalid(message: string): ShelfCoreError {
+  return new ShelfCoreError('INVALID_REQUEST', message, { retryable: false });
+}
+
+function tooLarge(message: string): ShelfCoreError {
+  return new ShelfCoreError('LIVE_STATE_TOO_LARGE', message, { retryable: false });
+}
 
 const headings = [
   HeadingLevel.HEADING_1,
@@ -48,7 +33,7 @@ const headings = [
   HeadingLevel.HEADING_6,
 ];
 
-function inline(node: DocNode): TextRun[] {
+function inline(node: JSONContent): TextRun[] {
   if (node.type === 'hardBreak') return [new TextRun({ break: 1 })];
   const text =
     node.text ??
@@ -67,19 +52,14 @@ function inline(node: DocNode): TextRun[] {
   ];
 }
 
-function chartNodes(node: DocNode): DocNode[] {
+function chartNodes(node: JSONContent): JSONContent[] {
   return node.type === 'chart' ? [node] : (node.content ?? []).flatMap(chartNodes);
 }
 
-function record(value: unknown): Record<string, unknown> | undefined {
-  if (typeof value === 'object' && value !== null && !Array.isArray(value))
-    return value as Record<string, unknown>;
-}
-
-function chartSlot(node: DocNode): string {
+function chartSlot(node: JSONContent): string {
   const slot = node.attrs?.slot;
   if (!Value.Check(LiveSlotNameSchema, slot))
-    throw failure('INVALID_REQUEST', 'A document chart has an invalid slot name.');
+    throw invalid('A document chart has an invalid slot name.');
   return slot;
 }
 
@@ -88,18 +68,17 @@ function cellText(value: unknown): string {
   return typeof value === 'object' ? JSON.stringify(value) : String(value);
 }
 
-function chartFields(node: DocNode): string[] {
-  const spec = record(node.attrs?.spec);
+function chartFields(node: JSONContent): string[] {
+  const spec = slideRecord(node.attrs?.spec);
   const fields = [
     ...new Set(
-      Object.values(record(spec?.encoding) ?? {})
+      Object.values(slideRecord(spec?.encoding) ?? {})
         .flat()
-        .map((encoding) => record(encoding)?.field)
+        .map((encoding) => slideRecord(encoding)?.field)
         .filter((field): field is string => typeof field === 'string'),
     ),
   ];
-  if (fields.length === 0)
-    throw failure('INVALID_REQUEST', 'A document chart has no encoded fields.');
+  if (fields.length === 0) throw invalid('A document chart has no encoded fields.');
   return fields;
 }
 
@@ -107,8 +86,8 @@ function chartValue(row: LiveSlotRow, field: string): string {
   return cellText(Object.hasOwn(row, field) ? row[field] : undefined);
 }
 
-function chartTable(node: DocNode, rows: readonly LiveSlotRow[]): (Paragraph | Table)[] {
-  const spec = record(node.attrs?.spec);
+function chartTable(node: JSONContent, rows: readonly LiveSlotRow[]): (Paragraph | Table)[] {
+  const spec = slideRecord(node.attrs?.spec);
   const fields = chartFields(node);
   const tableRow = (values: string[], header = false) =>
     new TableRow({
@@ -132,7 +111,10 @@ function chartTable(node: DocNode, rows: readonly LiveSlotRow[]): (Paragraph | T
   ];
 }
 
-function checkTableBudget(document: DocNode, slots: ReadonlyMap<string, readonly LiveSlotRow[]>) {
+function checkTableBudget(
+  document: JSONContent,
+  slots: ReadonlyMap<string, readonly LiveSlotRow[]>,
+) {
   let cells = MAX_DOCX_TABLE_CELLS;
   let chartBytes = MAX_DOCX_CHART_TEXT_BYTES;
   const pending = [document];
@@ -152,20 +134,18 @@ function checkTableBudget(document: DocNode, slots: ReadonlyMap<string, readonly
           chartBytes -= Buffer.byteLength(field);
           for (const row of rows) {
             chartBytes -= Buffer.byteLength(chartValue(row, field));
-            if (chartBytes < 0)
-              throw failure('LIVE_STATE_TOO_LARGE', 'DOCX chart text exceeds 32 MiB.');
+            if (chartBytes < 0) throw tooLarge('DOCX chart text exceeds 32 MiB.');
           }
         }
-        if (chartBytes < 0)
-          throw failure('LIVE_STATE_TOO_LARGE', 'DOCX chart text exceeds 32 MiB.');
+        if (chartBytes < 0) throw tooLarge('DOCX chart text exceeds 32 MiB.');
       }
     }
-    if (cells < 0) throw failure('LIVE_STATE_TOO_LARGE', 'DOCX tables exceed 100,000 cells.');
+    if (cells < 0) throw tooLarge('DOCX tables exceed 100,000 cells.');
   }
 }
 
 function blocks(
-  node: DocNode,
+  node: JSONContent,
   slots: ReadonlyMap<string, readonly LiveSlotRow[]>,
 ): (Paragraph | Table)[] {
   if (node.type === 'chart') return chartTable(node, slots.get(chartSlot(node)) ?? []);
@@ -209,22 +189,10 @@ function blocks(
   return [new Paragraph({ children: inline(node), ...(heading === undefined ? {} : { heading }) })];
 }
 
-export async function exportDocx(
-  content: unknown,
-  readSlot: (name: string) => Promise<readonly LiveSlotRow[]>,
+export function exportDocx(
+  document: JSONContent,
+  slots: ReadonlyMap<string, readonly LiveSlotRow[]>,
 ): Promise<Buffer> {
-  if (!Value.Check(DocNodeSchema, content) || (content as DocNode).type !== 'doc')
-    throw failure('INVALID_REQUEST', 'DOCX export requires a document.');
-  const document = content as DocNode;
-  const slots = new Map<string, readonly LiveSlotRow[]>();
-  let remaining = MAX_DOCX_SLOT_BYTES;
-  for (const name of new Set(chartNodes(document).map(chartSlot))) {
-    const rows = await readSlot(name);
-    remaining -= Buffer.byteLength(JSON.stringify(rows));
-    if (remaining < 0)
-      throw failure('LIVE_STATE_TOO_LARGE', 'DOCX export slot data exceeds 32 MiB.');
-    slots.set(name, rows);
-  }
   checkTableBudget(document, slots);
   return Packer.toBuffer(new Document({ sections: [{ children: blocks(document, slots) }] }));
 }

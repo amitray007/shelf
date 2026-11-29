@@ -53,7 +53,7 @@ import type { LiveContentRegistry } from './content/registry.js';
 import { importSheet } from './sheets/import.js';
 import type { registerLiveRoutes } from './routes.js';
 import { registerDataSlotRoutes } from './data/routes.js';
-import { registerSlidesExportRoute } from './slides/export-route.js';
+import { registerLiveExportRoute } from './export-route.js';
 import { liveRevocationsFor } from './revocations.js';
 import { invalidSlot, MAX_SLOT_BYTES, pushLiveSlot, validateSlotSettings } from './slots.js';
 
@@ -285,7 +285,7 @@ export function registerLiveArtifactRoutes(
     },
   );
 
-  registerSlidesExportRoute(
+  registerLiveExportRoute(
     app,
     dependencies,
     () => persistence().repositories,

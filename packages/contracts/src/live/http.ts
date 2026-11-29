@@ -108,6 +108,13 @@ export const LiveContentQuerySchema = Type.Object(
   { additionalProperties },
 );
 
+export const LiveBinaryExportFormatSchema = Type.Union([
+  Type.Literal('docx'),
+  Type.Literal('html'),
+  Type.Literal('pptx'),
+]);
+export type LiveBinaryExportFormat = Static<typeof LiveBinaryExportFormatSchema>;
+
 export const LiveContentResultSchema = Type.Union([
   Type.Object(
     { ...version, format: Type.Literal('json'), content: Type.Unknown() },

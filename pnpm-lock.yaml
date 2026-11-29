@@ -115,6 +115,9 @@ importers:
       commander:
         specifier: 15.0.0
         version: 15.0.0
+      docx:
+        specifier: ^9.16.2
+        version: 9.16.2
       fastify:
         specifier: 5.12.5
         version: 5.12.5
@@ -176,9 +179,6 @@ importers:
       commander:
         specifier: 15.0.0
         version: 15.0.0
-      docx:
-        specifier: ^9.16.2
-        version: 9.16.2
       parse5:
         specifier: 8.0.1
         version: 8.0.1

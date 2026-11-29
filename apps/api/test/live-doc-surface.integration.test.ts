@@ -6,8 +6,8 @@ import { tmpdir } from 'node:os';
 import { join, resolve } from 'node:path';
 import { promisify } from 'node:util';
 import type { ArtifactRevisionPage } from '@shelf/contracts';
-import { Pool } from 'pg';
-import { expect, it } from 'vitest';
+import { Client, Pool } from 'pg';
+import { expect, it, vi } from 'vitest';
 
 import { createShelfServer } from '../src/server.js';
 import { loadShelfServerConfig } from '../src/server-config.js';
@@ -31,6 +31,49 @@ async function availablePort() {
     listener.close(() => done());
   });
   return port;
+}
+
+async function pauseBeforeDocxSlotRead(
+  artifactId: string,
+  read: () => Promise<Response>,
+  update: () => Promise<void>,
+) {
+  const query = Client.prototype.query;
+  const reached = Promise.withResolvers<undefined>();
+  const resume = Promise.withResolvers<undefined>();
+  let paused = false;
+  const hook = vi.spyOn(Client.prototype, 'query').mockImplementation(function (
+    this: Client,
+    ...args: Parameters<Client['query']>
+  ) {
+    const [sql, parameters] = args;
+    if (
+      !paused &&
+      typeof sql === 'string' &&
+      Array.isArray(parameters) &&
+      parameters[0] === artifactId &&
+      sql.includes('order by version desc limit 1')
+    ) {
+      paused = true;
+      reached.resolve(undefined);
+      return resume.promise.then(() => Reflect.apply(query, this, args));
+    }
+    return Reflect.apply(query, this, args);
+  });
+  const response = read();
+  try {
+    await Promise.race([
+      reached.promise,
+      response.then(({ status }) => {
+        throw new Error(`DOCX export ended before reading the slot (${status}).`);
+      }),
+    ]);
+    await update();
+  } finally {
+    resume.resolve(undefined);
+    hook.mockRestore();
+  }
+  return response;
 }
 
 it.skipIf(adminUrl === undefined)(
@@ -233,6 +276,21 @@ it.skipIf(adminUrl === undefined)(
       });
       const markdown = join(root, 'doc.md');
       const docx = join(root, 'doc.docx');
+      const docxPath = `${path}/export?format=docx`;
+      expect((await fetch(docxPath)).status).toBe(401);
+      const served = await fetch(docxPath, {
+        headers: { Authorization: `Bearer ${reader.token}` },
+      });
+      expect(served.status).toBe(200);
+      expect(served.headers.get('content-type')).toContain(
+        'application/vnd.openxmlformats-officedocument.wordprocessingml.document',
+      );
+      expect(served.headers.get('cache-control')).toBe('no-store');
+      expect(
+        Buffer.from(await served.arrayBuffer())
+          .subarray(0, 2)
+          .toString(),
+      ).toBe('PK');
       await cli(
         'live',
         'export',
@@ -328,6 +386,85 @@ it.skipIf(adminUrl === undefined)(
           },
         );
       }
+
+      const slotHeaders = {
+        'content-type': 'application/json',
+        authorization: `Bearer ${token}`,
+      };
+      const slotPath = `${path}/slots/report`;
+      const declared = await fetch(slotPath, {
+        method: 'PUT',
+        headers: slotHeaders,
+        body: JSON.stringify({
+          mode: 'replace',
+          schema: { type: 'object', properties: { reading: { type: 'integer' } } },
+        }),
+      });
+      expect(declared.status).toBe(200);
+      const push = async (reading: number) => {
+        const response = await fetch(`${slotPath}/versions`, {
+          method: 'POST',
+          headers: slotHeaders,
+          body: JSON.stringify({ rows: [{ reading }], idempotencyKey: `version-${reading}` }),
+        });
+        expect(response.ok, await response.text()).toBe(true);
+      };
+      await push(234);
+      const chart = {
+        type: 'chart',
+        attrs: {
+          slot: 'report',
+          spec: { mark: 'bar', encoding: { y: { field: 'reading', type: 'quantitative' } } },
+        },
+      };
+      const inserted = await edit(
+        {
+          ...body,
+          idempotencyKey: 'insert-chart',
+          operations: [
+            { op: 'insertBlock', blockId: 'chart', afterBlockId: 'summary', block: chart },
+          ],
+        },
+        token,
+      );
+      expect(inserted.ok, await inserted.text()).toBe(true);
+      const snapshot = await pauseBeforeDocxSlotRead(
+        String(artifactId),
+        () =>
+          fetch(docxPath, {
+            headers: { Authorization: `Bearer ${reader.token}` },
+            signal: AbortSignal.timeout(10_000),
+          }),
+        async () => {
+          await push(789);
+          const updatedDraft = await edit(
+            {
+              ...body,
+              idempotencyKey: 'update-draft',
+              operations: [
+                {
+                  op: 'replaceBlock',
+                  blockId: 'summary',
+                  block: { type: 'paragraph', content: [{ type: 'text', text: 'Later draft' }] },
+                },
+              ],
+            },
+            token,
+          );
+          expect(updatedDraft.ok, await updatedDraft.text()).toBe(true);
+        },
+      );
+      expect(snapshot.status).toBe(200);
+      const capturedDocx = join(root, 'snapshot.docx');
+      await writeFile(capturedDocx, Buffer.from(await snapshot.arrayBuffer()));
+      const { stdout: capturedXml } = await exec('unzip', [
+        '-p',
+        capturedDocx,
+        'word/document.xml',
+      ]);
+      expect(capturedXml).toContain('First draft');
+      expect(capturedXml).toContain('>234<');
+      expect(capturedXml).not.toMatch(/Later draft|>789</u);
     } finally {
       await server.close();
       await admin.query(`drop database if exists ${database} with (force)`);

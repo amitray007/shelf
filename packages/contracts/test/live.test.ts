@@ -8,6 +8,7 @@ import {
   LiveEditRequestSchema,
   LivePacedEditRequestSchema,
   LiveSlotPushRequestSchema,
+  LiveSlotSetRequestSchema,
 } from '../src/index.js';
 
 describe('live wire contracts', () => {
@@ -47,5 +48,21 @@ describe('live wire contracts', () => {
     expect(Check(LiveSlotPushRequestSchema, { rows })).toBe(false);
     expect(Check(DashboardCredentialActionSchema, 'live.edit')).toBe(true);
     expect(Check(DashboardCredentialActionSchema, 'live.push')).toBe(true);
+  });
+
+  it('caps row limits on live creation and slot settings', () => {
+    const slot = { schema: {}, mode: 'replace', rowCap: 100_000 };
+    const create = { workspaceId: 'work', liveType: 'doc', title: 'Doc', description: 'Notes' };
+    expect(Check(LiveSlotSetRequestSchema, slot)).toBe(true);
+    expect(Check(LiveSlotSetRequestSchema, { ...slot, rowCap: 100_001 })).toBe(false);
+    expect(
+      Check(LiveCreateRequestSchema, { ...create, slots: [{ slotName: 'data', ...slot }] }),
+    ).toBe(true);
+    expect(
+      Check(LiveCreateRequestSchema, {
+        ...create,
+        slots: [{ slotName: 'data', ...slot, rowCap: 100_001 }],
+      }),
+    ).toBe(false);
   });
 });

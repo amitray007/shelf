@@ -2,7 +2,7 @@ import { Readable } from 'node:stream';
 
 import { isSlideLayout, type JSONContent } from '@shelf/core/live/slides';
 
-import { chartPng, type SlideExportSlot } from './pptx.js';
+import { chartDataUri, type SlideChartImages } from './chart-render.js';
 
 const entities: Record<string, string> = {
   '&': '&amp;',
@@ -31,10 +31,7 @@ const markTags: ReadonlyMap<string, string> = new Map([
   ['code', 'code'],
 ]);
 
-async function render(
-  node: JSONContent,
-  slots: ReadonlyMap<string, SlideExportSlot>,
-): Promise<string> {
+function render(node: JSONContent, images: SlideChartImages): string {
   if (node.text !== undefined) {
     let text = escape(node.text);
     for (const mark of node.marks ?? []) {
@@ -49,11 +46,8 @@ async function render(
     case 'horizontalRule':
       return '<hr>';
     case 'chart': {
-      const slot = node.attrs?.slot;
-      const chart = await chartPng(node, typeof slot === 'string' ? slots.get(slot) : undefined);
-      return chart
-        ? `<img alt="Chart" src="data:image/png;base64,${chart.data.toString('base64')}">`
-        : '';
+      const chart = images.get(node);
+      return chart ? `<img alt="Chart" src="${chartDataUri(chart)}">` : '';
     }
     case 'image': {
       const { src, alt } = node.attrs ?? {};
@@ -65,7 +59,7 @@ async function render(
     }
     default: {
       let content = '';
-      for (const child of node.content ?? []) content += await render(child, slots);
+      for (const child of node.content ?? []) content += render(child, images);
       if (node.type === 'codeBlock') return `<pre><code>${content}</code></pre>`;
       const level = node.attrs?.level;
       const tag =
@@ -99,10 +93,10 @@ nav{display:flex;gap:1em;margin-top:2em}
 
 export function exportSlidesHtml(
   deck: JSONContent,
-  slots: ReadonlyMap<string, SlideExportSlot>,
+  images: SlideChartImages,
   signal: AbortSignal,
 ): Readable {
-  async function* slides() {
+  function* slides() {
     yield header;
     const nodes = deck.content ?? [];
     for (const [index, node] of nodes.entries()) {
@@ -110,7 +104,7 @@ export function exportSlidesHtml(
       const layout = isSlideLayout(node.attrs?.layout) ? node.attrs.layout : 'title-and-body';
       const previous = index > 0 ? `<a href="#slide-${index}">Previous</a>` : '';
       const next = index + 1 < nodes.length ? `<a href="#slide-${index + 2}">Next</a>` : '';
-      yield `<section id="slide-${index + 1}" data-layout="${layout}">${await render(node, slots)}<nav>${previous}${next}</nav></section>`;
+      yield `<section id="slide-${index + 1}" data-layout="${layout}">${render(node, images)}<nav>${previous}${next}</nav></section>`;
     }
     yield '</main></body></html>';
   }

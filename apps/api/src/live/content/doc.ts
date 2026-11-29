@@ -12,7 +12,7 @@ export function readDoc(document: Y.Doc) {
 }
 
 export async function withCommittedDocument<T>(
-  repository: LiveStateRepository,
+  repository: Pick<LiveStateRepository, 'readState'>,
   artifactId: string,
   read: (document: Y.Doc) => T,
 ): Promise<T> {
