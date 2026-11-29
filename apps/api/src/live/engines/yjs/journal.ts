@@ -188,14 +188,14 @@ export async function commitYjsUpdate(
   agent?: AgentWrite,
 ): Promise<number | undefined> {
   signal.throwIfAborted();
-  // An empty sync reply must let editors load legacy state before they can repair it.
-  if (agent === undefined && isEmptyYjsUpdate(bytes)) return undefined;
 
   const { artifactId, document, epoch } = room;
   const key = { artifactId, epoch };
   const settings = await roomSettings(room, options);
   signal.throwIfAborted();
   if (settings?.epoch !== epoch) throw new Error('The live artifact no longer permits this edit.');
+  // An empty sync reply must let editors load legacy state before they can repair it.
+  if (agent === undefined && isEmptyYjsUpdate(bytes)) return undefined;
   const plan =
     agent === undefined
       ? { planned: true, update: bytes }
