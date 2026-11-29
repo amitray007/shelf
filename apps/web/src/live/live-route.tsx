@@ -53,7 +53,10 @@ export function LiveArtifactRoute() {
   const artifact = useLoaderData<typeof liveArtifactLoader>();
 
   const editable =
-    artifact.liveType === 'doc' || artifact.liveType === 'board' || artifact.liveType === 'data';
+    artifact.liveType === 'doc' ||
+    artifact.liveType === 'board' ||
+    artifact.liveType === 'data' ||
+    artifact.liveType === 'slides';
   return (
     <LiveViewer
       {...artifact}

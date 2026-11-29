@@ -26,6 +26,7 @@ import { createBoardContentAdapter } from './live/content/board.js';
 import { createLiveContentRegistry } from './live/content/registry.js';
 import { createDataAdapter } from './live/data/adapter.js';
 import { createDocAdapter } from './live/edits/doc-adapter.js';
+import { createSlidesAdapter } from './live/slides/adapter.js';
 import { createYjsEngine } from './live/engines/yjs/index.js';
 import { liveSnapshotSource } from './live/snapshot.js';
 import { liveRevocationsFor } from './live/revocations.js';
@@ -262,6 +263,7 @@ export async function createShelfServer(
     const content = createLiveContentRegistry();
     content.register('doc', createDocAdapter(yjsContent));
     content.register('data', createDataAdapter(yjsContent));
+    content.register('slides', createSlidesAdapter(yjsContent));
     if (board !== undefined) content.register('board', createBoardContentAdapter(repositories));
     const restore = createLiveRestoreService({
       repositories,

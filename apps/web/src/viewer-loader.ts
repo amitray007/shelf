@@ -108,7 +108,7 @@ export async function loadViewerPayload(
     if (liveType === 'data' && resolution.target.mode === 'pinned') {
       return { kind: 'live', resolution, authority, liveType };
     }
-    if (liveType !== undefined && (!sealed || liveType === 'doc')) {
+    if (liveType !== undefined && (!sealed || liveType === 'doc' || liveType === 'slides')) {
       const snapshot: unknown = sealed
         ? JSON.parse(
             new TextDecoder().decode(
