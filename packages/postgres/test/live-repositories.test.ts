@@ -79,6 +79,21 @@ describePostgres('live repositories', () => {
     }
   });
 
+  async function withIsolatedDatabase(run: (db: typeof database) => Promise<void>) {
+    const name = `shelf_live_retention_${randomBytes(8).toString('hex')}`;
+    const url = new URL(target);
+    url.pathname = `/${name}`;
+    await admin.query(`create database ${name}`);
+    const isolated = createPostgresDatabase({ connectionString: url.toString() });
+    try {
+      await migratePostgresToLatest(isolated);
+      await run(isolated);
+    } finally {
+      await isolated.destroy();
+      await admin.query(`drop database ${name}`);
+    }
+  }
+
   async function insertArtifact(artifactId: string, kind: 'live' | 'file' = 'live') {
     await sql`
       insert into shelf_artifacts (artifact_id, kind, name, workspace_id, installation_id)
@@ -299,110 +314,115 @@ describePostgres('live repositories', () => {
     ]);
   });
 
-  it('gives live creation, edits, slot pushes and share activity both 30-day windows', async () => {
-    await sql`
-      insert into shelf_actors (actor_id, installation_id, actor_kind, actor_name, created_at)
-      values ('retention-owner', 'installation', 'service', 'Retention owner', transaction_timestamp())
-    `.execute(database);
-    await sql`
-      insert into shelf_workspaces (installation_id, workspace_id, created_by_actor_id, created_at)
-      values ('installation', 'retention-workspace', 'retention-owner', transaction_timestamp())
-    `.execute(database);
-    const live = lifecycle();
-    const artifacts = createPostgresLiveArtifacts(database, createPostgresLiveInitialSeal(live));
-    const revisions = new PostgresRevisionRepository(database);
-    const shares = new PostgresShareRepository(database);
-    const artifact = await artifacts.create(
-      {
-        workspaceId: 'retention-workspace',
-        liveType: 'doc',
-        title: 'Retention',
-        description: 'Test',
-      },
-      { installationId: 'installation', actorId: 'retention-owner' },
-    );
-    const { artifactId } = artifact;
-    const day = 86_400_000;
-    const retention = () =>
-      database
-        .selectFrom('shelf_artifacts')
-        .select(['created_at', 'updated_at', 'auto_trash_at'])
-        .where('artifact_id', '=', artifactId)
-        .executeTakeFirstOrThrow();
-    async function expectDeadline(from: Date) {
-      expect((await retention()).auto_trash_at).toEqual(new Date(from.getTime() + 60 * day));
-    }
-    await expectDeadline((await retention()).created_at);
-    await repos.append({
-      artifactId,
-      epoch: 1,
-      actorId: 'retention-owner',
-      update: Buffer.from('edited'),
-    });
-    await expectDeadline((await retention()).updated_at);
-    const slot = { artifactId, slotName: 'data', mode: 'replace', schema: {} } as const;
-    await repos.declareSlot(slot);
-    const { version } = await repos.pushSlotVersion({
-      ...slot,
-      actorId: 'retention-owner',
-      idempotencyKey: 'push',
-      requestHash: 'hash',
-      rowCount: 0,
-      payload: { inlineRows: [] },
-    });
-    await expectDeadline(version.createdAt);
-
-    const shareCreatedAt = new Date(version.createdAt.getTime() + day);
-    const expired = new Date(shareCreatedAt.getTime() + 7 * day);
-    const shareId = 'shr_Retention1234567890123';
-    await shares.commitCreate({
-      namespace: {
-        installationId: 'installation',
-        workspaceId: 'retention-workspace',
+  it('gives live creation, edits, slot pushes and share activity both 30-day windows', () =>
+    withIsolatedDatabase(async (retentionDb) => {
+      await sql`
+        insert into shelf_actors (actor_id, installation_id, actor_kind, actor_name, created_at)
+        values ('retention-owner', 'installation', 'service', 'Retention owner', transaction_timestamp())
+      `.execute(retentionDb);
+      await sql`
+        insert into shelf_workspaces (installation_id, workspace_id, created_by_actor_id, created_at)
+        values ('installation', 'retention-workspace', 'retention-owner', transaction_timestamp())
+      `.execute(retentionDb);
+      const live = lifecycle();
+      const artifacts = createPostgresLiveArtifacts(
+        retentionDb,
+        createPostgresLiveInitialSeal(live),
+      );
+      const revisions = new PostgresRevisionRepository(retentionDb);
+      const shares = new PostgresShareRepository(retentionDb);
+      const retentionRepos = createPostgresLiveRepositories(retentionDb);
+      const artifact = await artifacts.create(
+        {
+          workspaceId: 'retention-workspace',
+          liveType: 'doc',
+          title: 'Retention',
+          description: 'Test',
+        },
+        { installationId: 'installation', actorId: 'retention-owner' },
+      );
+      const { artifactId } = artifact;
+      const day = 86_400_000;
+      const retention = () =>
+        retentionDb
+          .selectFrom('shelf_artifacts')
+          .select(['created_at', 'updated_at', 'auto_trash_at'])
+          .where('artifact_id', '=', artifactId)
+          .executeTakeFirstOrThrow();
+      async function expectDeadline(from: Date) {
+        expect((await retention()).auto_trash_at).toEqual(new Date(from.getTime() + 60 * day));
+      }
+      await expectDeadline((await retention()).created_at);
+      await retentionRepos.append({
+        artifactId,
+        epoch: 1,
         actorId: 'retention-owner',
-        operation: 'share.create',
-        key: 'live-retention',
-      },
-      fingerprint: `share-create-request/v1:sha256:${'a'.repeat(64)}`,
-      purpose: 'user-created',
-      result: {
-        apiVersion: 'v1',
+        update: Buffer.from('edited'),
+      });
+      await expectDeadline((await retention()).updated_at);
+      const slot = { artifactId, slotName: 'data', mode: 'replace', schema: {} } as const;
+      await retentionRepos.declareSlot(slot);
+      const { version } = await retentionRepos.pushSlotVersion({
+        ...slot,
+        actorId: 'retention-owner',
+        idempotencyKey: 'push',
+        requestHash: 'hash',
+        rowCount: 0,
+        payload: { inlineRows: [] },
+      });
+      await expectDeadline(version.createdAt);
+
+      const shareCreatedAt = new Date(version.createdAt.getTime() + day);
+      const expired = new Date(shareCreatedAt.getTime() + 7 * day);
+      const shareId = 'shr_Retention1234567890123';
+      await shares.commitCreate({
+        namespace: {
+          installationId: 'installation',
+          workspaceId: 'retention-workspace',
+          actorId: 'retention-owner',
+          operation: 'share.create',
+          key: 'live-retention',
+        },
+        fingerprint: `share-create-request/v1:sha256:${'a'.repeat(64)}`,
+        purpose: 'user-created',
+        result: {
+          apiVersion: 'v1',
+          installationId: 'installation',
+          workspaceId: 'retention-workspace',
+          shareId,
+          artifactId,
+          visibility: 'unlisted',
+          accessType: 'public',
+          publicCode: 'RetainCode12',
+          target: { mode: 'latest' },
+          createdByActorId: 'retention-owner',
+          createdAt: shareCreatedAt.toISOString(),
+          expiresAt: expired.toISOString(),
+          maxSessions: null,
+          sessionsUsed: 0,
+          revokedAt: null,
+          revokedByActorId: null,
+        },
+      });
+      await expectDeadline(expired);
+      const revoked = new Date(shareCreatedAt.getTime() + 3 * day);
+      await shares.revokeShare({
         installationId: 'installation',
         workspaceId: 'retention-workspace',
         shareId,
-        artifactId,
-        visibility: 'unlisted',
-        accessType: 'public',
-        publicCode: 'RetainCode12',
-        target: { mode: 'latest' },
-        createdByActorId: 'retention-owner',
-        createdAt: shareCreatedAt.toISOString(),
-        expiresAt: expired.toISOString(),
-        maxSessions: null,
-        sessionsUsed: 0,
-        revokedAt: null,
-        revokedByActorId: null,
-      },
-    });
-    await expectDeadline(expired);
-    const revoked = new Date(shareCreatedAt.getTime() + 3 * day);
-    await shares.revokeShare({
-      installationId: 'installation',
-      workspaceId: 'retention-workspace',
-      shareId,
-      revokedByActorId: 'retention-owner',
-      revokedAt: revoked.toISOString(),
-    });
-    await expectDeadline(revoked);
-    for (const since of [30 * day, 60 * day - 1]) {
-      await revisions.trashDueArtifacts(new Date(revoked.getTime() + since), 100);
-      await expect(revisions.findTrashedArtifact(artifactId)).resolves.toBeUndefined();
-    }
-    await revisions.trashDueArtifacts(new Date(revoked.getTime() + 60 * day), 100);
-    await expect(revisions.findTrashedArtifact(artifactId)).resolves.toMatchObject({
-      reason: 'retention',
-    });
-  });
+        revokedByActorId: 'retention-owner',
+        revokedAt: revoked.toISOString(),
+      });
+      await expectDeadline(revoked);
+      for (const since of [30 * day, 60 * day - 1]) {
+        await revisions.trashDueArtifacts(new Date(revoked.getTime() + since), 100);
+        await expect(revisions.findTrashedArtifact(artifactId)).resolves.toBeUndefined();
+      }
+      await revisions.trashDueArtifacts(new Date(revoked.getTime() + 60 * day), 100);
+      await expect(revisions.findTrashedArtifact(artifactId)).resolves.toMatchObject({
+        reason: 'retention',
+      });
+    }));
 
   it('seals at the maximum window, and skips a checkpoint with unchanged canonical content', async () => {
     const key = await initialize('max-window');
