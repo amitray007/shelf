@@ -26,6 +26,7 @@ import { Type } from 'typebox';
 import type { ShelfAppDependencies } from '../app.js';
 import { authenticate } from '../authenticate.js';
 import { contentDisposition, deliverContent } from '../content-delivery.js';
+import { liveRevocationsFor } from '../live/revocations.js';
 import { requestCancellationSignal } from '../request-cancellation.js';
 import type { ShareDocumentReader } from '../share-documents.js';
 import { createAuthenticatedShareLifecycle } from '../share-lifecycle.js';
@@ -306,7 +307,7 @@ function viewerSessionCookie(
   ].join('; ');
 }
 
-function readViewerSessionCookie(
+export function readViewerSessionCookie(
   request: { headers: { cookie?: string | undefined } },
   shareId: string,
 ): string | undefined {
@@ -662,13 +663,15 @@ export async function registerShareRoutes(
     async (request, reply) => {
       const identity = await authenticate(request, dependencies.authenticator);
       const params = request.params as { workspaceId: string; shareId: string };
-      return lifecycle.revokeShare({
+      const result = await lifecycle.revokeShare({
         installationId: identity.installationId,
         workspaceId: params.workspaceId,
         actorId: identity.actorId,
         shareId: params.shareId,
         signal: requestCancellationSignal(request, reply),
       });
+      liveRevocationsFor(app).publish({ kind: 'share', id: params.shareId });
+      return result;
     },
   );
 

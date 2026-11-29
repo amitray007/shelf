@@ -7,11 +7,18 @@ export interface HumanIdentity {
   name: string;
 }
 
+export interface HumanSessionIdentity {
+  sessionId: string;
+  expiresAt: Date;
+  userId: string;
+}
+
 export interface HumanAuth {
   readonly baseUrl: string;
   handle(request: Request): Promise<Response>;
   bootstrapOwner(input: BootstrapOwnerInput): Promise<HumanIdentity>;
   authenticate(headers: Headers): Promise<HumanIdentity | undefined>;
+  authenticateSession?(headers: Headers): Promise<HumanSessionIdentity | undefined>;
   revokeCurrentSession(headers: Headers): Promise<void>;
   close(): Promise<void>;
 }
@@ -131,6 +138,15 @@ export function createHumanAuth(options: CreateHumanAuthOptions): HumanAuth {
         userId: session.user.id,
         email: session.user.email,
         name: session.user.name,
+      };
+    },
+    async authenticateSession(headers) {
+      const result = await auth.api.getSession({ headers, query: { disableRefresh: true } });
+      if (result === null) return undefined;
+      return {
+        sessionId: result.session.id,
+        expiresAt: result.session.expiresAt,
+        userId: result.user.id,
       };
     },
     async revokeCurrentSession(headers) {

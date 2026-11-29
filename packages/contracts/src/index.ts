@@ -6,6 +6,7 @@ export * from './dashboard.js';
 export * from './errors.js';
 export * from './folders.js';
 export * from './html-preview.js';
+export * from './live/tickets.js';
 export * from './publish.js';
 export * from './revisions.js';
 export * from './shares.js';

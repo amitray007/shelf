@@ -19,3 +19,4 @@ export * from './shares/lifecycle.js';
 export * from './shares/ports.js';
 export * from './shares/resolution.js';
 export * from './trusted-resource-origins.js';
+export * from './live/tickets/index.js';

@@ -11,6 +11,8 @@ import { createShelfApp } from './app.js';
 import { createHybridAuthenticator, createShelfAuthorizer } from './auth/runtime.js';
 import { createReadinessState, type ReadinessState } from './health.js';
 import { createDashboardHtmlPreviewSettings } from './html-preview-settings.js';
+import { liveRevocationsFor } from './live/revocations.js';
+import type { LiveRoutesOptions } from './live/routes.js';
 import { createShelfPersistence, type ShelfPersistence } from './persistence.js';
 import type { ShelfServerConfig } from './server-config.js';
 import { createHmacShareSecurityCodecs } from './share-capability.js';
@@ -42,7 +44,9 @@ interface CommentAbuseCleanupScheduler {
   stop(): Promise<void>;
 }
 
-export type ArtifactRetentionCleanupSchedulerOptions = CommentAbuseCleanupSchedulerOptions;
+export interface ArtifactRetentionCleanupSchedulerOptions extends CommentAbuseCleanupSchedulerOptions {
+  onTrash?: () => void;
+}
 
 export function createArtifactRetentionCleanupScheduler(
   persistence: Pick<ShelfPersistence, 'revisionRepository' | 'contentStore'>,
@@ -63,6 +67,7 @@ export function createArtifactRetentionCleanupScheduler(
       try {
         for (let batch = 0; batch < ARTIFACT_RETENTION_CLEANUP_MAX_BATCHES; batch += 1) {
           const count = await persistence.revisionRepository.trashDueArtifacts(now(), batchSize);
+          if (count > 0) options.onTrash?.();
           if (count < batchSize) break;
         }
         for (let batch = 0; batch < ARTIFACT_RETENTION_CLEANUP_MAX_BATCHES; batch += 1) {
@@ -162,7 +167,10 @@ export function createCommentAbuseCleanupScheduler(
   };
 }
 
-export async function createShelfServer(config: ShelfServerConfig): Promise<ShelfServer> {
+export async function createShelfServer(
+  config: ShelfServerConfig,
+  live?: Omit<LiveRoutesOptions, 'origin'>,
+): Promise<ShelfServer> {
   const persistence = createShelfPersistence(config.persistence);
   const shareSecurity = createHmacShareSecurityCodecs(config.share.signingKey);
   let humanAuth: HumanAuth | undefined;
@@ -182,6 +190,9 @@ export async function createShelfServer(config: ShelfServerConfig): Promise<Shel
     const credentials = createAccessCredentialService({ repository: persistence.authRepository });
     const readiness = createReadinessState(() => persistence.ready());
     const shelfApp = await createShelfApp({
+      ...(live === undefined
+        ? {}
+        : { live: { ...live, origin: new URL(config.auth.baseUrl).origin } }),
       authenticator: createHybridAuthenticator({
         humanAuth: shelfHumanAuth,
         credentials,
@@ -235,11 +246,14 @@ export async function createShelfServer(config: ShelfServerConfig): Promise<Shel
       shelfApp.log,
       config.commentAbuseCleanup,
     );
-    const retentionCleanup = createArtifactRetentionCleanupScheduler(
-      persistence,
-      shelfApp.log,
-      config.artifactRetentionCleanup,
-    );
+    const retentionCleanup = createArtifactRetentionCleanupScheduler(persistence, shelfApp.log, {
+      ...config.artifactRetentionCleanup,
+      ...(live === undefined
+        ? {}
+        : {
+            onTrash: () => liveRevocationsFor(shelfApp).publish({ kind: 'artifacts-changed' }),
+          }),
+    });
 
     let closePromise: Promise<void> | undefined;
     return {

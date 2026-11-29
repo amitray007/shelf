@@ -1,0 +1,235 @@
+import { randomBytes } from 'node:crypto';
+
+import {
+  ErrorEnvelopeSchema,
+  type LiveTicketRequest,
+  LiveTicketRequestSchema,
+  LiveTicketResponseSchema,
+  type LiveVisitorTicketRequest,
+  LiveVisitorTicketRequestSchema,
+  OpaqueShareIdSchema,
+  PublicShareCodeSchema,
+} from '@shelf/contracts';
+import {
+  AuthorizationDeniedError,
+  createLiveTicketService,
+  type LiveArtifactAccessReader,
+  type LiveAuthority,
+  ShareNotFoundError,
+  ShelfCoreError,
+} from '@shelf/core';
+import type { FastifyInstance, FastifyReply, FastifyRequest } from 'fastify';
+import { Type } from 'typebox';
+
+import type { ShelfAppDependencies } from '../app.js';
+import { AuthenticationRequiredError } from '../plugins/errors.js';
+import { requestCancellationSignal } from '../request-cancellation.js';
+import { readViewerSessionCookie } from '../routes/shares.js';
+import { createLiveAccessPolicy } from './access.js';
+import type { LiveEngine } from './engines.js';
+import { registerLiveGateway } from './gateway.js';
+import { liveRevocationsFor } from './revocations.js';
+
+export interface LiveRoutesOptions {
+  origin: string;
+  engines: LiveEngine;
+  artifacts: LiveArtifactAccessReader;
+  preAuthConnectionLimit?: number;
+  visitorTicketsPerMinute?: number;
+}
+
+const VISITOR_WINDOW_MS = 60_000;
+const MAX_VISITOR_IPS = 4_096;
+const MAX_TICKET_REQUEST_BYTES = 1_024;
+
+function createVisitorLimiter(limit: number, now: () => number) {
+  const buckets = new Map<string, number>();
+  let window = -1;
+  return (ip: string): boolean => {
+    const currentWindow = Math.floor(now() / VISITOR_WINDOW_MS);
+    if (currentWindow !== window) {
+      window = currentWindow;
+      buckets.clear();
+    }
+    const count = buckets.get(ip);
+    if (count === undefined && buckets.size >= MAX_VISITOR_IPS) return false;
+    if ((count ?? 0) >= limit) return false;
+    buckets.set(ip, (count ?? 0) + 1);
+    return true;
+  };
+}
+
+function validLimit(value: number): boolean {
+  return Number.isSafeInteger(value) && value > 0;
+}
+
+export async function registerLiveRoutes(
+  app: FastifyInstance,
+  dependencies: ShelfAppDependencies,
+  options: LiveRoutesOptions,
+): Promise<void> {
+  const origin = new URL(options.origin);
+  const preAuthConnectionLimit = options.preAuthConnectionLimit ?? 128;
+  const visitorTicketsPerMinute = options.visitorTicketsPerMinute ?? 30;
+  if (
+    origin.origin !== options.origin ||
+    (origin.protocol !== 'https:' && origin.protocol !== 'http:') ||
+    !validLimit(preAuthConnectionLimit) ||
+    !validLimit(visitorTicketsPerMinute)
+  )
+    throw new Error('Invalid Shelf live gateway configuration.');
+
+  const clock = dependencies.shareClock ?? (() => new Date());
+  const now = () => clock().getTime();
+  const tickets = createLiveTicketService({
+    now,
+    random: () => randomBytes(32).toString('base64url'),
+  });
+  const policy = createLiveAccessPolicy(dependencies, options.artifacts);
+  const allowVisitor = createVisitorLimiter(visitorTicketsPerMinute, now);
+
+  await registerLiveGateway(app, {
+    origin: options.origin,
+    preAuthConnectionLimit,
+    engines: options.engines,
+    tickets,
+    policy,
+    revocations: liveRevocationsFor(app),
+    now,
+  });
+
+  async function mint(
+    input: LiveTicketRequest,
+    authority: LiveAuthority,
+    request: FastifyRequest,
+    reply: FastifyReply,
+  ) {
+    const access = await policy.authorize(
+      input,
+      authority,
+      requestCancellationSignal(request, reply),
+    );
+    if (access === undefined) {
+      if ('shareId' in authority) throw new ShareNotFoundError();
+      throw new AuthorizationDeniedError();
+    }
+    const result = tickets.mint({ ...input, ...access, authority });
+    if (result === undefined) {
+      throw new ShelfCoreError(
+        'SERVICE_UNAVAILABLE',
+        'Live ticket capacity is temporarily unavailable.',
+        {
+          retryable: true,
+        },
+      );
+    }
+    return result;
+  }
+
+  function limitVisitor(request: FastifyRequest, reply: FastifyReply): boolean {
+    if (allowVisitor(request.ip)) return true;
+    void reply
+      .code(429)
+      .header('Retry-After', '60')
+      .send({
+        error: {
+          code: 'SERVICE_UNAVAILABLE',
+          message: 'Too many live ticket requests.',
+          retryable: true,
+          requestId: request.id,
+        },
+      });
+    return false;
+  }
+
+  const response = {
+    200: LiveTicketResponseSchema,
+    '4xx': ErrorEnvelopeSchema,
+    '5xx': ErrorEnvelopeSchema,
+  };
+  app.post<{ Body: LiveTicketRequest }>(
+    '/api/v1/live/tickets',
+    {
+      bodyLimit: MAX_TICKET_REQUEST_BYTES,
+      schema: {
+        operationId: 'createLiveTicketV1',
+        body: LiveTicketRequestSchema,
+        response,
+        security: [{ bearerAuth: [] }, { cookieAuth: [] }],
+      },
+    },
+    async (request, reply) => {
+      void reply.header('Cache-Control', 'no-store');
+      const authority = await dependencies.authenticator.authenticateLive?.(request);
+      if (authority === undefined) throw new AuthenticationRequiredError();
+      return mint(request.body, authority, request, reply);
+    },
+  );
+
+  app.post<{ Body: LiveVisitorTicketRequest; Params: { shareId: string } }>(
+    '/api/v1/public/shares/:shareId/live/tickets',
+    {
+      bodyLimit: MAX_TICKET_REQUEST_BYTES,
+      schema: {
+        operationId: 'createProtectedLiveTicketV1',
+        params: Type.Object({ shareId: OpaqueShareIdSchema }),
+        body: LiveVisitorTicketRequestSchema,
+        response,
+      },
+    },
+    async (request, reply) => {
+      void reply.header('Cache-Control', 'no-store');
+      if (!limitVisitor(request, reply)) return reply;
+      const { shareId } = request.params;
+      const token = readViewerSessionCookie(request, shareId);
+      const session =
+        token === undefined
+          ? undefined
+          : dependencies.viewerSessionTokenCodec.verify(token, { shareId, now: clock() });
+      if (session === undefined) throw new ShareNotFoundError();
+      const share = await dependencies.shareRepository.findShare(shareId);
+      if (share === undefined) throw new ShareNotFoundError();
+      return mint(
+        { ...request.body, artifactId: share.artifactId },
+        {
+          kind: 'protected-session',
+          shareId,
+          sessionId: session.sessionId,
+          expiresAt: Date.parse(session.accessExpiresAt),
+        },
+        request,
+        reply,
+      );
+    },
+  );
+
+  app.post<{ Body: LiveVisitorTicketRequest; Params: { selector: string } }>(
+    '/api/v1/public/shares/by-selector/:selector/live/tickets',
+    {
+      bodyLimit: MAX_TICKET_REQUEST_BYTES,
+      schema: {
+        operationId: 'createPublicLiveTicketV1',
+        params: Type.Object({ selector: PublicShareCodeSchema }),
+        body: LiveVisitorTicketRequestSchema,
+        response,
+      },
+    },
+    async (request, reply) => {
+      void reply.header('Cache-Control', 'no-store');
+      if (!limitVisitor(request, reply)) return reply;
+      const { selector } = request.params;
+      const share = await dependencies.shareRepository.findShareByPublicCode(selector);
+      if (share === undefined) throw new ShareNotFoundError();
+      return mint(
+        { ...request.body, artifactId: share.artifactId },
+        {
+          kind: 'public',
+          shareId: share.shareId,
+          selector,
+        },
+        request,
+        reply,
+      );
+    },
+  );
+}
