@@ -89,6 +89,7 @@ test('sheets recalculate across peers, show agent presence and project slot push
     await visitor.screenshot({ path: info.outputPath('sheet-two-humans-and-agent.png') });
     const edited = await edits;
     expect(edited.ok(), await edited.text()).toBe(true);
+    expect(await edited.json()).toMatchObject({ committedProgress: 1 });
     const snapshot = await request.get(`${live}/content`, { headers: agent });
     expect((await snapshot.json()).content.cells).toHaveLength(202);
 
@@ -130,6 +131,40 @@ test('sheets recalculate across peers, show agent presence and project slot push
   } finally {
     await Promise.all([left.close(), right.close(), visitor.close()]);
   }
+});
+
+test('Delete clears every cell in the selected rectangle', async ({ page, request }) => {
+  expect((await request.post('/test/restore')).ok()).toBe(true);
+  await page.setExtraHTTPHeaders({ 'x-fixture-actor': 'Mira' });
+  await page.goto(path);
+  const grid = page.getByRole('grid');
+  await expect(grid).toHaveAttribute('aria-readonly', 'false');
+  for (const [row, column, value] of [
+    [1, 1, '1'],
+    [1, 2, '2'],
+    [2, 1, '3'],
+    [2, 2, '4'],
+    [2, 3, '5'],
+  ] as const)
+    await enter(page, row, column, value);
+  const cell = (row: number, column: number) =>
+    grid
+      .getByRole('row')
+      .nth(row)
+      .getByRole('gridcell')
+      .nth(column - 1);
+  await cell(1, 1).click();
+  await page.keyboard.press('Shift+ArrowRight');
+  await page.keyboard.press('Shift+ArrowDown');
+  await page.keyboard.press('Delete');
+  for (const [row, column] of [
+    [1, 1],
+    [1, 2],
+    [2, 1],
+    [2, 2],
+  ] as const)
+    await expect(cell(row, column).locator('.sheet-value')).toHaveText('');
+  await expect(cell(2, 3).locator('.sheet-value')).toHaveText('5');
 });
 
 test('row insertion keeps formula references and column width supports pointer and keyboard', async ({

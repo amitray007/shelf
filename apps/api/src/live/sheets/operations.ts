@@ -177,6 +177,7 @@ function unbindStep(start: string): Step {
 
 export function prepareSheetOperations(request: Request, actorId: string) {
   const parsed: Step[] = [];
+  const operationEnds: number[] = [];
   for (const operation of request.operations) {
     switch (operation.op) {
       case 'setCells':
@@ -199,6 +200,7 @@ export function prepareSheetOperations(request: Request, actorId: string) {
       default:
         invalidSheet('Unknown sheet operation.');
     }
+    operationEnds.push(parsed.length);
   }
   function checked<T>(work: () => T): T {
     try {
@@ -209,6 +211,9 @@ export function prepareSheetOperations(request: Request, actorId: string) {
   }
   return {
     requestHash: hash(request),
+    completedOperations(committedSteps: number) {
+      return operationEnds.filter((end) => end <= committedSteps).length;
+    },
     plan(doc: Y.Doc) {
       return checked(() =>
         parsed.map((step) => {

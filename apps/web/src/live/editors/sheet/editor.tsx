@@ -417,9 +417,9 @@ function Grid({
         return;
       event.preventDefault();
       move(...delta, event.shiftKey && event.key.startsWith('Arrow'));
-    } else if ((event.key === 'Backspace' || event.key === 'Delete') && !readonly) {
+    } else if ((event.key === 'Backspace' || event.key === 'Delete') && editable) {
       event.preventDefault();
-      apply(new Map([[activeId, { input: '' }]]));
+      clearRange();
     } else if (
       !readonly &&
       (event.key === 'F2' ||
@@ -441,6 +441,18 @@ function Grid({
     left: Math.min(anchor.column, active.column),
     right: Math.max(anchor.column, active.column),
   };
+  function clearRange() {
+    const changes = new Map<string, SheetInput>();
+    for (const cell of projection.inputs) {
+      const row = cell.row - 1;
+      const column = cell.column - 1;
+      if (row < range.top || row > range.bottom || column < range.left || column > range.right)
+        continue;
+      const id = cellKey(rows, columns, { row, column });
+      if (!bound.has(id)) changes.set(id, { input: '' });
+    }
+    if (changes.size > 0) apply(changes);
+  }
   function copy(event: ClipboardEvent<HTMLDivElement>) {
     if (event.target !== event.currentTarget) return;
     const lines: string[] = [];

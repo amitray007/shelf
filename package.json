@@ -29,7 +29,7 @@
     "renderer:dev": "node --env-file=.env.dev apps/api/dist/renderer-cli.js",
     "renderer:start": "node apps/api/dist/renderer-cli.js",
     "shelf": "node apps/cli/dist/index.js",
-    "test": "vitest run --passWithNoTests",
+    "test": "node apps/api/src/live/slides/build-theme.mjs && vitest run --passWithNoTests",
     "test:browser": "pnpm --filter @shelf/web test:browser",
     "test:browser:live": "pnpm --filter @shelf/web test:browser:live",
     "test:browser:live:all": "pnpm --filter @shelf/web test:browser:live:all",

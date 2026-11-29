@@ -77,6 +77,7 @@ export const LiveCreateRequestSchema = Type.Object(
       ]),
     ),
     slots: Type.Optional(Type.Array(LiveSlotDeclarationSchema)),
+    idempotencyKey: Type.Optional(LiveIdempotencyKeySchema),
   },
   { additionalProperties },
 );

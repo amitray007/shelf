@@ -1,5 +1,6 @@
 import { execFile } from 'node:child_process';
 import { randomUUID } from 'node:crypto';
+import { readFile } from 'node:fs/promises';
 import { resolve } from 'node:path';
 import { promisify } from 'node:util';
 import { expect, test, type Page } from '@playwright/test';
@@ -27,7 +28,7 @@ function label(page: Page, value: string) {
     .filter({ hasText: value });
 }
 
-test('renders live chart updates and sealed slides, and exports a readable PPTX', async ({
+test('renders and exports live and sealed charts, and exports a readable PPTX', async ({
   page,
   request,
   browser,
@@ -191,6 +192,30 @@ test('renders live chart updates and sealed slides, and exports a readable PPTX'
     await page.getByRole('button', { name: 'Export deck' }).click();
     await page.getByRole('menuitem', { name: 'Export PPTX' }).click();
     expect((await download).suggestedFilename()).toBe('shelf-deck.pptx');
+    const htmlDownload = page.waitForEvent('download');
+    await page.getByRole('button', { name: 'Export deck' }).click();
+    await page.getByRole('menuitem', { name: 'Export HTML' }).click();
+    const workingHtml = await readFile(await (await htmlDownload).path(), 'utf8');
+    const chartImage = /<img alt="Chart" src="(data:image\/png;base64,[^"]+)"/u;
+    expect(workingHtml).toContain('Monthly orders by month');
+    expect(workingHtml).toMatch(chartImage);
+    const newerCheckpoint = await request.post(`${live}/checkpoint`, { headers });
+    expect(newerCheckpoint.ok(), await newerCheckpoint.text()).toBe(true);
+    const current = await request.get(`/api/v1/artifacts/${artifactId}`, { headers });
+    expect(current.ok(), await current.text()).toBe(true);
+    expect((await current.json()).latestRevision.revisionId).not.toBe(revisionId);
+    const sealed = await page.context().newPage();
+    try {
+      await sealed.goto(`/app/w/workspace-main/artifacts/${artifactId}?revision=${revisionId}`);
+      const sealedDownload = sealed.waitForEvent('download');
+      await sealed.getByRole('link', { name: 'Export HTML' }).click();
+      const sealedHtml = await readFile(await (await sealedDownload).path(), 'utf8');
+      expect(sealedHtml).not.toContain('Monthly orders by month');
+      expect(sealedHtml).toMatch(chartImage);
+      expect(sealedHtml.match(chartImage)?.[1]).not.toBe(workingHtml.match(chartImage)?.[1]);
+    } finally {
+      await sealed.close();
+    }
     await page.emulateMedia({ reducedMotion: 'reduce' });
     await page.getByRole('button', { name: 'Present', exact: true }).click();
     const dialog = page.getByRole('dialog', { name: 'Present slides' });

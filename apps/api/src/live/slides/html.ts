@@ -3,6 +3,7 @@ import { Readable } from 'node:stream';
 import { isSlideLayout, type JSONContent } from '@shelf/core/live/slides';
 
 import { chartDataUri, type SlideChartImages } from './chart-render.js';
+import { type ExportImages, imageLabel, safeExportLink } from '../export-images.js';
 
 const entities: Record<string, string> = {
   '&': '&amp;',
@@ -31,12 +32,16 @@ const markTags: ReadonlyMap<string, string> = new Map([
   ['code', 'code'],
 ]);
 
-function render(node: JSONContent, images: SlideChartImages): string {
+function render(node: JSONContent, charts: SlideChartImages, images: ExportImages): string {
   if (node.text !== undefined) {
     let text = escape(node.text);
     for (const mark of node.marks ?? []) {
       const tag = markTags.get(mark.type);
       if (tag !== undefined) text = `<${tag}>${text}</${tag}>`;
+      if (mark.type === 'link') {
+        const href = safeExportLink(mark.attrs?.href);
+        if (href !== undefined) text = `<a href="${escape(href)}" rel="noreferrer">${text}</a>`;
+      }
     }
     return text;
   }
@@ -46,20 +51,19 @@ function render(node: JSONContent, images: SlideChartImages): string {
     case 'horizontalRule':
       return '<hr>';
     case 'chart': {
-      const chart = images.get(node);
+      const chart = charts.get(node);
       return chart ? `<img alt="Chart" src="${chartDataUri(chart)}">` : '';
     }
     case 'image': {
-      const { src, alt } = node.attrs ?? {};
+      const image = images.get(node);
+      if (image === undefined) return escape(imageLabel(node));
+      const alt = node.attrs?.alt;
       const label = escape(typeof alt === 'string' ? alt : '');
-      return typeof src === 'string' &&
-        /^data:image\/(?:png|jpeg|gif|webp);base64,[a-z0-9+/=]+$/iu.test(src)
-        ? `<img alt="${label}" src="${src}">`
-        : label;
+      return `<img alt="${label}" src="data:${image.mediaType};base64,${image.data.toString('base64')}">`;
     }
     default: {
       let content = '';
-      for (const child of node.content ?? []) content += render(child, images);
+      for (const child of node.content ?? []) content += render(child, charts, images);
       if (node.type === 'codeBlock') return `<pre><code>${content}</code></pre>`;
       const level = node.attrs?.level;
       const tag =
@@ -93,7 +97,8 @@ nav{display:flex;gap:1em;margin-top:2em}
 
 export function exportSlidesHtml(
   deck: JSONContent,
-  images: SlideChartImages,
+  charts: SlideChartImages,
+  images: ExportImages,
   signal: AbortSignal,
 ): Readable {
   function* slides() {
@@ -104,7 +109,7 @@ export function exportSlidesHtml(
       const layout = isSlideLayout(node.attrs?.layout) ? node.attrs.layout : 'title-and-body';
       const previous = index > 0 ? `<a href="#slide-${index}">Previous</a>` : '';
       const next = index + 1 < nodes.length ? `<a href="#slide-${index + 2}">Next</a>` : '';
-      yield `<section id="slide-${index + 1}" data-layout="${layout}">${render(node, images)}<nav>${previous}${next}</nav></section>`;
+      yield `<section id="slide-${index + 1}" data-layout="${layout}">${render(node, charts, images)}<nav>${previous}${next}</nav></section>`;
     }
     yield '</main></body></html>';
   }

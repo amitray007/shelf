@@ -1,4 +1,13 @@
-import { mkdtemp, readFile, readdir, rm, truncate, writeFile } from 'node:fs/promises';
+import {
+  mkdtemp,
+  readFile,
+  readdir,
+  realpath,
+  rm,
+  symlink,
+  truncate,
+  writeFile,
+} from 'node:fs/promises';
 import { createServer, type IncomingMessage } from 'node:http';
 import { tmpdir } from 'node:os';
 import { join } from 'node:path';
@@ -468,6 +477,7 @@ it('serves all five live types and the added tools over MCP stdio', async () => 
     [`GET /api/v1/artifacts/${artifactId}/revisions?limit=20&order=newest&includeLiveGroups=true`]:
       history,
   };
+  let exportReadable = true;
   const server = createServer(async (request, response) => {
     const body = await requestBody(request);
     const { method, url } = request;
@@ -498,7 +508,7 @@ it('serves all five live types and the added tools over MCP stdio', async () => 
     const payload =
       url === `${member}/edits` && method === 'POST'
         ? { ...common, epoch: 1, committedSequence: 1, committedProgress: 1 }
-        : url === `${member}/content?format=${active.format}` && method === 'GET'
+        : url === `${member}/content?format=${active.format}` && method === 'GET' && exportReadable
           ? { ...common, format: active.format, content: active.content }
           : replies[`${method} ${url}`];
     response.writeHead(payload === undefined ? 404 : 200);
@@ -515,6 +525,7 @@ it('serves all five live types and the added tools over MCP stdio', async () => 
   const transport = new StdioClientTransport({
     command: process.execPath,
     args: [fileURLToPath(new URL('../dist/index.js', import.meta.url)), 'mcp', 'serve'],
+    cwd: directory,
     env,
   });
   try {
@@ -551,7 +562,12 @@ it('serves all five live types and the added tools over MCP stdio', async () => 
     for (const example of examples) {
       active = example;
       const { liveType, operations, format, content } = example;
-      const create = { liveType, title: 'Working draft', description: 'MCP test' };
+      const create = {
+        liveType,
+        title: 'Working draft',
+        description: 'MCP test',
+        idempotencyKey: `create-${liveType}`,
+      };
       expect(await call('live_create', create)).toMatchObject({ artifactId, liveType });
       expect(requests.at(-1)).toEqual({
         url: path,
@@ -591,14 +607,42 @@ it('serves all five live types and the added tools over MCP stdio', async () => 
     expect(await call('live_unlock', { artifactId })).toMatchObject({ editMode: 'open' });
     expect(requests.at(-1)?.body).toEqual({ editMode: 'open' });
     expect(await call('live_history', { artifactId })).toEqual(history);
-    const output = join(directory, 'sheet.csv');
-    expect(await call('live_export', { artifactId, format: 'csv', output })).toMatchObject({
+    const output = join(await realpath(directory), 'sheet.csv');
+    const exportCsv = { artifactId, format: 'csv', output: 'sheet.csv' };
+    expect(await call('live_export', exportCsv)).toMatchObject({
       output,
       byteCount: 8,
       mediaType: 'text/csv',
     });
     expect(await readFile(output, 'utf8')).toBe('revenue\n');
-    const docx = join(directory, 'doc.docx');
+    const outside = await temporaryDir();
+    const outsideFile = join(outside, 'protected.csv');
+    await writeFile(outsideFile, 'keep');
+    await symlink(outside, join(directory, 'outside'), 'junction');
+    exportReadable = false;
+    const requestsBeforeRejection = requests.length;
+    for (const rejectedPath of [
+      outsideFile,
+      '../escape.csv',
+      'outside/protected.csv',
+      'sheet.csv',
+    ]) {
+      const rejected = await client.callTool({
+        name: 'live_export',
+        arguments: { ...exportCsv, output: rejectedPath },
+      });
+      expect(rejected).toMatchObject({
+        isError: true,
+        structuredContent: { error: { code: 'INVALID_REQUEST' } },
+      });
+    }
+    expect(requests).toHaveLength(requestsBeforeRejection);
+    expect(await readFile(outsideFile, 'utf8')).toBe('keep');
+    exportReadable = true;
+    await writeFile(output, 'old content');
+    await call('live_export', { ...exportCsv, overwrite: true });
+    expect(await readFile(output, 'utf8')).toBe('revenue\n');
+    const docx = join(await realpath(directory), 'doc.docx');
     const requestsBeforeDocx = requests.length;
     expect(await call('live_export', { artifactId, format: 'docx', output: docx })).toMatchObject({
       output: docx,

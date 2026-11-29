@@ -6,8 +6,10 @@ import { tmpdir } from 'node:os';
 import { join, resolve } from 'node:path';
 import { promisify } from 'node:util';
 import type { ArtifactRevisionPage } from '@shelf/contracts';
+import { createPostgresDatabase, createPostgresLiveRepositories } from '@shelf/postgres';
 import { Client, Pool } from 'pg';
 import { expect, it, vi } from 'vitest';
+import * as Y from 'yjs';
 
 import { createShelfServer } from '../src/server.js';
 import { loadShelfServerConfig } from '../src/server-config.js';
@@ -31,6 +33,52 @@ async function availablePort() {
     listener.close(() => done());
   });
   return port;
+}
+
+async function seedOversizedDocument(connectionString: string, artifactId: string) {
+  const db = createPostgresDatabase({ connectionString });
+  const document = new Y.Doc();
+  try {
+    const fragment = document.getXmlFragment('default');
+    for (const [blockId, depth] of [
+      ['deepest', 78],
+      ['second', 70],
+    ] as const) {
+      let nested = new Y.XmlElement('paragraph');
+      for (let level = 0; level < depth; level++) {
+        const parent = new Y.XmlElement('blockquote');
+        parent.push([nested]);
+        nested = parent;
+      }
+      nested.setAttribute('id', blockId);
+      fragment.push([nested]);
+    }
+    await createPostgresLiveRepositories(db).transaction(artifactId, async (transaction) => {
+      const key = { artifactId, epoch: 1 };
+      const groupId = randomBytes(8).toString('hex');
+      const actorId = 'legacy-editor';
+      const at = new Date();
+      const sequence = await transaction.append({
+        ...key,
+        actorId,
+        update: Y.encodeStateAsUpdate(document),
+      });
+      await transaction.openGroup({ ...key, groupId, openedAt: at });
+      await transaction.recordStep({
+        ...key,
+        groupId,
+        stepId: randomBytes(8).toString('hex'),
+        actorId,
+        startedAt: at,
+        endedAt: at,
+        firstSequence: sequence,
+      });
+      await transaction.extendGroup({ ...key, groupId, lastEditAt: at, throughSequence: sequence });
+    });
+  } finally {
+    document.destroy();
+    await db.destroy();
+  }
 }
 
 async function pauseBeforeDocxSlotRead(
@@ -465,6 +513,188 @@ it.skipIf(adminUrl === undefined)(
       expect(capturedXml).toContain('First draft');
       expect(capturedXml).toContain('>234<');
       expect(capturedXml).not.toMatch(/Later draft|>789</u);
+
+      const legacy = await cli(
+        'live',
+        'create',
+        '--type',
+        'doc',
+        '--title',
+        'Legacy',
+        '--description',
+        'Repair fixture',
+      );
+      const legacyId = String(legacy.artifactId);
+      const legacyPath = `${origin}/api/v1/live/artifacts/${legacyId}`;
+      await seedOversizedDocument(url.href, legacyId);
+      expect(
+        (await fetch(`${legacyPath}/content?format=json`, { headers: slotHeaders })).status,
+      ).toBe(413);
+      const partial = await fetch(`${legacyPath}/edits`, {
+        method: 'POST',
+        headers: slotHeaders,
+        body: JSON.stringify({
+          liveType: 'doc',
+          idempotencyKey: 'repair-by-id',
+          operations: [
+            {
+              op: 'replaceBlock',
+              blockId: 'deepest',
+              block: { type: 'paragraph', content: [{ type: 'text', text: 'Recovered text' }] },
+            },
+          ],
+        }),
+      });
+      expect(partial.status, await partial.text()).toBe(200);
+      expect(await partial.json()).toMatchObject({ committedProgress: 1, committedSequence: 2 });
+      expect(
+        (await fetch(`${legacyPath}/content?format=json`, { headers: slotHeaders })).status,
+      ).toBe(413);
+      const nonReducing = await fetch(`${legacyPath}/edits`, {
+        method: 'POST',
+        headers: slotHeaders,
+        body: JSON.stringify({
+          liveType: 'doc',
+          idempotencyKey: 'no-repair',
+          operations: [
+            {
+              op: 'replaceBlock',
+              blockId: 'deepest',
+              block: { type: 'paragraph', content: [{ type: 'text', text: 'Recovered text' }] },
+            },
+          ],
+        }),
+      });
+      expect(nonReducing.status, await nonReducing.text()).toBe(413);
+      await writeFile(ops, JSON.stringify([{ op: 'deleteBlock', blockId: 'second' }]));
+      expect(await cli('live', 'edit', '--artifact', legacyId, '--ops', ops)).toMatchObject({
+        committedProgress: 1,
+        committedSequence: 3,
+      });
+      expect(
+        await cli('live', 'read', '--artifact', legacyId, '--format', 'markdown'),
+      ).toMatchObject({
+        content: 'Recovered text',
+      });
+
+      const png =
+        'iVBORw0KGgoAAAANSUhEUgAAAAEAAAABCAQAAAC1HAwCAAAAC0lEQVR42mP8/x8AAwMCAO+aTlsAAAAASUVORK5CYII=';
+      const imageFile = join(root, 'photo.png');
+      await writeFile(imageFile, Buffer.from(png, 'base64'));
+      const { publish } = await cli(
+        'publish',
+        imageFile,
+        '--title',
+        'Photo',
+        '--description',
+        'Export image',
+      );
+      const imageId = (publish as { revisionId: string }).revisionId;
+      const unavailable = 'https://external.example/image.png?query=1';
+      const image = {
+        type: 'image',
+        attrs: { src: `${origin}/api/v1/revisions/${imageId}/preview`, alt: 'Embedded photo' },
+      };
+      const external = { type: 'image', attrs: { src: unavailable, alt: 'External photo' } };
+      const link = (text: string, href: string) => ({
+        type: 'text',
+        text,
+        marks: [{ type: 'link', attrs: { href } }],
+      });
+      const linked = {
+        type: 'paragraph',
+        content: [
+          link('Web link', 'https://example.org/?one=1&two=2'),
+          link('Email link', 'mailto:reader@example.org'),
+          // oxlint-disable-next-line eslint/no-script-url -- The export must strip this link.
+          link('Plain label', 'javascript:alert(1)'),
+        ],
+      };
+      const combined = await edit(
+        {
+          liveType: 'doc',
+          idempotencyKey: 'export-media',
+          operations: [image, external, linked].map((block, index) => ({
+            op: 'insertBlock',
+            blockId: `media-${index}`,
+            afterBlockId: index === 0 ? 'summary' : `media-${index - 1}`,
+            block,
+          })),
+        },
+        token,
+      );
+      expect(combined.ok, await combined.text()).toBe(true);
+      const exported = await fetch(docxPath, {
+        headers: { authorization: `Bearer ${reader.token}` },
+      });
+      expect(exported.status).toBe(200);
+      await writeFile(docx, Buffer.from(await exported.arrayBuffer()));
+      const { stdout: mediaList } = await exec('unzip', ['-Z1', docx]);
+      const imageEntry = mediaList
+        .trim()
+        .split('\n')
+        .find((file) => /^word\/media\/.+\.png$/u.test(file));
+      expect(imageEntry).toBeDefined();
+      const embedded = await exec('unzip', ['-p', docx, imageEntry ?? ''], { encoding: 'buffer' });
+      expect(embedded.stdout.toString('base64')).toBe(png);
+      const { stdout: documentXml } = await exec('unzip', ['-p', docx, 'word/document.xml']);
+      const { stdout: relationships } = await exec('unzip', [
+        '-p',
+        docx,
+        'word/_rels/document.xml.rels',
+      ]);
+      expect(documentXml).toContain(unavailable);
+      expect(documentXml).toContain('Plain label');
+      expect(relationships).toContain('https://example.org/?one=1&amp;two=2');
+      expect(relationships).toContain('mailto:reader@example.org');
+      expect(relationships).not.toMatch(/javascript:/u);
+
+      const deck = await cli(
+        'live',
+        'create',
+        '--type',
+        'slides',
+        '--title',
+        'Deck',
+        '--description',
+        'Export fixture',
+      );
+      const deckPath = `${origin}/api/v1/live/artifacts/${String(deck.artifactId)}`;
+      const deckEdit = await fetch(`${deckPath}/edits`, {
+        method: 'POST',
+        headers: slotHeaders,
+        body: JSON.stringify({
+          liveType: 'slides',
+          idempotencyKey: 'deck-media',
+          operations: [
+            {
+              op: 'addSlide',
+              slideId: 'media',
+              afterSlideId: null,
+              slide: {
+                layout: 'image',
+                content: [image, external, linked],
+              },
+            },
+          ],
+        }),
+      });
+      expect(deckEdit.ok, await deckEdit.text()).toBe(true);
+      const deckUrl = `${deckPath}/export?format=html`;
+      const response = await fetch(deckUrl, { headers: slotHeaders });
+      expect(response.status).toBe(200);
+      const html = await response.text();
+      expect(html).toContain(`<img alt="Embedded photo" src="data:image/png;base64,${png}">`);
+      expect(html).toContain(unavailable);
+      expect(html).not.toContain(`src="${unavailable}"`);
+      expect(html).toContain('href="https://example.org/?one=1&amp;two=2"');
+      expect(html).toContain('href="mailto:reader@example.org"');
+      expect(html).toContain('Plain label');
+      expect(html).not.toContain('href="javascript:');
+      expect(
+        (await fetch(`${deckUrl}&revisionId=${String(revisionId)}`, { headers: slotHeaders }))
+          .status,
+      ).toBe(404);
     } finally {
       await server.close();
       await admin.query(`drop database if exists ${database} with (force)`);

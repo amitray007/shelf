@@ -1,10 +1,11 @@
+import { LinkButton } from '@cloudflare/kumo/components/button';
 import { liveSlidesSchema, slideChartSlots } from '@shelf/core/live/slides';
 import type { Node } from '@tiptap/pm/model';
 
 import type { SealedDataSource } from '../live/editor-module.js';
 import { useSealedSlotSource } from '../live/editors/data/slot-data.js';
 import { SlideSlots, useSlideSlots } from '../live/editors/slides/chart.js';
-import { SlidePreview } from '../live/editors/slides/preview.js';
+import { slideExportUrl, SlidePreview } from '../live/editors/slides/preview.js';
 import '../live/editors/doc/editor.css';
 import '../live/editors/slides/editor.css';
 
@@ -21,10 +22,12 @@ function readDeck(snapshot: Readonly<Record<string, unknown>>): Node | undefined
 
 export default function LiveSlidesPreview({
   artifactId,
+  revisionId,
   snapshot,
   source,
 }: {
   artifactId: string;
+  revisionId: string;
   source: SealedDataSource;
   snapshot: Readonly<Record<string, unknown>>;
 }) {
@@ -41,6 +44,16 @@ export default function LiveSlidesPreview({
   return (
     <SlideSlots.Provider value={slots}>
       <div className="live-sealed-slides">
+        <div>
+          <LinkButton
+            size="sm"
+            variant="secondary"
+            href={slideExportUrl(artifactId, 'html', revisionId)}
+            download
+          >
+            Export HTML
+          </LinkButton>
+        </div>
         {deck.children.map((slide) => (
           <div className="slides-canvas" key={String(slide.attrs.slideId)}>
             <SlidePreview node={slide} />

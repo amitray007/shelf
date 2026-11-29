@@ -30,7 +30,7 @@ import { XIcon } from '@phosphor-icons/react/X';
 import { Modal } from '../../../dashboard/dialogs.js';
 import { ActiveChartSlide, SlideChartExtension, SlideSlots, useSlideSlots } from './chart.js';
 import { type DataSlotSource, useSealedSlotSource } from '../data/slot-data.js';
-import { downloadDeck, downloadPptx, SlideFrame, SlidePreview } from './preview.js';
+import { downloadDeck, downloadSlideExport, SlideFrame, SlidePreview } from './preview.js';
 import { DeckToolbar } from './toolbar.js';
 import './editor.css';
 
@@ -301,9 +301,17 @@ function Deck({
           }}
           present={startPresentation}
           presentButton={present}
-          exportHtml={() => exportDeck(() => downloadDeck(slides.map(({ node }) => node)))}
+          exportHtml={() =>
+            exportDeck(() =>
+              source?.kind === 'member'
+                ? downloadSlideExport(artifactId, 'html')
+                : downloadDeck(slides.map(({ node }) => node)),
+            )
+          }
           exportPptx={
-            source?.kind === 'member' ? () => exportDeck(() => downloadPptx(artifactId)) : undefined
+            source?.kind === 'member'
+              ? () => exportDeck(() => downloadSlideExport(artifactId, 'pptx'))
+              : undefined
           }
         />
         {exportError && (

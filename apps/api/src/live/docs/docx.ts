@@ -1,8 +1,11 @@
 import {
   Document,
+  ExternalHyperlink,
   HeadingLevel,
+  ImageRun,
   Packer,
   Paragraph,
+  type ParagraphChild,
   Table,
   TableCell,
   TableRow,
@@ -12,6 +15,7 @@ import { LiveSlotNameSchema, type LiveSlotRow } from '@shelf/contracts';
 import { ShelfCoreError } from '@shelf/core';
 import { type JSONContent, slideRecord } from '@shelf/core/live/slides';
 import { Value } from 'typebox/value';
+import { type ExportImages, imageLabel, safeExportLink } from '../export-images.js';
 
 const MAX_DOCX_TABLE_CELLS = 100_000;
 const MAX_DOCX_CHART_TEXT_BYTES = 32 * 1024 * 1024;
@@ -33,23 +37,40 @@ const headings = [
   HeadingLevel.HEADING_6,
 ];
 
-function inline(node: JSONContent): TextRun[] {
+function inline(node: JSONContent, images: ExportImages): ParagraphChild[] {
   if (node.type === 'hardBreak') return [new TextRun({ break: 1 })];
-  const text =
-    node.text ??
-    (node.type === 'image' && typeof node.attrs?.alt === 'string' ? node.attrs.alt : undefined);
-  if (text === undefined) return (node.content ?? []).flatMap(inline);
+  if (node.type === 'image') {
+    const image = images.get(node);
+    if (image === undefined || image.type === 'webp') return [new TextRun(imageLabel(node))];
+    const { data, type, width, height } = image;
+    const scale = Math.min(1, 560 / width, 640 / height);
+    const alt = typeof node.attrs?.alt === 'string' ? node.attrs.alt : '';
+    return [
+      new ImageRun({
+        type,
+        data,
+        transformation: {
+          width: Math.max(1, Math.round(width * scale)),
+          height: Math.max(1, Math.round(height * scale)),
+        },
+        altText: { name: 'Image', title: alt, description: alt },
+      }),
+    ];
+  }
+  const { text } = node;
+  if (text === undefined) return (node.content ?? []).flatMap((child) => inline(child, images));
   const marks = new Set(node.marks?.map((mark) => mark.type));
-  return [
-    new TextRun({
-      text,
-      bold: marks.has('bold'),
-      italics: marks.has('italic'),
-      strike: marks.has('strike'),
-      ...(marks.has('code') ? { font: 'Courier New' } : {}),
-      ...(marks.has('underline') ? { underline: {} } : {}),
-    }),
-  ];
+  const link = safeExportLink(node.marks?.find((mark) => mark.type === 'link')?.attrs?.href);
+  const run = new TextRun({
+    text,
+    bold: marks.has('bold'),
+    italics: marks.has('italic'),
+    strike: marks.has('strike'),
+    ...(marks.has('code') ? { font: 'Courier New' } : {}),
+    ...(marks.has('underline') ? { underline: {} } : {}),
+    ...(link === undefined ? {} : { style: 'Hyperlink' }),
+  });
+  return link === undefined ? [run] : [new ExternalHyperlink({ link, children: [run] })];
 }
 
 function chartNodes(node: JSONContent): JSONContent[] {
@@ -147,6 +168,7 @@ function checkTableBudget(
 function blocks(
   node: JSONContent,
   slots: ReadonlyMap<string, readonly LiveSlotRow[]>,
+  images: ExportImages,
 ): (Paragraph | Table)[] {
   if (node.type === 'chart') return chartTable(node, slots.get(chartSlot(node)) ?? []);
   const content = node.content ?? [];
@@ -159,7 +181,7 @@ function blocks(
               children: (row.content ?? []).map(
                 (cell) =>
                   new TableCell({
-                    children: (cell.content ?? []).flatMap((child) => blocks(child, slots)),
+                    children: (cell.content ?? []).flatMap((child) => blocks(child, slots, images)),
                   }),
               ),
             }),
@@ -173,26 +195,34 @@ function blocks(
       new Paragraph({
         children:
           node.type === 'orderedList'
-            ? [new TextRun(`${start + index}. `), ...inline(item)]
-            : inline(item),
+            ? [new TextRun(`${start + index}. `), ...inline(item, images)]
+            : inline(item, images),
         ...(node.type === 'bulletList' ? { bullet: { level: 0 } } : {}),
       }),
-      ...chartNodes(item).flatMap((chart) => blocks(chart, slots)),
+      ...chartNodes(item).flatMap((chart) => blocks(chart, slots, images)),
     ]);
   }
   if (node.type === 'doc' || node.type === 'blockquote')
-    return content.flatMap((child) => blocks(child, slots));
+    return content.flatMap((child) => blocks(child, slots, images));
   const heading =
     node.type === 'heading' && typeof node.attrs?.level === 'number'
       ? headings[node.attrs.level - 1]
       : undefined;
-  return [new Paragraph({ children: inline(node), ...(heading === undefined ? {} : { heading }) })];
+  return [
+    new Paragraph({
+      children: inline(node, images),
+      ...(heading === undefined ? {} : { heading }),
+    }),
+  ];
 }
 
 export function exportDocx(
   document: JSONContent,
   slots: ReadonlyMap<string, readonly LiveSlotRow[]>,
+  images: ExportImages,
 ): Promise<Buffer> {
   checkTableBudget(document, slots);
-  return Packer.toBuffer(new Document({ sections: [{ children: blocks(document, slots) }] }));
+  return Packer.toBuffer(
+    new Document({ sections: [{ children: blocks(document, slots, images) }] }),
+  );
 }

@@ -329,6 +329,7 @@ export async function createShelfApp(options: CreateShelfAppOptions): Promise<Fa
       options.liveArtifacts,
       options.documentLiveRoutes,
       mintLiveTicket,
+      live?.origin,
     );
   }
   if (options.health !== undefined) registerHealthRoutes(app, options.health);

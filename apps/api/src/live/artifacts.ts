@@ -54,6 +54,7 @@ import { importSheet } from './sheets/import.js';
 import type { registerLiveRoutes } from './routes.js';
 import { registerDataSlotRoutes } from './data/routes.js';
 import { registerLiveExportRoute } from './export-route.js';
+import { resolveShelfExportImage } from './export-images.js';
 import { liveRevocationsFor } from './revocations.js';
 import { invalidSlot, MAX_SLOT_BYTES, pushLiveSlot, validateSlotSettings } from './slots.js';
 
@@ -93,6 +94,7 @@ export function registerLiveArtifactRoutes(
   options?: LiveArtifactHttpOptions,
   documentOnly = false,
   mint?: Awaited<ReturnType<typeof registerLiveRoutes>>['mint'],
+  origin?: string,
 ): void {
   const version = (artifactId: string) => ({ apiVersion: 'v1' as const, artifactId });
   const identities = new WeakMap<FastifyRequest, AuthenticationContext>();
@@ -289,7 +291,19 @@ export function registerLiveArtifactRoutes(
     app,
     dependencies,
     () => persistence().repositories,
-    (request, reply) => authorize(request, reply, READ_REVISION_OPERATION),
+    async (request, reply) => {
+      const { actor, signal } = await authorize(request, reply, READ_REVISION_OPERATION);
+      return {
+        signal,
+        resolveImage: resolveShelfExportImage(
+          dependencies,
+          persistence().repositories,
+          origin,
+          actor,
+          signal,
+        ),
+      };
+    },
   );
 
   registerDataSlotRoutes(

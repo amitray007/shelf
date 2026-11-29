@@ -30,7 +30,14 @@ function DocumentPreview({
     entryUrl: (path: string) => folderEntryDownloadUrl(revisionId, path),
   };
   if (liveType === 'slides')
-    return <SlidesPreview artifactId={artifactId} snapshot={snapshot} source={source} />;
+    return (
+      <SlidesPreview
+        artifactId={artifactId}
+        revisionId={revisionId}
+        snapshot={snapshot}
+        source={source}
+      />
+    );
   const Editor = liveEditors[liveType];
   return (
     <Editor
