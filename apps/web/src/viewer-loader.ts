@@ -103,6 +103,26 @@ export async function loadViewerPayload(
   const resolution =
     initialResolution ?? (await resolveViewerShare(reference, authority, signal, revisionId));
   if (isFolderShareResolution(resolution)) {
+    const liveType = resolution.artifact.liveType;
+    const sealed = resolution.target.mode === 'pinned' || revisionId !== undefined;
+    if (liveType !== undefined && (!sealed || liveType === 'doc')) {
+      const snapshot: unknown = sealed
+        ? JSON.parse(
+            new TextDecoder().decode(
+              await loadViewerFolderEntryBytes(resolution, authority, 'content.json', signal),
+            ),
+          )
+        : undefined;
+      if (sealed && (typeof snapshot !== 'object' || snapshot === null || Array.isArray(snapshot)))
+        throw new PublicShareUnavailableError();
+      return {
+        kind: 'live',
+        resolution,
+        authority,
+        liveType,
+        ...(snapshot === undefined ? {} : { snapshot: snapshot as Record<string, unknown> }),
+      };
+    }
     // Begin the first tree page while the viewer UI chunk and renderer config load.
     void loadViewerFolderPage(resolution, authority, signal)
       .then((page) => {

@@ -7,6 +7,8 @@ import { registerShareDocuments, type ShareDocumentReader } from './share-docume
 
 export interface WebAppOptions {
   readonly root: string;
+  readonly origin?: string;
+  readonly sheetEditorWasm?: boolean;
   readonly rendererOrigin?: string;
   /**
    * Origins permitted to frame the document, for deployments that embed Shelf
@@ -20,6 +22,8 @@ function applyDocumentHeaders(
   reply: FastifyReply,
   rendererOrigin: string | undefined,
   allowedFrameOrigins: readonly string[] | undefined,
+  websocketOrigin: string | undefined,
+  sheetEditorWasm = false,
 ): void {
   const rendererSource = rendererOrigin ?? "'none'";
   const frameAncestors =
@@ -32,7 +36,7 @@ function applyDocumentHeaders(
     [
       "default-src 'none'",
       "base-uri 'none'",
-      "connect-src 'self'",
+      `connect-src 'self'${websocketOrigin === undefined ? '' : ` ${websocketOrigin}`}`,
       "font-src 'self'",
       `form-action 'self' ${rendererSource}`,
       `frame-src ${rendererSource}`,
@@ -40,7 +44,7 @@ function applyDocumentHeaders(
       "img-src 'self' https://api.dicebear.com data: blob:",
       "media-src 'self'",
       "object-src 'none'",
-      "script-src 'self'",
+      `script-src 'self'${sheetEditorWasm ? " 'wasm-unsafe-eval'" : ''}`,
       "style-src 'self' 'unsafe-inline'",
     ].join('; '),
   );
@@ -139,6 +143,11 @@ export function addShareBoot(
 }
 
 export async function registerWebApp(app: FastifyInstance, options: WebAppOptions): Promise<void> {
+  const origin = options.origin === undefined ? undefined : new URL(options.origin);
+  const websocketOrigin =
+    origin === undefined
+      ? undefined
+      : `${origin.protocol === 'https:' ? 'wss:' : 'ws:'}//${origin.host}`;
   const root = resolve(options.root);
   const metadata = await lstat(root);
   if (!metadata.isDirectory() || metadata.isSymbolicLink()) {
@@ -234,14 +243,27 @@ export async function registerWebApp(app: FastifyInstance, options: WebAppOption
   });
   if (options.shareReader !== undefined) {
     registerShareDocuments(app, options.shareReader, shareDocument, (reply) =>
-      applyDocumentHeaders(reply, options.rendererOrigin, options.allowedFrameOrigins),
+      applyDocumentHeaders(
+        reply,
+        options.rendererOrigin,
+        options.allowedFrameOrigins,
+        websocketOrigin,
+      ),
     );
   }
   const paths = ['/', '/signin', '/app', '/app/*', '/preview/:artifactId'];
+  const sheetPath = '/app/w/:workspaceId/artifacts/:artifactId/live/sheet';
+  if (options.sheetEditorWasm === true) paths.push(sheetPath);
   if (options.shareReader === undefined) paths.push('/s/:shareId');
   for (const path of paths) {
     app.get(path, { schema: { hide: true } }, async (_request, reply) => {
-      applyDocumentHeaders(reply, options.rendererOrigin, options.allowedFrameOrigins);
+      applyDocumentHeaders(
+        reply,
+        options.rendererOrigin,
+        options.allowedFrameOrigins,
+        websocketOrigin,
+        path === sheetPath,
+      );
       if (path === '/s/:shareId') return reply.type('text/html').send(shareDocument);
       return reply.sendFile('index.html', root, {
         cacheControl: false,

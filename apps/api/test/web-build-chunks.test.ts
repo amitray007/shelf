@@ -65,6 +65,7 @@ describe.skipIf(!existsSync(manifestPath))('production web chunk boundaries', ()
     const reachable = graph(shareRoots, true);
     const features = [
       'src/components/markdown-view.tsx',
+      'src/live/share-view.tsx',
       'src/components/folder-browser.tsx',
       'src/components/preview/pdf-preview.tsx',
       'src/components/preview/office-document-preview.tsx',

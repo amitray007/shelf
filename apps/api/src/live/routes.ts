@@ -89,7 +89,7 @@ export async function registerLiveRoutes(
   app: FastifyInstance,
   dependencies: ShelfAppDependencies,
   options: LiveRoutesOptions,
-): Promise<MintBoardAgentTicket> {
+) {
   const origin = new URL(options.origin);
   const preAuthConnectionLimit = options.preAuthConnectionLimit ?? 128;
   const visitorTicketsPerMinute = options.visitorTicketsPerMinute ?? 30;
@@ -263,7 +263,7 @@ export async function registerLiveRoutes(
       );
     },
   );
-  return async (artifactId, epoch, authority, name) => {
+  const mintBoardAgentTicket: MintBoardAgentTicket = async (artifactId, epoch, authority, name) => {
     const input = { artifactId, engine: 'tldraw', permission: 'edit' } as const;
     if (authority.kind !== 'access-credential') return undefined;
     const access = await policy.authorize(input, authority);
@@ -275,4 +275,5 @@ export async function registerLiveRoutes(
       agent: { actorId: authority.actorId, name: name.slice(0, 128) },
     })?.ticket;
   };
+  return { mint, mintBoardAgentTicket };
 }

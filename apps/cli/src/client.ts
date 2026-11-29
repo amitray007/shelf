@@ -470,7 +470,12 @@ async function requestApiJson<T>(
 
 export async function requestLiveArtifact<Schema extends TSchema>(
   context: RemoteContext,
-  request: { path: string; method: 'POST' | 'PUT'; body: unknown; expectedStatus?: number },
+  request: {
+    path: string;
+    method: 'GET' | 'POST' | 'PUT';
+    body?: unknown;
+    expectedStatus?: number;
+  },
   response: Schema,
   fetch: typeof globalThis.fetch = defaultDependencies.fetch,
 ): Promise<Static<Schema>> {
@@ -483,7 +488,7 @@ export async function requestLiveArtifact<Schema extends TSchema>(
         token: context.token,
         allowInsecureLoopback,
         method: request.method,
-        body: JSON.stringify(request.body),
+        ...(request.body === undefined ? {} : { body: JSON.stringify(request.body) }),
         ...(request.expectedStatus === undefined ? {} : { expectedStatus: request.expectedStatus }),
       },
       { fetch },

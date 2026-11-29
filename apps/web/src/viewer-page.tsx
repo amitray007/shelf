@@ -22,7 +22,7 @@ import {
 import type { ViewerShareReference } from './capability.js';
 import { type ArtifactFileContent, ArtifactFileView } from './components/artifact-file-view.js';
 import type { FolderBrowserReview } from './components/folder-browser.js';
-import { LazyFolderBrowser as FolderBrowser } from './components/lazy-views.js';
+import { LazyFolderBrowser as FolderBrowser, LazyLiveShareView } from './components/lazy-views.js';
 import { RendererFrame } from './components/renderer-frame.js';
 import { DiscussionPanel } from './components/review/discussion-panel.js';
 import { readReviewValue, writeReviewValue } from './components/review/persistence.js';
@@ -329,6 +329,15 @@ function FolderArtifact({
 
 export function ViewerPage() {
   const payload = useLoaderData() as PublicSharePayload;
+  if (payload.kind === 'live') return <LazyLiveShareView payload={payload} />;
+  return <RevisionViewerPage payload={payload} />;
+}
+
+function RevisionViewerPage({
+  payload,
+}: {
+  payload: Exclude<PublicSharePayload, { kind: 'live' }>;
+}) {
   const artifactTitle =
     payload.resolution.revision.publisherMetadata?.title?.trim() ||
     payload.resolution.revision.title?.trim() ||

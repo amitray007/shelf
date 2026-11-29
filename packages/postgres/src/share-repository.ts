@@ -27,6 +27,7 @@ type DatabaseExecutor = ShelfPostgresDatabase | Transaction<ShelfPostgresSchema>
 type ArtifactWithLatestRow = RevisionRow & {
   artifact_name: string;
   artifact_kind: 'file' | 'folder' | 'live';
+  artifact_live_type: NonNullable<StoredArtifact['liveType']> | null;
   artifact_created_at: Date;
   artifact_updated_at: Date;
   artifact_retention_mode: 'automatic' | 'keep';
@@ -106,6 +107,7 @@ function storedArtifact(row: ArtifactWithLatestRow): StoredArtifact {
     workspaceId: row.workspace_id,
     artifactId: row.artifact_id,
     kind: row.artifact_kind === 'live' ? 'folder' : row.artifact_kind,
+    ...(row.artifact_live_type === null ? {} : { liveType: row.artifact_live_type }),
     name: row.artifact_name,
     createdAt: row.artifact_created_at.toISOString(),
     updatedAt: row.artifact_updated_at.toISOString(),
@@ -166,6 +168,11 @@ async function findArtifact(
     .select([
       'artifact.name as artifact_name',
       'artifact.kind as artifact_kind',
+      sql<NonNullable<
+        StoredArtifact['liveType']
+      > | null>`(select live_type from shelf_live_artifacts where artifact_id = artifact.artifact_id)`.as(
+        'artifact_live_type',
+      ),
       'artifact.created_at as artifact_created_at',
       'artifact.updated_at as artifact_updated_at',
       'artifact.retention_mode as artifact_retention_mode',
@@ -376,6 +383,7 @@ async function resolveTarget(
       sql<ArtifactWithLatestRow>`jsonb_build_object(
         'artifact_name', artifact.name,
         'artifact_kind', artifact.kind,
+        'artifact_live_type', (select live_type from shelf_live_artifacts where artifact_id = artifact.artifact_id),
         'artifact_created_at', artifact.created_at,
         'artifact_updated_at', artifact.updated_at,
         'artifact_retention_mode', artifact.retention_mode,
