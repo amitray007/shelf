@@ -170,7 +170,7 @@ test('pinned board renders an image via the sealed revision', async ({
     );
   });
   expect((await upload).status()).toBe(201);
-  await expect(page.locator('img.tl-image')).toBeVisible();
+  await expect(page.locator('img.tl-image[src^="/api/v1/live/"]:visible').first()).toBeVisible();
   await expect(page.getByLabel('Connection and save status')).toHaveText('Saved');
   const revisionId = await board.checkpoint();
   const link = await board.share({
