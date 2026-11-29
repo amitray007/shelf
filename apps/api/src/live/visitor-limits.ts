@@ -33,10 +33,10 @@ export function liveVisitorBucket(request: FastifyRequest): string {
   return address.toString();
 }
 
-export function rejectLiveRateLimit(reply: FastifyReply, message: string) {
+export function rejectLiveRateLimit(reply: FastifyReply, message: string, retryAfter = 60) {
   return reply
     .code(429)
-    .header('Retry-After', '60')
+    .header('Retry-After', String(retryAfter))
     .send({
       error: {
         code: 'SERVICE_UNAVAILABLE',

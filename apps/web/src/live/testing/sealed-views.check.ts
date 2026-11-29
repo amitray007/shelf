@@ -263,31 +263,44 @@ test('pinned board renders crisp text and revision-scoped images', async ({
   }
 });
 
-test('pinned sheet calculates formulas from sealed cells and slot values', async ({
-  page,
-  request,
-}, info) => {
-  const sheet = await createFixture(request, 'sheet', 'Pinned revenue sheet');
-  await sheet.push('January', 23);
-  await sheet.edit([
-    { op: 'bindRange', slot: 'metrics', start: 'A1', end: 'A1', fields: ['total'] },
-    { op: 'setCells', cells: [{ cell: 'B1', input: '=A1*3' }] },
-  ]);
-  const revisionId = await sheet.checkpoint();
-  const link = await sheet.share({ accessType: 'public', target: { mode: 'pinned', revisionId } });
-  await sheet.push('February', 71);
-  await sheet.edit([{ op: 'setCells', cells: [{ cell: 'B1', input: '=A1*4' }] }]);
-  const liveRequests = watchLiveRequests(page);
-  await page.goto(link);
-  const grid = page.getByRole('grid', { name: 'Sheet grid' });
-  await expect(grid).toHaveAttribute('aria-readonly', 'true');
-  await expect(grid.getByRole('gridcell', { name: 'A1, slot metrics' })).toHaveText('23');
-  await expect(grid.getByRole('gridcell', { name: '69', exact: true })).toBeVisible();
-  await expect(grid.getByText('71', { exact: true })).toHaveCount(0);
-  await expect(page.getByRole('textbox', { name: 'Formula bar' })).toHaveAttribute('readonly', '');
-  expect(liveRequests).toEqual([]);
-  await page.screenshot({ path: info.outputPath('pinned-sheet.png') });
-});
+for (const accessType of ['public', 'protected'] as const) {
+  test(`pinned ${accessType} sheet calculates formulas from sealed cells and slot values`, async ({
+    page,
+    request,
+  }, info) => {
+    const sheet = await createFixture(request, 'sheet', 'Pinned revenue sheet');
+    await sheet.push('January', 23);
+    await sheet.edit([
+      { op: 'bindRange', slot: 'metrics', start: 'A1', end: 'A1', fields: ['total'] },
+      { op: 'setCells', cells: [{ cell: 'B1', input: '=A1*3' }] },
+    ]);
+    const revisionId = await sheet.checkpoint();
+    const link = await sheet.share({ accessType, target: { mode: 'pinned', revisionId } });
+    await sheet.push('February', 71);
+    await sheet.edit([{ op: 'setCells', cells: [{ cell: 'B1', input: '=A1*4' }] }]);
+    const liveRequests = watchLiveRequests(page);
+    const rawRequests: string[] = [];
+    page.on('request', (outgoing) => {
+      const path = new URL(outgoing.url()).searchParams.get('path');
+      if (path === 'slots.json' || path?.startsWith('slots/')) rawRequests.push(path);
+    });
+    await page.goto(link);
+    const grid = page.getByRole('grid', { name: 'Sheet grid' });
+    await expect(grid).toHaveAttribute('aria-readonly', 'true');
+    await expect(grid.getByRole('gridcell', { name: 'A1, slot metrics' })).toHaveText('23');
+    await expect(grid.getByRole('gridcell', { name: '69', exact: true })).toBeVisible();
+    await expect(grid.getByText('71', { exact: true })).toHaveCount(0);
+    await expect(page.getByRole('textbox', { name: 'Formula bar' })).toHaveAttribute(
+      'readonly',
+      '',
+    );
+    expect(liveRequests.map((url) => new URL(url).pathname)).toEqual([
+      expect.stringMatching(/\/live\/sheet$/u),
+    ]);
+    expect(rawRequests).toEqual([]);
+    await page.screenshot({ path: info.outputPath('pinned-sheet.png') });
+  });
+}
 
 test('the dashboard shows the sheet cells sealed in the selected revision', async ({
   page,

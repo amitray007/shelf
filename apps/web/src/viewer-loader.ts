@@ -5,6 +5,7 @@ import {
   loadViewerFileBytes,
   loadViewerFolderEntryBytes,
   loadViewerFolderPage,
+  loadViewerSealedSheet,
   MAX_VIEWER_CACHED_BYTES,
   type PublicSharePayload,
   PublicShareUnavailableError,
@@ -110,11 +111,14 @@ export async function loadViewerPayload(
     if (liveType !== undefined) {
       if (!sealed || liveType === 'data')
         return { kind: 'live', resolution, authority, liveType, sealed };
-      const content: unknown = JSON.parse(
-        new TextDecoder().decode(
-          await loadViewerFolderEntryBytes(resolution, authority, 'content.json', signal),
-        ),
-      );
+      const content: unknown =
+        liveType === 'sheet'
+          ? await loadViewerSealedSheet(resolution, authority, signal)
+          : JSON.parse(
+              new TextDecoder().decode(
+                await loadViewerFolderEntryBytes(resolution, authority, 'content.json', signal),
+              ),
+            );
       const snapshot =
         liveType === 'board' && Array.isArray(content) ? { records: content } : content;
       if (typeof snapshot !== 'object' || snapshot === null || Array.isArray(snapshot))

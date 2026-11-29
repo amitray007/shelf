@@ -8,7 +8,7 @@ import {
   type LiveSlotVersion,
   ShelfCoreError,
 } from '@shelf/core';
-import { sql } from 'kysely';
+import { sql, type RawBuilder } from 'kysely';
 
 import type { ShelfPostgresDatabase } from '../database.js';
 import {
@@ -64,14 +64,9 @@ function invalidSlot(message: string): ShelfCoreError {
   return new ShelfCoreError('INVALID_REQUEST', message, { retryable: false });
 }
 
-export async function pruneSlotVersions(
-  database: ShelfPostgresDatabase,
-  artifactId: string,
-  slotName?: string,
-): Promise<void> {
-  await sql`
-    with candidates as (
-      select version.slot_name, version.version
+function expiredSlotVersions(scope: RawBuilder<unknown>) {
+  return sql`
+      select version.artifact_id, version.slot_name, version.version
       from shelf_live_slots as slot
       cross join lateral (
         select version from shelf_live_slot_versions
@@ -80,8 +75,7 @@ export async function pruneSlotVersions(
       ) as cutoff
       join shelf_live_slot_versions as version on version.artifact_id = slot.artifact_id
         and version.slot_name = slot.slot_name and version.version < cutoff.version
-      where slot.artifact_id = ${artifactId}
-        ${slotName === undefined ? sql`` : sql`and slot.slot_name = ${slotName}`}
+      where ${scope}
         and not exists (
           select 1 from shelf_live_groups as pending
           where pending.artifact_id = slot.artifact_id and pending.sealed_at is null and pending.frozen
@@ -89,10 +83,17 @@ export async function pruneSlotVersions(
               jsonb_build_object('slotName', version.slot_name, 'version', version.version)
             ))
         )
-      for update of version skip locked
-    ), expired as (
+  `;
+}
+
+async function expireSlotVersions(
+  database: ShelfPostgresDatabase,
+  candidates: RawBuilder<unknown>,
+): Promise<void> {
+  await sql`
+    with candidates as (${candidates}), expired as (
       delete from shelf_live_slot_versions as version using candidates
-      where version.artifact_id = ${artifactId} and version.slot_name = candidates.slot_name
+      where version.artifact_id = candidates.artifact_id and version.slot_name = candidates.slot_name
         and version.version = candidates.version
       returning version.artifact_id, version.slot_name, actor_id, idempotency_key, request_hash, content_id
     ), recorded as (
@@ -104,6 +105,51 @@ export async function pruneSlotVersions(
     from expired where content_id is not null
     on conflict (content_id) do nothing
   `.execute(database);
+}
+
+export function pruneSlotVersions(
+  database: ShelfPostgresDatabase,
+  artifactId: string,
+  slotName?: string,
+): Promise<void> {
+  const scope = sql`slot.artifact_id = ${artifactId}
+    ${slotName === undefined ? sql`` : sql`and slot.slot_name = ${slotName}`}`;
+  return expireSlotVersions(
+    database,
+    sql`
+    ${expiredSlotVersions(scope)} for update of version skip locked
+  `,
+  );
+}
+
+export async function pruneSkippedSlotVersions(
+  database: ShelfPostgresDatabase,
+  limit: number,
+): Promise<void> {
+  await inTransaction(database, async (transaction) => {
+    const { rows } = await sql<{ artifact_id: string }>`
+      select artifact.artifact_id
+      from shelf_live_artifacts as live
+      join shelf_artifacts as artifact using (artifact_id)
+      where artifact.deleted_at is null and exists (
+        ${expiredSlotVersions(sql`slot.artifact_id = artifact.artifact_id`)}
+      )
+      order by artifact.artifact_id
+      limit ${limit} for update of artifact skip locked
+    `.execute(transaction);
+    if (rows.length === 0) return;
+    const artifactIds = rows.map(({ artifact_id }) => artifact_id);
+    // Recheck frozen references after acquiring the same locks used by group writers.
+    const scope = sql`slot.artifact_id = any(${artifactIds}::text[])`;
+    await expireSlotVersions(
+      transaction,
+      sql`
+      ${expiredSlotVersions(scope)}
+      order by version.artifact_id, version.slot_name, version.version
+      limit ${limit} for update of version skip locked
+    `,
+    );
+  });
 }
 
 async function findSlotPush(

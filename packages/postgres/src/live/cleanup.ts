@@ -1,6 +1,7 @@
 import { sql } from 'kysely';
 
 import type { ShelfPostgresDatabase } from '../database.js';
+import { pruneSkippedSlotVersions } from './slots.js';
 
 const OPERATION_ARCHIVE_AGE_MS = 30 * 24 * 60 * 60 * 1000;
 
@@ -44,4 +45,5 @@ export async function cleanupLiveHistory(
     where (journal.artifact_id, journal.epoch, journal.sequence) =
       (due.artifact_id, due.epoch, due.sequence)
   `.execute(database);
+  await pruneSkippedSlotVersions(database, limit);
 }

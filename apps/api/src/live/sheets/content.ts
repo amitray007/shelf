@@ -1,7 +1,12 @@
+import { LIVE_SNAPSHOT_FILES, type LiveSlotRow } from '@shelf/contracts';
 import {
+  ArtifactNotFoundError,
   assertLiveSnapshotLimits,
+  ShareNotFoundError,
   type ContentReader,
   type LiveRepositories,
+  type LiveSettings,
+  type LiveSlotReadRepositories,
   type LiveSnapshotSource,
 } from '@shelf/core';
 import { replayYjsState } from '@shelf/core/live/yjs';
@@ -10,9 +15,10 @@ import {
   projectSheetBindings,
   sheetInputs,
   sheetModel,
+  type EngineCell,
 } from '@shelf/core/live/sheets';
 import * as Y from 'yjs';
-import { readSlotRows } from '../slots.js';
+import { readLiveJson, readSlotRows } from '../slots.js';
 import { sheetError } from './operations.js';
 
 export function emptySheetState() {
@@ -61,10 +67,15 @@ async function readBindings(
   return { slots, overrides: [...overrides] };
 }
 
-export async function projectSheet(doc: Y.Doc, artifactId: string, options: SheetSlots) {
+export async function projectSheet(
+  doc: Y.Doc,
+  artifactId: string,
+  options: SheetSlots,
+  signal?: AbortSignal,
+) {
   const model = sheetModel(doc);
   const projection = sheetProjection(model);
-  const { slots, overrides } = await readBindings(projection.bindings, artifactId, options);
+  const { slots, overrides } = await readBindings(projection.bindings, artifactId, options, signal);
   return {
     ...projection,
     cells: sheetInputs(
@@ -74,6 +85,93 @@ export async function projectSheet(doc: Y.Doc, artifactId: string, options: Shee
       model.inserted,
     ),
     slots,
+  };
+}
+
+async function withCommittedSheet<T>(
+  snapshot: LiveSlotReadRepositories,
+  { artifactId, epoch }: Pick<LiveSettings, 'artifactId' | 'epoch'>,
+  read: (doc: Y.Doc) => Promise<T>,
+): Promise<T | undefined> {
+  const committed = await snapshot.readState(artifactId);
+  if (committed?.state.epoch !== epoch) return undefined;
+  const doc = new Y.Doc();
+  try {
+    replayYjsState(doc, committed);
+    return await read(doc);
+  } finally {
+    doc.destroy();
+  }
+}
+
+export async function readWorkingSheet(
+  options: {
+    repositories: Pick<LiveRepositories, 'withSlotRead'>;
+    contentReader: ContentReader;
+  },
+  settings: LiveSettings,
+  signal: AbortSignal,
+) {
+  return options.repositories.withSlotRead(
+    async (snapshot) => {
+      signal.throwIfAborted();
+      const sheet = await withCommittedSheet(snapshot, settings, (doc) =>
+        projectSheet(doc, settings.artifactId, { ...options, repositories: snapshot }, signal),
+      );
+      if (sheet === undefined) throw new ArtifactNotFoundError();
+      return sheet;
+    },
+    async (sheet) => sheet,
+  );
+}
+
+type SealedSheet = ReturnType<typeof sheetProjection> & {
+  cells: EngineCell[];
+  bindingValues?: 'slots';
+};
+
+export async function readSealedSheet(
+  repositories: Pick<LiveRepositories, 'readLiveSnapshot'>,
+  reader: ContentReader,
+  {
+    artifactId,
+    revisionId,
+    signal,
+  }: { artifactId: string; revisionId: string; signal: AbortSignal },
+) {
+  const snapshot = await repositories.readLiveSnapshot(artifactId, revisionId);
+  const files = new Map(snapshot?.entries.map((entry) => [entry.path, entry]));
+  const content = files.get(LIVE_SNAPSHOT_FILES.content);
+  if (content?.kind !== 'file') throw new ShareNotFoundError();
+  const { rows, columns, widths, bindings, cells, bindingValues } = await readLiveJson<SealedSheet>(
+    reader,
+    content.content,
+    signal,
+  );
+  if (bindingValues !== 'slots' || bindings.length === 0)
+    return { rows, columns, widths, bindings, cells };
+  const index = files.get(LIVE_SNAPSHOT_FILES.slots);
+  if (index?.kind !== 'file') throw new ShareNotFoundError();
+  const slots = await readLiveJson<{ slotName: string; path: string }[]>(
+    reader,
+    index.content,
+    signal,
+  );
+  const paths = new Map(slots.map(({ slotName, path }) => [slotName, path]));
+  const projected = await projectSheetBindings(bindings, async (slot) => {
+    signal.throwIfAborted();
+    const path = paths.get(slot);
+    if (path === undefined) return [];
+    const file = files.get(path);
+    if (!path.startsWith('slots/') || file?.kind !== 'file') throw new ShareNotFoundError();
+    return readLiveJson<LiveSlotRow[]>(reader, file.content, signal);
+  }).catch(sheetError);
+  return {
+    rows,
+    columns,
+    widths,
+    bindings,
+    cells: [...cells, ...sheetInputs(rows, columns, projected)],
   };
 }
 
@@ -148,11 +246,7 @@ export async function readSheetBindings(
     async (snapshot) => {
       const settings = await snapshot.getSettings(artifactId);
       if (settings?.liveType !== 'sheet' || settings.epoch !== epoch) return undefined;
-      const committed = await snapshot.readState(artifactId);
-      if (committed?.state.epoch !== epoch) return undefined;
-      const doc = new Y.Doc();
-      try {
-        replayYjsState(doc, committed);
+      return withCommittedSheet(snapshot, settings, async (doc) => {
         const { overrides } = await readBindings(
           sheetBindings(sheetModel(doc)),
           artifactId,
@@ -160,9 +254,7 @@ export async function readSheetBindings(
           signal,
         );
         return overrides;
-      } finally {
-        doc.destroy();
-      }
+      });
     },
     async (cells) => cells,
   );

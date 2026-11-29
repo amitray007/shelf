@@ -1,12 +1,10 @@
 import type { ContentReader, LiveRepositories } from '@shelf/core';
-import { ArtifactNotFoundError, ShelfCoreError } from '@shelf/core';
-import { replayYjsState } from '@shelf/core/live/yjs';
-import * as Y from 'yjs';
+import { ShelfCoreError } from '@shelf/core';
 
 import { withCommittedDocument } from '../content/doc.js';
 import type { LiveContentAdapter } from '../content/registry.js';
 import type { YjsAgentSessionInput } from '../engines/yjs/agent.js';
-import { projectSheet, sheetCsv } from './content.js';
+import { readWorkingSheet, sheetCsv } from './content.js';
 import { evaluateSheet } from './evaluation.js';
 import { assertDeclaredSheetSlots, invalidSheet, prepareSheetOperations } from './operations.js';
 
@@ -18,39 +16,32 @@ export function createSheetAdapter(options: {
   loopbackUrl(): string;
 }): LiveContentAdapter {
   return {
-    async read(settings, format) {
+    async read(settings, format, signal) {
       if (format !== 'json' && format !== 'csv' && format !== 'xlsx')
         return invalidSheet('Sheets support json, csv and xlsx.');
       const { artifactId } = settings;
-      const committed = await options.repositories.readState(artifactId);
-      if (!committed || committed.state.epoch !== settings.epoch) throw new ArtifactNotFoundError();
-      const doc = new Y.Doc();
-      try {
-        replayYjsState(doc, committed);
-        const sheet = await projectSheet(doc, artifactId, options);
-        if (format === 'xlsx') {
-          const bytes = await evaluateSheet<Uint8Array>({ kind: 'export', inputs: sheet.cells });
-          return {
-            apiVersion: 'v1',
-            artifactId,
-            format,
-            content: Buffer.from(bytes).toString('base64'),
-          };
-        }
-        const values = sheet.cells.length
-          ? await evaluateSheet<string[]>({
-              kind: 'evaluate',
-              inputs: sheet.cells,
-              escapeCsvText: format === 'csv',
-            })
-          : [];
-        const cells = sheet.cells.map((cell, index) => ({ ...cell, value: values[index] ?? '' }));
-        if (format === 'csv')
-          return { apiVersion: 'v1', artifactId, format, content: sheetCsv(cells) };
-        return { apiVersion: 'v1', artifactId, format, content: { ...sheet, cells } };
-      } finally {
-        doc.destroy();
+      const sheet = await readWorkingSheet(options, settings, signal);
+      signal.throwIfAborted();
+      if (format === 'xlsx') {
+        const bytes = await evaluateSheet<Uint8Array>({ kind: 'export', inputs: sheet.cells });
+        return {
+          apiVersion: 'v1',
+          artifactId,
+          format,
+          content: Buffer.from(bytes).toString('base64'),
+        };
       }
+      const values = sheet.cells.length
+        ? await evaluateSheet<string[]>({
+            kind: 'evaluate',
+            inputs: sheet.cells,
+            escapeCsvText: format === 'csv',
+          })
+        : [];
+      const cells = sheet.cells.map((cell, index) => ({ ...cell, value: values[index] ?? '' }));
+      if (format === 'csv')
+        return { apiVersion: 'v1', artifactId, format, content: sheetCsv(cells) };
+      return { apiVersion: 'v1', artifactId, format, content: { ...sheet, cells } };
     },
     async edit(context, request) {
       if (request.liveType !== 'sheet' || request.idempotencyKey === undefined)

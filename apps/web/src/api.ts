@@ -930,3 +930,26 @@ export function loadViewerFolderEntryBytes(
     signal,
   );
 }
+
+export function loadViewerSealedSheet(
+  resolution: FolderShareResolution,
+  authority: ViewerAuthority,
+  signal?: AbortSignal,
+): Promise<unknown> {
+  viewerShareActionUrl(resolution, authority);
+  const base =
+    authority.accessType === 'protected'
+      ? `/api/v1/public/shares/${encodeURIComponent(authority.shareId)}`
+      : `/api/v1/public/shares/by-selector/${encodeURIComponent(authority.publicCode)}`;
+  const query = new URLSearchParams({ revisionId: resolution.revision.revisionId });
+  return retryViewerRequest(
+    async (requestSignal) =>
+      responseJson(
+        await anonymousFetch(`${base}/live/sheet?${query}`, {
+          ...anonymousRequest(requestSignal),
+          credentials: authority.accessType === 'protected' ? 'same-origin' : 'omit',
+        }),
+      ),
+    signal,
+  );
+}

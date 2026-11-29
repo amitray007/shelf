@@ -6,6 +6,7 @@ import {
   LiveSlotNameSchema,
   LiveSlotParamsSchema,
   LiveSlotRowSchema,
+  OpaqueRevisionIdSchema,
   OpaqueShareIdSchema,
   PublicShareCodeSchema,
 } from '@shelf/contracts';
@@ -13,6 +14,7 @@ import {
   ArtifactNotFoundError,
   createShareResolutionService,
   ShareNotFoundError,
+  ShelfCoreError,
   type LiveRepositories,
   type LiveSlotReadRepositories,
 } from '@shelf/core';
@@ -25,9 +27,10 @@ import type { ShelfAppDependencies } from '../../app.js';
 import { matchesEntityTag } from '../../content-delivery.js';
 import { requestCancellationSignal } from '../../request-cancellation.js';
 import { readViewerSessionCookie } from '../../routes/shares.js';
-import { invalidSlot, readLiveJson } from '../slots.js';
+import { readSealedSheet } from '../sheets/content.js';
+import { invalidSlot, MAX_SLOT_BYTES, readLiveJson } from '../slots.js';
 import { committedSlotNames } from '../snapshot.js';
-import { liveVisitorReadLimiter } from '../visitor-limits.js';
+import { liveVisitorReadLimiter, rejectLiveRateLimit } from '../visitor-limits.js';
 
 interface SlotQuery {
   version?: number;
@@ -44,6 +47,8 @@ interface PublicParams {
   selector: string;
   slot: string;
 }
+
+const MAX_CONCURRENT_SLOT_DOWNLOADS = 8;
 
 const querystring = Type.Object({
   version: Type.Optional(Type.Integer({ minimum: 1, maximum: Number.MAX_SAFE_INTEGER })),
@@ -71,19 +76,7 @@ function revalidate(reply: FastifyReply, identity: unknown[]): boolean {
   const hash = createHash('sha256').update(JSON.stringify(identity)).digest('hex');
   const tag = `"${hash}"`;
   reply.header('ETag', tag).header('Cache-Control', 'private, no-cache');
-  if (!matchesEntityTag(reply.request.headers['if-none-match'], tag)) return false;
-  void reply.code(304).send();
-  return true;
-}
-
-async function* streamWorkingRows(
-  body: SlotBody,
-  fields: string[],
-  rows: AsyncIterable<Uint8Array>,
-) {
-  yield JSON.stringify({ ...body, fields }).slice(0, -1) + ',"rows":';
-  yield* rows;
-  yield '}';
+  return matchesEntityTag(reply.request.headers['if-none-match'], tag);
 }
 
 async function* streamSealedRows(body: SlotBody, rows: AsyncIterable<Uint8Array>) {
@@ -116,7 +109,11 @@ async function selectWorkingSlot(
   const version = await repositories.readSlotVersion(
     visitorEpoch === undefined ? { ...key, ...query } : key,
   );
-  if (visitorEpoch !== undefined && query.version !== undefined && version?.version !== query.version)
+  if (
+    visitorEpoch !== undefined &&
+    query.version !== undefined &&
+    version?.version !== query.version
+  )
     throw new ShareNotFoundError();
   if (query.version !== undefined && version === undefined) {
     throw invalidSlot('The slot version is unavailable.', 'version', 'is unknown');
@@ -130,21 +127,67 @@ async function selectWorkingSlot(
   return { etagScope: [artifactId, visitorEpoch], body, fields, payload: version?.payload };
 }
 
-async function sendWorkingSlot(
+function invalidPayload(): ShelfCoreError {
+  return new ShelfCoreError('CONTENT_UNAVAILABLE', 'The slot payload is unavailable.', {
+    retryable: true,
+  });
+}
+
+async function captureWorkingSlot(
   { etagScope, body, fields, payload }: Awaited<ReturnType<typeof selectWorkingSlot>>,
   dependencies: ShelfAppDependencies,
   signal: AbortSignal,
   reply: FastifyReply,
 ) {
   const content = payload === undefined || 'inlineRows' in payload ? payload : payload.contentHash;
-  if (revalidate(reply, ['working', ...etagScope, body, fields, content])) return;
+  if (revalidate(reply, ['working', ...etagScope, body, fields, content])) return undefined;
   if (payload === undefined || 'inlineRows' in payload)
     return { ...body, fields, rows: payload?.inlineRows ?? [] };
-  const rows = await dependencies.contentReader.read(payload, { signal });
-  const stream = addAbortSignal(signal, Readable.from(streamWorkingRows(body, fields, rows)));
-  const consumed = finished(stream, { cleanup: true }).catch(() => undefined);
-  void reply.type('application/json').send(stream);
-  await consumed;
+  if (payload.byteCount > MAX_SLOT_BYTES) throw invalidPayload();
+  const bytes = Buffer.alloc(payload.byteCount);
+  let offset = 0;
+  // The slot can be pruned as soon as the read transaction ends.
+  for await (const chunk of await dependencies.contentReader.read(payload, { signal })) {
+    signal.throwIfAborted();
+    if (offset + chunk.byteLength > bytes.byteLength) throw invalidPayload();
+    bytes.set(chunk, offset);
+    offset += chunk.byteLength;
+  }
+  if (offset !== bytes.byteLength) throw invalidPayload();
+  return { ...body, fields, rows: bytes };
+}
+
+function sendWorkingSlot(
+  reply: FastifyReply,
+  captured: Awaited<ReturnType<typeof captureWorkingSlot>>,
+  signal: AbortSignal,
+) {
+  if (captured === undefined) return reply.code(304).send();
+  const { rows, ...body } = captured;
+  if (!Buffer.isBuffer(rows)) return reply.send(captured);
+  const prefix = JSON.stringify(body).slice(0, -1) + ',"rows":';
+  return reply
+    .type('application/json')
+    .send(addAbortSignal(signal, Readable.from([prefix, rows, '}'])));
+}
+
+function slotDownloadLimiter() {
+  let active = 0;
+  return async (reply: FastifyReply, send: () => PromiseLike<unknown>) => {
+    if (active >= MAX_CONCURRENT_SLOT_DOWNLOADS)
+      return rejectLiveRateLimit(reply, 'Too many live downloads are in progress.', 1);
+    active += 1;
+    try {
+      await send();
+      if (!reply.raw.writableFinished && !reply.raw.destroyed) {
+        // Fastify considers a reply sent once end() is called, before its socket drains.
+        await finished(reply.raw, { cleanup: true }).catch(() => undefined);
+      }
+      return reply;
+    } finally {
+      active -= 1;
+    }
+  };
 }
 
 function isChartLiveType(type: string | undefined): type is 'data' | 'slides' | 'doc' {
@@ -178,9 +221,11 @@ async function sealedSlot(
     createdAt: found.createdAt ?? null,
   };
   if (revalidate(reply, ['sealed', artifactId, revisionId, body, file.content.contentHash]))
-    return reply;
+    return reply.code(304).send();
   const rows = await dependencies.contentReader.read(file.content, { signal });
-  return reply.type('application/json').send(Readable.from(streamSealedRows(body, rows)));
+  return reply
+    .type('application/json')
+    .send(addAbortSignal(signal, Readable.from(streamSealedRows(body, rows))));
 }
 
 export function registerDataSlotRoutes(
@@ -198,6 +243,8 @@ export function registerDataSlotRoutes(
   });
   const clock = dependencies.shareClock ?? (() => new Date());
   const limitVisitor = liveVisitorReadLimiter(app, clock);
+  const visitorDownload = slotDownloadLimiter();
+  const memberDownload = slotDownloadLimiter();
 
   function protectedAuthority(request: FastifyRequest, shareId: string) {
     const token = readViewerSessionCookie(request, shareId);
@@ -260,7 +307,7 @@ export function registerDataSlotRoutes(
         reply,
       );
     }
-    return repository.withSlotRead(
+    const captured = await repository.withSlotRead(
       async (snapshot) => {
         const settings = await snapshot.getSettings(artifactId);
         if (!settings || !isChartLiveType(settings.liveType)) throw new ShareNotFoundError();
@@ -272,8 +319,9 @@ export function registerDataSlotRoutes(
         if (!slots?.has(slot)) throw new ShareNotFoundError();
         return selectWorkingSlot(snapshot, artifactId, slot, query, settings.epoch);
       },
-      (selection) => sendWorkingSlot(selection, dependencies, signal, reply),
+      (selection) => captureWorkingSlot(selection, dependencies, signal, reply),
     );
+    return sendWorkingSlot(reply, captured, signal);
   }
 
   app.get<{ Params: MemberParams; Querystring: SlotQuery }>(
@@ -292,14 +340,17 @@ export function registerDataSlotRoutes(
       const { signal } = await authorizeMember(request, reply);
       const { id, slot } = request.params;
       const repository = repositories();
-      return repository.withSlotRead(
-        async (snapshot) => {
-          if (!isChartLiveType((await snapshot.getSettings(id))?.liveType))
-            throw new ArtifactNotFoundError();
-          return selectWorkingSlot(snapshot, id, slot, request.query);
-        },
-        (selection) => sendWorkingSlot(selection, dependencies, signal, reply),
-      );
+      return memberDownload(reply, async () => {
+        const captured = await repository.withSlotRead(
+          async (snapshot) => {
+            if (!isChartLiveType((await snapshot.getSettings(id))?.liveType))
+              throw new ArtifactNotFoundError();
+            return selectWorkingSlot(snapshot, id, slot, request.query);
+          },
+          (selection) => captureWorkingSlot(selection, dependencies, signal, reply),
+        );
+        return sendWorkingSlot(reply, captured, signal);
+      });
     },
   );
 
@@ -317,13 +368,9 @@ export function registerDataSlotRoutes(
       protect(reply);
       if (!limitVisitor(request, reply)) return reply;
       const { shareId, slot } = request.params;
-      return visitor(
-        protectedAuthority(request, shareId),
-        slot,
-        request.query,
-        requestCancellationSignal(request, reply),
-        reply,
-      );
+      const signal = requestCancellationSignal(request, reply);
+      const authority = protectedAuthority(request, shareId);
+      return visitorDownload(reply, () => visitor(authority, slot, request.query, signal, reply));
     },
   );
 
@@ -340,12 +387,15 @@ export function registerDataSlotRoutes(
     async (request, reply) => {
       protect(reply);
       if (!limitVisitor(request, reply)) return reply;
-      return visitor(
-        { type: 'public', publicCode: request.params.selector },
-        request.params.slot,
-        request.query,
-        requestCancellationSignal(request, reply),
-        reply,
+      const signal = requestCancellationSignal(request, reply);
+      return visitorDownload(reply, () =>
+        visitor(
+          { type: 'public', publicCode: request.params.selector },
+          request.params.slot,
+          request.query,
+          signal,
+          reply,
+        ),
       );
     },
   );
@@ -434,5 +484,71 @@ export function registerDataSlotRoutes(
         reply,
       );
     },
+  );
+
+  async function sendSealedSheet(
+    authorize: () => Parameters<typeof resolve>[0]['authority'],
+    revisionId: string | undefined,
+    request: FastifyRequest,
+    reply: FastifyReply,
+  ) {
+    protect(reply);
+    if (!limitVisitor(request, reply)) return reply;
+    const signal = requestCancellationSignal(request, reply);
+    return visitorDownload(reply, async () => {
+      const share = await resolve({
+        authority: authorize(),
+        signal,
+        ...(revisionId === undefined ? {} : { revisionId }),
+      });
+      if (
+        share.artifact.kind !== 'folder' ||
+        share.artifact.liveType !== 'sheet' ||
+        (share.target.mode !== 'pinned' && revisionId === undefined)
+      )
+        throw new ShareNotFoundError();
+      return reply.send(
+        await readSealedSheet(repositories(), dependencies.contentReader, {
+          artifactId: share.artifact.artifactId,
+          revisionId: share.revision.revisionId,
+          signal,
+        }),
+      );
+    });
+  }
+  const sheetQuery = Type.Object({ revisionId: Type.Optional(OpaqueRevisionIdSchema) });
+  app.get<{ Params: { shareId: string }; Querystring: { revisionId?: string } }>(
+    '/api/v1/public/shares/:shareId/live/sheet',
+    {
+      schema: {
+        hide: true,
+        params: Type.Object({ shareId: OpaqueShareIdSchema }),
+        querystring: sheetQuery,
+      },
+    },
+    (request, reply) =>
+      sendSealedSheet(
+        () => protectedAuthority(request, request.params.shareId),
+        request.query.revisionId,
+        request,
+        reply,
+      ),
+  );
+  app.get<{ Params: { selector: string }; Querystring: { revisionId?: string } }>(
+    '/api/v1/public/shares/by-selector/:selector/live/sheet',
+    {
+      schema: {
+        hide: true,
+        params: Type.Object({ selector: PublicShareCodeSchema }),
+        querystring: sheetQuery,
+      },
+    },
+    (request, reply) =>
+      sendSealedSheet(
+        () => ({ type: 'public', publicCode: request.params.selector }),
+        request.query.revisionId,
+        request,
+        reply,
+      ),
   );
 }

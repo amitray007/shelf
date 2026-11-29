@@ -2,6 +2,7 @@ import { execFile, spawn } from 'node:child_process';
 import { randomUUID } from 'node:crypto';
 import { once } from 'node:events';
 import { mkdtemp, rm, writeFile } from 'node:fs/promises';
+import { get, type IncomingMessage } from 'node:http';
 import { createServer } from 'node:net';
 import { tmpdir } from 'node:os';
 import { join, resolve } from 'node:path';
@@ -12,6 +13,9 @@ import { expect, it, vi } from 'vitest';
 
 import { createShelfServer } from '../src/server.js';
 import { loadShelfServerConfig } from '../src/server-config.js';
+import { evaluateSheet } from '../dist/live/sheets/evaluation.js';
+
+vi.mock('../src/live/sheets/evaluation.js', () => import('../dist/live/sheets/evaluation.js'));
 
 const cwd = resolve(import.meta.dirname, '../../..');
 const exec = promisify(execFile);
@@ -32,6 +36,7 @@ async function availablePort() {
 
 async function withShelf(
   prove: (origin: string, token: string, databaseUrl: string) => Promise<void>,
+  options: { maxConnections?: number; retentionIntervalMs?: number } = {},
 ) {
   const root = await mkdtemp(join(tmpdir(), 'shelf-sealed-views-'));
   const database = `shelf_fx9_${randomUUID().replaceAll('-', '')}`;
@@ -85,10 +90,12 @@ async function withShelf(
     ]);
     const { stdout } = await operator(['credential', 'issue', '--name', 'Fixture', ...grants]);
     const { token } = JSON.parse(stdout) as { token: string };
-    server = await createShelfServer(
-      { ...(await loadShelfServerConfig(env)), port },
-      { grouping: { idleMs: 120_000 } },
-    );
+    const config = await loadShelfServerConfig(env);
+    if (options.maxConnections !== undefined)
+      config.persistence.postgres.maxConnections = options.maxConnections;
+    if (options.retentionIntervalMs !== undefined)
+      config.artifactRetentionCleanup = { intervalMs: options.retentionIntervalMs };
+    server = await createShelfServer({ ...config, port }, { grouping: { idleMs: 120_000 } });
     await server.start();
     await prove(origin, token, databaseUrl.href);
   } finally {
@@ -184,10 +191,10 @@ async function slotFixture(
     ],
   });
   const live = `/live/artifacts/${artifactId}`;
-  const push = (count: number, extra = {}) =>
+  const push = (count: number, extra = {}, additionalRows: object[] = []) =>
     send(`${live}/slots/counts/versions`, {
       idempotencyKey: randomUUID(),
-      rows: [{ count, ...extra }],
+      rows: [{ count, ...extra }, ...additionalRows],
     });
   const edit = (operation: object) =>
     send(`${live}/edits`, {
@@ -195,7 +202,7 @@ async function slotFixture(
       operations: [operation],
       idempotencyKey: randomUUID(),
     });
-  const bind = () =>
+  const bind = (title = 'Counts') =>
     edit(
       liveType === 'data'
         ? {
@@ -203,7 +210,7 @@ async function slotFixture(
             tileId: 'counts',
             tile: {
               type: 'chart',
-              title: 'Counts',
+              title,
               slot: 'counts',
               spec: { mark: 'bar', encoding: { y: { field: 'count', type: 'quantitative' } } },
             },
@@ -216,7 +223,7 @@ async function slotFixture(
         ? { op: 'deleteTile', tileId: 'counts' }
         : { op: 'unbindRange', start: 'A1' },
     );
-  const visitorRead = async () => {
+  const visitorUrl = async () => {
     const { publicCode } = await send(
       `/workspaces/workspace-main/artifacts/${artifactId}/shares`,
       {
@@ -226,10 +233,11 @@ async function slotFixture(
       { 'idempotency-key': randomUUID() },
     );
     const path = liveType === 'data' ? 'slots/counts' : 'sheet-bindings';
-    return () =>
-      fetch(`${origin}/api/v1/public/shares/by-selector/${publicCode}/live/${path}`, {
-        signal: AbortSignal.timeout(10_000),
-      });
+    return `${origin}/api/v1/public/shares/by-selector/${publicCode}/live/${path}`;
+  };
+  const visitorRead = async () => {
+    const url = await visitorUrl();
+    return () => fetch(url, { signal: AbortSignal.timeout(10_000) });
   };
   return {
     artifactId,
@@ -237,6 +245,7 @@ async function slotFixture(
     bind,
     unbind,
     visitorRead,
+    visitorUrl,
     request,
     checkpoint: () => request(`${live}/checkpoint`, 'POST'),
   };
@@ -310,69 +319,232 @@ it.skipIf(postgres === undefined).each(['data', 'sheet'] as const)(
 );
 
 it.skipIf(postgres === undefined)(
-  'keeps the selected external slot payload eligible for reads until its visitor stream ends',
+  'prunes a skipped slot version after releasing the read lock without another write',
   async () => {
-    await withShelf(async (origin, token, databaseUrl) => {
-      const { artifactId, push, bind, checkpoint, visitorRead } = await slotFixture(
+    await withShelf(
+      async (origin, token, databaseUrl) => {
+        const { artifactId, push, bind, checkpoint, visitorRead } = await slotFixture(
+          origin,
+          token,
+          'data',
+          1,
+        );
+        const padding = 'x'.repeat(270_000);
+        await push(34, { padding });
+        await bind();
+        // Close the edit group so only the in-flight read can keep the working version.
+        expect((await checkpoint()).ok).toBe(true);
+        const read = await visitorRead();
+        const storageRead = LocalContentStorage.prototype.read;
+        const reached = Promise.withResolvers<undefined>();
+        const resume = Promise.withResolvers<undefined>();
+        const hook = vi
+          .spyOn(LocalContentStorage.prototype, 'read')
+          .mockImplementation(async function (this: LocalContentStorage, descriptor, options) {
+            const rows = await storageRead.call(this, descriptor, options);
+            if (options.signal === undefined || descriptor.byteCount < 270_000) return rows;
+            return (async function* () {
+              reached.resolve(undefined);
+              await resume.promise;
+              yield* rows;
+            })();
+          });
+        const database = new Pool({ connectionString: databaseUrl });
+        const versions = async () =>
+          (
+            await database.query(
+              'select version::int from shelf_live_slot_versions where artifact_id = $1 order by version',
+              [artifactId],
+            )
+          ).rows;
+        const reading = read();
+        try {
+          await Promise.race([
+            reached.promise,
+            reading.then((response) => {
+              if (!response.ok) throw new Error(`Slot request returned ${response.status}.`);
+              return reached.promise;
+            }),
+          ]);
+          await push(991);
+          expect(await versions()).toEqual([{ version: 1 }, { version: 2 }]);
+          resume.resolve(undefined);
+          expect(await (await reading).json()).toMatchObject({
+            version: 1,
+            rows: [{ count: 34, padding }],
+          });
+          await vi.waitFor(async () => expect(await versions()).toEqual([{ version: 2 }]));
+          await vi.waitFor(async () =>
+            expect(
+              (await database.query('select content_id from shelf_content_purge_queue')).rowCount,
+            ).toBe(0),
+          );
+        } finally {
+          resume.resolve(undefined);
+          hook.mockRestore();
+          await database.end();
+        }
+      },
+      { retentionIntervalMs: 100 },
+    );
+  },
+  45_000,
+);
+
+it.skipIf(postgres === undefined)(
+  'serves only bound cell values from a pinned sheet and reserves the snapshot payload for members',
+  async () => {
+    await withShelf(async (origin, token) => {
+      const { artifactId, push, bind, checkpoint, request } = await slotFixture(
         origin,
         token,
-        'data',
+        'sheet',
         1,
       );
-      const padding = 'x'.repeat(270_000);
-      await push(34, { padding });
+      await push(34, { label: 'Unbound column' }, [{ count: 771, label: 'Unbound row' }]);
       await bind();
-      // Close the edit group so only the in-flight read can keep the working version.
-      expect((await checkpoint()).ok).toBe(true);
-      const read = await visitorRead();
-      const storageRead = LocalContentStorage.prototype.read;
-      const reached = Promise.withResolvers<undefined>();
-      const resume = Promise.withResolvers<undefined>();
-      const hook = vi
-        .spyOn(LocalContentStorage.prototype, 'read')
-        .mockImplementation(async function (this: LocalContentStorage, descriptor, options) {
-          const rows = await storageRead.call(this, descriptor, options);
-          if (options.signal === undefined || descriptor.byteCount < 270_000) return rows;
-          return (async function* () {
-            reached.resolve(undefined);
-            await resume.promise;
-            yield* rows;
-          })();
-        });
-      const database = new Pool({ connectionString: databaseUrl });
-      const versions = async () =>
-        (
-          await database.query(
-            'select version::int from shelf_live_slot_versions where artifact_id = $1 order by version',
-            [artifactId],
-          )
-        ).rows;
-      const reading = read();
-      try {
-        await Promise.race([
-          reached.promise,
-          reading.then((response) => {
-            if (!response.ok) throw new Error(`Slot request returned ${response.status}.`);
-            return reached.promise;
-          }),
-        ]);
+      const sealed = await checkpoint();
+      expect(sealed.ok, await sealed.clone().text()).toBe(true);
+      const { revisionId } = await sealed.json();
+      const { send } = member(origin, token);
+      const { publicCode } = await send(
+        `/workspaces/workspace-main/artifacts/${artifactId}/shares`,
+        { accessType: 'public', target: { mode: 'pinned', revisionId } },
+        { 'idempotency-key': randomUUID() },
+      );
+      await push(991);
+      const publicTree = `${origin}/api/v1/public/links/${publicCode}/tree`;
+      const memberTree = `/revisions/${revisionId}/tree`;
+      const rawSlot = 'slots/counts.json';
+      const stored = await request(`${memberTree}/content?path=content.json`);
+      expect(await stored.json()).toMatchObject({ bindingValues: 'slots', cells: [] });
+      for (const path of [rawSlot, 'slots.json']) {
+        const query = new URLSearchParams({ path });
+        for (const suffix of ['', '/preview'])
+          expect((await fetch(`${publicTree}/content${suffix}?${query}`)).status).toBe(404);
+      }
+      const tree = await fetch(publicTree);
+      expect(tree.ok).toBe(true);
+      expect((await tree.json()).items.map((entry: { path: string }) => entry.path)).toEqual([
+        'content.json',
+      ]);
+      const projection = await fetch(
+        `${origin}/api/v1/public/shares/by-selector/${publicCode}/live/sheet`,
+      );
+      expect(projection.ok, await projection.clone().text()).toBe(true);
+      const snapshot = await projection.json();
+      expect(snapshot.cells).toEqual([{ row: 1, column: 1, input: '34' }]);
+      expect(JSON.stringify(snapshot)).not.toMatch(/Unbound column|Unbound row/u);
+      const raw = await request(`${memberTree}/content?${new URLSearchParams({ path: rawSlot })}`);
+      expect(raw.ok, await raw.clone().text()).toBe(true);
+      expect(await raw.json()).toEqual([
+        { count: 34, label: 'Unbound column' },
+        { count: 771, label: 'Unbound row' },
+      ]);
+    });
+  },
+  45_000,
+);
+
+it.skipIf(postgres === undefined).each(['json', 'csv', 'xlsx'] as const)(
+  'projects the member sheet %s from one committed snapshot',
+  async (format) => {
+    await withShelf(async (origin, token) => {
+      const { artifactId, push, bind, unbind, request } = await slotFixture(
+        origin,
+        token,
+        'sheet',
+        2,
+      );
+      await push(34);
+      await bind();
+      const read = () => request(`/live/artifacts/${artifactId}/content?format=${format}`);
+      const response = await interleaveSlotRead(artifactId, read, async () => {
+        await unbind();
         await push(991);
-        expect(await versions()).toEqual([{ version: 1 }, { version: 2 }]);
-        resume.resolve(undefined);
-        expect(await (await reading).json()).toMatchObject({
-          version: 1,
-          rows: [{ count: 34, padding }],
+      });
+      expect(response.ok, await response.clone().text()).toBe(true);
+      const { content } = await response.json();
+      if (format === 'csv') expect(content).toBe('34\r\n');
+      else if (format === 'json')
+        expect(content.cells).toEqual([{ column: 1, row: 1, input: '34', value: '34' }]);
+      else {
+        const cells = await evaluateSheet({
+          kind: 'import',
+          bytes: Buffer.from(content, 'base64'),
         });
-        await vi.waitFor(async () => {
-          await push(992);
-          expect(await versions()).toHaveLength(1);
-        });
-      } finally {
-        resume.resolve(undefined);
-        hook.mockRestore();
-        await database.end();
+        expect(cells).toMatchObject([{ column: 1, row: 1, input: '34' }]);
       }
     });
+  },
+  45_000,
+);
+
+function pausedSlotDownload(url: string, signal: AbortSignal) {
+  return new Promise<IncomingMessage>((resolveResponse, reject) => {
+    get(url, { signal, headers: { 'accept-encoding': 'identity' } }, (response) => {
+      response.on('error', () => undefined);
+      response.pause();
+      response.socket.pause();
+      resolveResponse(response);
+    }).once('error', reject);
+  });
+}
+
+it.skipIf(postgres === undefined)(
+  'commits an edit while more slot downloads than pool connections wait for their clients',
+  async () => {
+    await withShelf(
+      async (origin, token) => {
+        const { push, bind, visitorUrl, checkpoint } = await slotFixture(origin, token, 'data', 1);
+        const padding = 'x'.repeat(8 * 1024 * 1024);
+        await push(34, { padding });
+        const { committedSequence } = await bind();
+        expect((await checkpoint()).ok).toBe(true);
+        const url = await visitorUrl();
+        const controller = new AbortController();
+        const signal = AbortSignal.any([controller.signal, AbortSignal.timeout(12_000)]);
+        const downloads = [pausedSlotDownload(url, signal), pausedSlotDownload(url, signal)];
+        try {
+          const [first, second] = await Promise.all(downloads);
+          expect([first.statusCode, second.statusCode]).toEqual([200, 200]);
+          const remaining = Promise.all(
+            Array.from({ length: 6 }, () => pausedSlotDownload(url, signal)),
+          );
+          void remaining.catch(() => undefined);
+          let editSequence: number | undefined;
+          const edit = bind('Updated counts').then((result) => {
+            editSequence = result.committedSequence;
+            return result;
+          });
+          void edit.catch(() => undefined);
+          await vi.waitFor(() => expect(editSequence).toBeGreaterThan(committedSequence), {
+            timeout: 4_000,
+          });
+          await edit;
+          const paused = [first, second, ...(await remaining)];
+          expect(paused.every((response) => response.statusCode === 200)).toBe(true);
+          const busy = await fetch(url, { signal });
+          expect(busy.status).toBe(429);
+          await busy.body?.cancel();
+          await push(991);
+          expect(paused.every((response) => !response.complete)).toBe(true);
+          for (const stream of paused) {
+            const chunks: Buffer[] = [];
+            stream.socket.resume();
+            for await (const chunk of stream) chunks.push(chunk as Buffer);
+            const body = JSON.parse(Buffer.concat(chunks).toString('utf8'));
+            expect(body.version).toBe(1);
+            expect(body.rows).toEqual([{ count: 34, padding }]);
+          }
+          const next = await fetch(url, { signal });
+          expect(await next.json()).toMatchObject({ version: 2, rows: [{ count: 991 }] });
+        } finally {
+          controller.abort();
+        }
+      },
+      { maxConnections: 2 },
+    );
   },
   45_000,
 );
