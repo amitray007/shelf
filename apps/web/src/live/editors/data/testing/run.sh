@@ -41,7 +41,7 @@ admin=(node apps/api/dist/operator/cli.js)
 SHELF_TOKEN=$("${admin[@]}" credential issue --name LiveDataFixture --grant workspace-main:live.edit \
   --grant workspace-main:revision.read --grant workspace-main:file.publish | jq -er '.token')
 export SHELF_TOKEN
-export SHELF_CONFIG_DIR="$fixture_root/cli-config"
+export SHELF_CONFIG_DIR="$fixture_root/cli-config" SHELF_DATA_DIR="$fixture_root/cli-data"
 node apps/cli/dist/index.js profiles set default --url "$SHELF_AUTH_BASE_URL" \
   --workspace workspace-main --credential-env SHELF_TOKEN --allow-insecure-loopback >/dev/null
 

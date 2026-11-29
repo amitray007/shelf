@@ -118,6 +118,8 @@ describe('production web application boundary', () => {
     expect(document.headers['content-security-policy']).toContain(
       'frame-ancestors https://dashboard.example https://other.example',
     );
+    expect(document.headers['content-security-policy']).toContain("form-action 'self';");
+    expect(document.headers['content-security-policy']).toContain("frame-src 'none';");
     expect(document.headers['content-security-policy']).not.toContain("frame-ancestors 'none'");
   });
 

@@ -41,6 +41,7 @@ test('push redraws Latest, sealed pin survives eviction, invalid push keeps the 
 }, testInfo) => {
   const temp = await mkdtemp(join(tmpdir(), 'shelf-u8-'));
   const rows = join(temp, 'rows.json');
+  const operations = join(temp, 'operations.json');
   const create = await request.post('/api/v1/live/artifacts', {
     headers,
     data: {
@@ -124,6 +125,23 @@ test('push redraws Latest, sealed pin survives eviction, invalid push keeps the 
       cwd,
     });
     await expect(page.getByRole('heading', { name: 'Revenue by month' })).toBeVisible();
+    const position = { x: 0, y: 0, w: 6, h: 5 };
+    await writeFile(
+      operations,
+      JSON.stringify([{ op: 'setLayout', layout: { 'revenue-chart': position } }]),
+    );
+    const cli = (command: string, args: string[]) =>
+      exec(
+        process.execPath,
+        ['apps/cli/dist/index.js', 'live', command, '--artifact', artifactId, ...args],
+        { cwd },
+      );
+    const edited = await cli('edit', ['--type', 'data', '--ops', operations]);
+    expect(JSON.parse(edited.stdout)).toMatchObject({ committedProgress: 1 });
+    const read = await cli('read', ['--format', 'json']);
+    expect(JSON.parse(read.stdout)).toMatchObject({
+      content: { layout: { 'revenue-chart': position } },
+    });
     await addTile(page, 'kpi', 'Latest revenue');
     await expect(page.locator('.data-kpi')).toHaveText('43');
     const checkpoint = await request.post(`/api/v1/live/artifacts/${artifactId}/checkpoint`, {

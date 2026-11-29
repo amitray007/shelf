@@ -287,7 +287,8 @@ export function PinnedDataDashboard({
 
 export const editor: LiveEditorModule = {
   mount(container, props) {
-    if (props.sync === undefined && props.pinnedDataSource === undefined) return placeholder.mount(container, props);
+    if (props.sync === undefined && props.pinnedDataSource === undefined)
+      return placeholder.mount(container, props);
     const stage = container.appendChild(document.createElement('div'));
     const root = createRoot(stage);
     const update = (next: LiveEditorProps) =>
