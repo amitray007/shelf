@@ -392,6 +392,7 @@ export async function createShelfApp(options: CreateShelfAppOptions): Promise<Fa
   if (options.webRoot !== undefined) {
     await registerWebApp(app, {
       root: options.webRoot,
+      liveOrigin: live?.origin,
       shareReader,
       ...(options.rendererPublicOrigin === undefined
         ? {}

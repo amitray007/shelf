@@ -8,6 +8,7 @@ import { registerShareDocuments, type ShareDocumentReader } from './share-docume
 export interface WebAppOptions {
   readonly root: string;
   readonly rendererOrigin?: string;
+  readonly liveOrigin?: string | undefined;
   /**
    * Origins permitted to frame the document, for deployments that embed Shelf
    * in a dashboard. Empty keeps the default refusal.
@@ -20,6 +21,7 @@ function applyDocumentHeaders(
   reply: FastifyReply,
   rendererOrigin: string | undefined,
   allowedFrameOrigins: readonly string[] | undefined,
+  liveOrigin: string | undefined,
 ): void {
   const rendererSource = rendererOrigin ?? "'none'";
   const frameAncestors =
@@ -32,7 +34,9 @@ function applyDocumentHeaders(
     [
       "default-src 'none'",
       "base-uri 'none'",
-      "connect-src 'self'",
+      liveOrigin === undefined
+        ? "connect-src 'self'"
+        : `connect-src 'self' ${liveOrigin.replace(/^http/u, 'ws')}`,
       "font-src 'self'",
       `form-action 'self' ${rendererSource}`,
       `frame-src ${rendererSource}`,
@@ -234,14 +238,24 @@ export async function registerWebApp(app: FastifyInstance, options: WebAppOption
   });
   if (options.shareReader !== undefined) {
     registerShareDocuments(app, options.shareReader, shareDocument, (reply) =>
-      applyDocumentHeaders(reply, options.rendererOrigin, options.allowedFrameOrigins),
+      applyDocumentHeaders(
+        reply,
+        options.rendererOrigin,
+        options.allowedFrameOrigins,
+        options.liveOrigin,
+      ),
     );
   }
   const paths = ['/', '/signin', '/app', '/app/*', '/preview/:artifactId'];
   if (options.shareReader === undefined) paths.push('/s/:shareId');
   for (const path of paths) {
     app.get(path, { schema: { hide: true } }, async (_request, reply) => {
-      applyDocumentHeaders(reply, options.rendererOrigin, options.allowedFrameOrigins);
+      applyDocumentHeaders(
+        reply,
+        options.rendererOrigin,
+        options.allowedFrameOrigins,
+        options.liveOrigin,
+      );
       if (path === '/s/:shareId') return reply.type('text/html').send(shareDocument);
       return reply.sendFile('index.html', root, {
         cacheControl: false,

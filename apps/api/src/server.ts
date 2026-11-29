@@ -261,6 +261,7 @@ export async function createShelfServer(
         persistence: persistence.liveArtifacts,
         restore,
         onEditModeChanged: yjs.lockChanged,
+        onSlotPushed: yjs.slotPushed,
         checkpoint: grouping.checkpoint,
         boardEnabled: config.boardEnabled ?? false,
         sheetsEnabled: config.sheetsEnabled ?? false,

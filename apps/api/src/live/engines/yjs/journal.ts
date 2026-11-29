@@ -10,6 +10,7 @@ import { ShelfCoreError } from '@shelf/core';
 import { planYjsAgentUpdate, replayYjsState, validateYjsUpdate } from '@shelf/core/live/yjs';
 import * as Y from 'yjs';
 
+import { validateDataUpdate } from '../../data/operations.js';
 import type { AgentWrite } from './agent.js';
 import type { PresencePeer } from './presence.js';
 import { isEmptyYjsUpdate } from './wire.js';
@@ -163,6 +164,7 @@ async function roomTransaction<T>(
         ),
     );
   } catch (error) {
+    if (error instanceof ShelfCoreError && error.code === 'INVALID_REQUEST') throw error;
     options.invalidate(room);
     if (error instanceof ShelfCoreError) throw error;
     throw new ShelfCoreError('SERVICE_UNAVAILABLE', 'The live commit failed.', {
@@ -223,6 +225,8 @@ export async function commitYjsUpdate(
           throw new Error('The agent edit progress changed.');
         }
       }
+      if (changed && settings.liveType === 'data')
+        await validateDataUpdate(document, update, artifactId, repository);
       const sequence = changed
         ? await repository.append({ ...key, actorId, update })
         : room.sequence;
