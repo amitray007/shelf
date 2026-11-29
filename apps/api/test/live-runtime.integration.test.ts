@@ -408,7 +408,7 @@ it.skipIf(adminUrl === undefined)(
         headers: { 'content-type': 'application/json' },
         body: JSON.stringify({
           sessionId: '11111111-1111-4111-8111-111111111111',
-          secret: new URL(protectedLatest.url).hash.slice(1),
+          secret: new URL(protectedLatest.url, baseUrl).hash.slice(1),
         }),
       });
       expect(session.ok).toBe(true);
