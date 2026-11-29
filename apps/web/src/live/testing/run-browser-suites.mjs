@@ -1,7 +1,9 @@
 import { spawnSync } from 'node:child_process';
 import { randomBytes } from 'node:crypto';
-import { existsSync } from 'node:fs';
+import { existsSync, mkdtempSync, readFileSync, rmSync } from 'node:fs';
 import { createRequire } from 'node:module';
+import { tmpdir } from 'node:os';
+import { join } from 'node:path';
 
 import { chromium, webkit } from '@playwright/test';
 
@@ -36,13 +38,27 @@ function run(args, env = process.env) {
 }
 
 function runDashboardFixture(name) {
-  return run([
-    '-w',
-    'test',
-    'apps/api/test/live-dashboard.integration.test.ts',
-    '-t',
-    `^${name} browser proof`,
-  ]);
+  const directory = mkdtempSync(join(tmpdir(), 'shelf-browser-reports-'));
+  const report = join(directory, 'vitest.json');
+  const filter = `^${name} browser proof`;
+  try {
+    const passed = run([
+      '-w',
+      'test',
+      'apps/api/test/live-dashboard.integration.test.ts',
+      '-t',
+      filter,
+      '--reporter=default',
+      '--reporter=json',
+      `--outputFile=${report}`,
+    ]);
+    if (!passed) return false;
+    if (JSON.parse(readFileSync(report, 'utf8')).numPassedTests > 0) return true;
+    console.error(`No live browser tests ran for filter: ${filter}`);
+    return false;
+  } finally {
+    rmSync(directory, { recursive: true, force: true });
+  }
 }
 
 async function runSuite(name) {
