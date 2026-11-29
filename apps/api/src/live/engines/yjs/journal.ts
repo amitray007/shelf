@@ -4,8 +4,10 @@ import type {
   LiveGroupingService,
   LiveRepositories,
   LiveStateRepository,
+  LiveSettings,
 } from '@shelf/core';
-import { replayYjsState, validateYjsUpdate } from '@shelf/core/live/yjs';
+import { ShelfCoreError } from '@shelf/core';
+import { planYjsAgentUpdate, replayYjsState, validateYjsUpdate } from '@shelf/core/live/yjs';
 import * as Y from 'yjs';
 
 import type { AgentWrite } from './agent.js';
@@ -29,6 +31,7 @@ export interface JournalOptions {
   updates: LiveUpdateSink;
   recordUpdate: LiveGroupingService['recordUpdate'];
   reportError?(error: unknown): void;
+  commitTimeoutMs?: number;
 }
 
 export interface YjsRoom extends LiveEpoch {
@@ -36,6 +39,7 @@ export interface YjsRoom extends LiveEpoch {
   sequence: number;
   compacted: number;
   queue: Promise<unknown>;
+  settings?: Promise<LiveSettings | undefined> | undefined;
   awarenessOwners: Map<number, PresencePeer>;
 }
 
@@ -86,82 +90,178 @@ export async function compactYjsState(
   }
 }
 
+async function roomSettings(room: YjsRoom, options: JournalRuntime) {
+  room.settings ??= withDeadline(
+    options.commitTimeoutMs ?? DEFAULT_COMMIT_TIMEOUT_MS,
+    new ShelfCoreError('SERVICE_UNAVAILABLE', 'The room settings lookup timed out.', {
+      retryable: true,
+    }),
+    () => options.track(options.repositories.getSettings(room.artifactId)),
+  );
+  const settings = room.settings;
+  try {
+    return await settings;
+  } catch (error) {
+    if (room.settings === settings) room.settings = undefined;
+    throw error;
+  }
+}
+
+export const DEFAULT_COMMIT_TIMEOUT_MS = 3_000;
+
+export class YjsCommitTimeoutError extends ShelfCoreError {
+  constructor(committedProgress?: number) {
+    super('SERVICE_UNAVAILABLE', 'The live commit timed out.', {
+      retryable: true,
+      ...(committedProgress === undefined ? {} : { committedProgress }),
+    });
+    this.name = 'YjsCommitTimeoutError';
+  }
+}
+
+export async function withDeadline<T>(
+  timeoutMs: number,
+  error: Error,
+  work: (signal: AbortSignal) => Promise<T>,
+): Promise<T> {
+  const controller = new AbortController();
+  const deadline = Promise.withResolvers<never>();
+  const timer = setTimeout(() => {
+    controller.abort(error);
+    deadline.reject(error);
+  }, timeoutMs);
+  try {
+    return await Promise.race([work(controller.signal), deadline.promise]);
+  } finally {
+    clearTimeout(timer);
+  }
+}
+
+interface JournalRuntime extends JournalOptions {
+  track<T>(work: Promise<T>): Promise<T>;
+  invalidate(room: YjsRoom): void;
+}
+
+async function roomTransaction<T>(
+  room: YjsRoom,
+  options: JournalRuntime,
+  work: (repository: LiveRepositories) => Promise<T>,
+  committedProgress?: number,
+): Promise<T> {
+  try {
+    return await withDeadline(
+      options.commitTimeoutMs ?? DEFAULT_COMMIT_TIMEOUT_MS,
+      new YjsCommitTimeoutError(committedProgress),
+      (deadline) =>
+        options.track(
+          options.repositories.transaction(room.artifactId, async (repository) => {
+            deadline.throwIfAborted();
+            const result = await work(repository);
+            deadline.throwIfAborted();
+            return result;
+          }),
+        ),
+    );
+  } catch (error) {
+    options.invalidate(room);
+    if (error instanceof ShelfCoreError) throw error;
+    throw new ShelfCoreError('SERVICE_UNAVAILABLE', 'The live commit failed.', {
+      retryable: true,
+      ...(committedProgress === undefined ? {} : { committedProgress }),
+      cause: error,
+    });
+  }
+}
+
 export async function commitYjsUpdate(
   room: YjsRoom,
   actorId: string,
   bytes: Uint8Array,
-  options: JournalOptions,
+  options: JournalRuntime,
   signal: AbortSignal,
+  human: boolean,
   agent?: AgentWrite,
 ): Promise<number | undefined> {
   signal.throwIfAborted();
-  if (bytes.byteLength > UPDATE_LIMIT) throw new Error('The Yjs update is too large.');
+
   const { artifactId, document, epoch } = room;
   const key = { artifactId, epoch };
-  const conflicted = agent !== undefined && (!agent.planned || !agent.matches(document));
-  const update = conflicted ? undefined : validateYjsUpdate(document, bytes);
+  const settings = await roomSettings(room, options);
+  signal.throwIfAborted();
+  if (settings?.epoch !== epoch) throw new Error('The live artifact no longer permits this edit.');
+  const plan =
+    agent === undefined
+      ? { planned: true, update: bytes }
+      : planYjsAgentUpdate(document, agent.steps);
+  if (plan.update.byteLength > UPDATE_LIMIT) throw new Error('The Yjs update is too large.');
+  const conflicted = !plan.planned;
+  const update = conflicted ? undefined : validateYjsUpdate(document, plan.update);
   const changed = update !== undefined;
   if (!changed && agent === undefined) {
-    const settings = await options.repositories.getSettings(artifactId);
-    if (settings?.epoch !== epoch) throw new Error('The live artifact epoch changed.');
     return isEmptyYjsUpdate(bytes) ? undefined : room.sequence;
   }
 
   const at = new Date();
-  const committed = await options.repositories.transaction(artifactId, async (repository) => {
-    signal.throwIfAborted();
-    if (agent !== undefined) {
-      const current = await repository.beginOperation(agent.operation);
-      if (!changed) {
-        const stored = await repository.readState(artifactId);
-        if (stored?.state.committedSequence !== room.sequence)
-          throw new Error('The room missed a committed update.');
+  const committed = await roomTransaction(
+    room,
+    options,
+    async (repository) => {
+      if (human && (await repository.getSettings(artifactId))?.editMode !== 'open')
+        throw new Error('The live artifact no longer permits browser edits.');
+      signal.throwIfAborted();
+      if (agent !== undefined) {
+        const current = await repository.beginOperation(agent.operation);
+        if (!changed) {
+          const stored = await repository.readState(artifactId);
+          if (stored?.state.committedSequence !== room.sequence)
+            throw new Error('The room missed a committed update.');
+        }
+        if (
+          current.status !== 'pending' ||
+          current.committedProgress !== agent.operation.committedProgress
+        ) {
+          throw new Error('The agent edit progress changed.');
+        }
       }
-      if (
-        current.status !== 'pending' ||
-        current.committedProgress !== agent.operation.committedProgress
-      ) {
-        throw new Error('The agent edit progress changed.');
-      }
-    }
-    const sequence = changed ? await repository.append({ ...key, actorId, update }) : room.sequence;
-    if (changed && sequence !== room.sequence + 1)
-      throw new Error('The room missed a committed update.');
-    const event = { ...key, sequence, actorId, at };
-    if (changed) await options.recordUpdate(repository, event);
-    const operation =
-      agent === undefined
-        ? undefined
-        : await repository.recordProgress({
-            ...agent.operation,
-            committedProgress: conflicted ? agent.operation.committedProgress : agent.progress,
-            status: conflicted ? 'conflict' : agent.final ? 'complete' : 'pending',
-          });
-    return { event, operation };
-  });
+      const sequence = changed
+        ? await repository.append({ ...key, actorId, update })
+        : room.sequence;
+      if (changed && sequence !== room.sequence + 1)
+        throw new Error('The room missed a committed update.');
+      const event = { ...key, sequence, actorId, at };
+      if (changed) await options.recordUpdate(repository, event);
+      const operation =
+        agent === undefined
+          ? undefined
+          : await repository.recordProgress({
+              ...agent.operation,
+              committedProgress: conflicted ? agent.operation.committedProgress : agent.progress,
+              status: conflicted ? 'conflict' : agent.final ? 'complete' : 'pending',
+            });
+      return { event, operation };
+    },
+    agent?.operation.committedProgress,
+  );
 
   if (changed) {
     room.sequence = committed.event.sequence;
     Y.applyUpdate(document, update, { source: 'local', skipStoreHooks: true });
-    try {
-      void Promise.resolve(options.updates.onCommittedUpdate(committed.event)).catch(
-        options.reportError ?? (() => undefined),
-      );
-    } catch (error) {
-      options.reportError?.(error);
-    }
+    options.track(
+      Promise.resolve()
+        .then(() => options.updates.onCommittedUpdate(committed.event))
+        .catch((error: unknown) => options.reportError?.(error)),
+    );
   }
   if (agent !== undefined && committed.operation !== undefined)
     agent.done.resolve(committed.operation);
 
   if (room.sequence - room.compacted >= COMPACT_INTERVAL) {
     try {
-      await options.repositories.transaction(artifactId, (repository) =>
-        compactYjsState(key, repository),
-      );
+      await roomTransaction(room, options, (repository) => compactYjsState(key, repository));
       room.compacted = room.sequence;
     } catch (error) {
       options.reportError?.(error);
+      throw error;
     }
   }
   return conflicted ? undefined : committed.event.sequence;

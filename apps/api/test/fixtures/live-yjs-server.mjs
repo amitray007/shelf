@@ -1,17 +1,47 @@
 import { randomBytes } from 'node:crypto';
+import { registerHooks } from 'node:module';
 
 import { createLiveGroupingService, createLiveTicketService } from '@shelf/core';
 import { createPostgresDatabase, createPostgresLiveRepositories } from '@shelf/postgres';
 import Fastify from 'fastify';
 
-import { createLiveEngineRegistry } from '../../dist/live/engines.js';
-import { createYjsEngine } from '../../dist/live/engines/yjs/index.js';
-import { registerLiveGateway } from '../../dist/live/gateway.js';
-import { createLiveRevocations } from '../../dist/live/revocations.js';
+// Forks use Node's TypeScript stripping. Resolve source imports that use emitted .js names.
+const sourceRoot = new URL('../../src/', import.meta.url).href;
+if (process.send !== undefined && process.env.TEST_YJS_CRASH_STAGE !== undefined) {
+  registerHooks({
+    resolve(specifier, context, nextResolve) {
+      if (
+        context.parentURL?.startsWith(sourceRoot) &&
+        specifier.startsWith('.') &&
+        specifier.endsWith('.js')
+      ) {
+        return nextResolve(specifier.replace(/\.js$/u, '.ts'), context);
+      }
+      return nextResolve(specifier, context);
+    },
+  });
+}
+
+const [
+  { createLiveEngineRegistry },
+  { createYjsEngine },
+  { registerLiveGateway },
+  { createLiveRevocations },
+] = await Promise.all([
+  import('../../src/live/engines.ts'),
+  import('../../src/live/engines/yjs/index.ts'),
+  import('../../src/live/gateway.ts'),
+  import('../../src/live/revocations.ts'),
+]);
 
 const origin = 'https://shelf.test';
 
-export async function openYjsTestServer(database, transactionStage, groupUpdates = false) {
+export async function openYjsTestServer(
+  database,
+  transactionStage,
+  groupUpdates = false,
+  options = {},
+) {
   const repos = createPostgresLiveRepositories(database);
   const app = Fastify();
   const tickets = createLiveTicketService({
@@ -20,6 +50,8 @@ export async function openYjsTestServer(database, transactionStage, groupUpdates
   });
   const engines = createLiveEngineRegistry();
   const events = [];
+  const revocations = createLiveRevocations();
+  let settingsReads = 0;
   const grouping = groupUpdates
     ? createLiveGroupingService({
         repositories: repos,
@@ -36,8 +68,13 @@ export async function openYjsTestServer(database, transactionStage, groupUpdates
       })
     : undefined;
   const engine = createYjsEngine({
+    commitTimeoutMs: options.commitTimeoutMs,
     repositories: {
       ...repos,
+      getSettings(artifactId) {
+        settingsReads += 1;
+        return options.getSettings?.(artifactId) ?? repos.getSettings(artifactId);
+      },
       async transaction(artifactId, work) {
         const result = await repos.transaction(artifactId, async (transaction) => {
           const value = await work(transaction);
@@ -48,22 +85,33 @@ export async function openYjsTestServer(database, transactionStage, groupUpdates
         return result;
       },
     },
-    recordUpdate: async (transaction, event) => grouping?.recordUpdate(transaction, event),
+    async recordUpdate(transaction, event) {
+      await grouping?.recordUpdate(transaction, event);
+      await options.recordUpdate?.(event);
+    },
     updates: {
       async onCommittedUpdate(event) {
         events.push(event);
         await grouping?.onCommittedUpdate(event);
+        await options.onCommittedUpdate?.(event);
       },
     },
   });
   engine.register(engines);
+  const unsubscribe = revocations.subscribe((event) => {
+    if (event.kind === 'locked') engine.lockChanged(event.id);
+  });
+  app.addHook('onClose', async () => {
+    unsubscribe();
+    await engine.drain();
+  });
   await registerLiveGateway(app, {
     origin,
     engines,
     tickets,
     now: Date.now,
     preAuthConnectionLimit: 10,
-    revocations: createLiveRevocations(),
+    revocations,
     policy: {
       async authorize({ artifactId }) {
         const settings = await repos.getSettings(artifactId);
@@ -72,9 +120,16 @@ export async function openYjsTestServer(database, transactionStage, groupUpdates
     },
   });
 
-  function mint({ artifactId, epoch = 1, permission = 'edit', actorId = 'owner', agent = false }) {
+  function mint({
+    artifactId,
+    epoch = 1,
+    permission = 'edit',
+    actorId = 'owner',
+    agent = false,
+    anonymous = false,
+  }) {
     const authority =
-      permission === 'view'
+      permission === 'view' || anonymous
         ? { kind: 'public', shareId: 'test', selector: 'test' }
         : {
             kind: agent ? 'access-credential' : 'human-session',
@@ -93,6 +148,8 @@ export async function openYjsTestServer(database, transactionStage, groupUpdates
     engine,
     repos,
     events,
+    revocations,
+    settingsReads: () => settingsReads,
     mint,
     address,
     origin,
