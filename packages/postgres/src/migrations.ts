@@ -21,6 +21,8 @@ import { shareRevisionAccessMigration } from './migrations/0016_share_revision_a
 import { htmlPreviewSettingsMigration } from './migrations/0017_html_preview_settings.js';
 import { shareCommentLimitMigration } from './migrations/0018_share_comment_limit.js';
 
+import { liveArtifactsMigration } from './migrations/0019_live_artifacts.js';
+
 const migrations = Object.freeze<Record<string, Migration>>({
   '0001_initial': initialMigration,
   '0002_human_auth': humanAuthMigration,
@@ -40,6 +42,7 @@ const migrations = Object.freeze<Record<string, Migration>>({
   '0016_share_revision_access': shareRevisionAccessMigration,
   '0017_html_preview_settings': htmlPreviewSettingsMigration,
   '0018_share_comment_limit': shareCommentLimitMigration,
+  '0019_live_artifacts': liveArtifactsMigration,
 });
 
 const provider: MigrationProvider = {
@@ -47,6 +50,10 @@ const provider: MigrationProvider = {
     return migrations;
   },
 };
+
+export function createPostgresMigrator(database: ShelfPostgresDatabase): Migrator {
+  return new Migrator({ db: database, provider });
+}
 
 export interface MigrationResult {
   migrationName: string;
@@ -56,7 +63,7 @@ export interface MigrationResult {
 export async function migratePostgresToLatest(
   database: ShelfPostgresDatabase,
 ): Promise<MigrationResult[]> {
-  const migrator = new Migrator({ db: database, provider });
+  const migrator = createPostgresMigrator(database);
   const result = await migrator.migrateToLatest();
   if (result.error !== undefined) {
     throw new Error('PostgreSQL migration failed.', { cause: result.error });
@@ -67,7 +74,7 @@ export async function migratePostgresToLatest(
 export async function assertPostgresMigrationsCurrent(
   database: ShelfPostgresDatabase,
 ): Promise<void> {
-  const applied = await new Migrator({ db: database, provider }).getMigrations();
+  const applied = await createPostgresMigrator(database).getMigrations();
   if (
     applied.length !== Object.keys(migrations).length ||
     applied.some((item) => item.executedAt === undefined)

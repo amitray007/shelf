@@ -1,0 +1,130 @@
+import type { LiveEditMode, LiveSlotDeclaration, LiveSlotRow, LiveType } from '@shelf/contracts';
+
+export interface LiveSettings {
+  artifactId: string;
+  liveType: LiveType;
+  editMode: LiveEditMode;
+  engineVersion: string;
+  epoch: number;
+}
+
+export interface LiveEpoch {
+  artifactId: string;
+  epoch: number;
+}
+
+export interface LiveState extends LiveEpoch {
+  state: Uint8Array;
+  committedSequence: number;
+  compactedThroughSequence: number;
+  updatedAt: Date;
+}
+
+export interface LiveUpdate extends LiveEpoch {
+  actorId: string;
+  update: Uint8Array;
+}
+
+export interface LiveJournalEntry extends LiveUpdate {
+  sequence: number;
+  createdAt: Date;
+}
+
+export interface LiveEditOperationKey extends LiveEpoch {
+  actorId: string;
+  idempotencyKey: string;
+}
+
+export interface LiveEditOperation extends LiveEditOperationKey {
+  requestHash: string;
+  committedProgress: number;
+  status: 'pending' | 'complete' | 'conflict';
+}
+
+export interface LiveGroup extends LiveEpoch {
+  groupId: string;
+  openedAt: Date;
+  lastEditAt: Date;
+  sealedAt: Date | null;
+  sealedRevisionId: string | null;
+}
+
+export interface LiveStep {
+  stepId: string;
+  groupId: string;
+  actorId: string;
+  startedAt: Date;
+  endedAt: Date;
+}
+
+export type LiveSlot = Required<LiveSlotDeclaration> & { artifactId: string };
+export type LiveSlotKey = Pick<LiveSlot, 'artifactId' | 'slotName'>;
+export type LiveSlotPayload =
+  | { inlineRows: LiveSlotRow[] }
+  | { contentId: string; contentHash: string; byteCount: number };
+
+export type LiveSlotPush = LiveSlotKey & {
+  actorId: string;
+  idempotencyKey: string;
+  /** Hash of the canonical incoming rows, independent of their storage representation. */
+  requestHash: string;
+  payload: LiveSlotPayload;
+  rowCount: number;
+};
+
+export type LiveSlotVersion = LiveSlotPush & { version: number; createdAt: Date };
+
+export interface LiveSettingsRepository {
+  initialize(input: Omit<LiveSettings, 'epoch'> & { state: Uint8Array }): Promise<LiveSettings>;
+  getSettings(artifactId: string): Promise<LiveSettings | undefined>;
+  setEditMode(input: LiveEpoch & { editMode: LiveEditMode }): Promise<LiveSettings>;
+}
+
+export interface LiveStateRepository {
+  append(input: LiveUpdate): Promise<number>;
+  readState(
+    artifactId: string,
+  ): Promise<{ state: LiveState; tail: LiveJournalEntry[] } | undefined>;
+  compact(input: LiveEpoch & { state: Uint8Array; throughSequence: number }): Promise<void>;
+  commitSnapshot(
+    input: LiveEpoch & { state: Uint8Array; expectedSequence: number },
+  ): Promise<number>;
+  bumpEpoch(input: LiveEpoch & { state: Uint8Array }): Promise<number>;
+}
+
+export interface LiveEditOperationRepository {
+  beginOperation(input: LiveEditOperationKey & { requestHash: string }): Promise<LiveEditOperation>;
+  recordProgress(input: LiveEditOperation): Promise<LiveEditOperation>;
+}
+
+export interface LiveGroupRepository {
+  openGroup(input: LiveEpoch & { groupId: string; openedAt: Date }): Promise<LiveGroup>;
+  getOpenGroup(artifactId: string): Promise<LiveGroup | undefined>;
+  extendGroup(input: LiveEpoch & { groupId: string; lastEditAt: Date }): Promise<LiveGroup>;
+  sealGroup(
+    input: LiveEpoch & { groupId: string; sealedAt: Date; revisionId: string | null },
+  ): Promise<LiveGroup>;
+  recordStep(input: LiveEpoch & LiveStep): Promise<LiveStep>;
+  listSteps(groupId: string): Promise<LiveStep[]>;
+}
+
+export interface LiveSlotRepository {
+  declareSlot(input: LiveSlotKey & LiveSlotDeclaration): Promise<LiveSlot>;
+  getSlot(input: LiveSlotKey): Promise<LiveSlot | undefined>;
+  pushSlotVersion(input: LiveSlotPush): Promise<{ version: LiveSlotVersion; replayed: boolean }>;
+  readSlotVersion(input: LiveSlotKey & { version?: number }): Promise<LiveSlotVersion | undefined>;
+}
+
+export interface LiveRepositories
+  extends
+    LiveSettingsRepository,
+    LiveStateRepository,
+    LiveEditOperationRepository,
+    LiveGroupRepository,
+    LiveSlotRepository {
+  /** Use the supplied repositories for changes that must commit with the engine update. */
+  transaction<Result>(
+    artifactId: string,
+    work: (repositories: LiveRepositories) => Promise<Result>,
+  ): Promise<Result>;
+}

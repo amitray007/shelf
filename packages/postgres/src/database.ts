@@ -1,3 +1,4 @@
+import type { CredentialAction } from '@shelf/auth';
 import { type Generated, Kysely, PostgresDialect, type Selectable } from 'kysely';
 import { Pool, type PoolConfig } from 'pg';
 
@@ -202,7 +203,7 @@ export interface ActorGrantTable {
   installation_id: string;
   actor_id: string;
   workspace_id: string;
-  action: 'file.publish' | 'revision.read';
+  action: CredentialAction;
   granted_by_actor_id: string;
   granted_at: Date;
 }

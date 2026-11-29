@@ -18,6 +18,10 @@ export const ERROR_CODES = [
   'REQUEST_CANCELLED',
   'CONTENT_UNAVAILABLE',
   'SERVICE_UNAVAILABLE',
+  'LIVE_TYPE_UNAVAILABLE',
+  'LIVE_ARTIFACT_LOCKED',
+  'LIVE_EDIT_CONFLICT',
+  'LIVE_STATE_TOO_LARGE',
   'INTERNAL_ERROR',
 ] as const;
 
@@ -45,6 +49,9 @@ export const ErrorEnvelopeSchema = Type.Object(
         message: Type.String({ minLength: 1, maxLength: 512 }),
         retryable: Type.Boolean(),
         requestId: Type.String({ minLength: 1, maxLength: 128 }),
+        committedProgress: Type.Optional(
+          Type.Integer({ minimum: 0, maximum: Number.MAX_SAFE_INTEGER }),
+        ),
         details: Type.Optional(Type.Array(ErrorDetailSchema, { maxItems: 32 })),
       },
       { additionalProperties: false },
@@ -77,8 +84,12 @@ export function exitCodeForError(code: ErrorCode): CliExitCode {
     case 'AUTHENTICATION_REQUIRED':
       return CLI_EXIT_CODES.authentication;
     case 'AUTHORIZATION_DENIED':
+    case 'LIVE_ARTIFACT_LOCKED':
       return CLI_EXIT_CODES.authorization;
     case 'INVALID_REQUEST':
+    case 'LIVE_TYPE_UNAVAILABLE':
+    case 'LIVE_EDIT_CONFLICT':
+    case 'LIVE_STATE_TOO_LARGE':
     case 'IDEMPOTENCY_CONFLICT':
     case 'ARTIFACT_NOT_FOUND':
     case 'ARTIFACT_RECOVERY_EXPIRED':

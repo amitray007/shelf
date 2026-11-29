@@ -1,0 +1,171 @@
+import { type Static, type TSchema, Type } from 'typebox';
+
+import {
+  OpaqueArtifactIdSchema,
+  OpaqueRevisionIdSchema,
+  PUBLISHER_METADATA_LIMITS,
+} from '../publish.js';
+import { WorkspaceIdSchema } from '../workspaces.js';
+import { LiveEditModeSchema, LiveTypeSchema } from './model.js';
+import {
+  LiveBoardOperationSchema,
+  LiveDataOperationSchema,
+  LiveDocOperationSchema,
+  LiveSlidesOperationSchema,
+} from './operations.js';
+import {
+  LiveIdempotencyKeySchema,
+  LiveSlotDeclarationSchema,
+  LiveSlotNameSchema,
+  LiveSlotSettingsSchema,
+} from './slots.js';
+
+const additionalProperties = false;
+const version = { apiVersion: Type.Literal('v1'), artifactId: OpaqueArtifactIdSchema };
+const artifactParams = { id: OpaqueArtifactIdSchema };
+const counter = Type.Integer({ minimum: 0, maximum: Number.MAX_SAFE_INTEGER });
+
+export const LiveArtifactParamsSchema = Type.Object(artifactParams, { additionalProperties });
+export const LiveSlotParamsSchema = Type.Object(
+  { ...artifactParams, slot: LiveSlotNameSchema },
+  { additionalProperties },
+);
+
+const publisherText = Type.String({
+  minLength: 1,
+  maxLength: PUBLISHER_METADATA_LIMITS.maxValueLength,
+  pattern: '\\S',
+});
+
+export const LiveCreateRequestSchema = Type.Object(
+  {
+    workspaceId: WorkspaceIdSchema,
+    liveType: LiveTypeSchema,
+    title: publisherText,
+    description: publisherText,
+    importContent: Type.Optional(
+      Type.Object(
+        { format: Type.Literal('markdown'), content: Type.String() },
+        { additionalProperties },
+      ),
+    ),
+    slots: Type.Optional(Type.Array(LiveSlotDeclarationSchema)),
+  },
+  { additionalProperties },
+);
+
+export const LiveCreateResultSchema = Type.Object(
+  {
+    ...version,
+    workspaceId: WorkspaceIdSchema,
+    kind: Type.Literal('live'),
+    liveType: LiveTypeSchema,
+    editMode: LiveEditModeSchema,
+    epoch: counter,
+  },
+  { additionalProperties },
+);
+
+export const LiveContentQuerySchema = Type.Object(
+  {
+    format: Type.Optional(
+      Type.Union([Type.Literal('json'), Type.Literal('markdown'), Type.Literal('tldr')]),
+    ),
+  },
+  { additionalProperties },
+);
+
+export const LiveContentResultSchema = Type.Union([
+  Type.Object(
+    { ...version, format: Type.Literal('json'), content: Type.Unknown() },
+    { additionalProperties },
+  ),
+  Type.Object(
+    { ...version, format: Type.Literal('markdown'), content: Type.String() },
+    { additionalProperties },
+  ),
+  Type.Object(
+    {
+      ...version,
+      format: Type.Literal('tldr'),
+      content: Type.Record(Type.String(), Type.Unknown()),
+    },
+    { additionalProperties },
+  ),
+]);
+
+function edits<Kind extends string, Operation extends TSchema>(
+  liveType: Kind,
+  operation: Operation,
+) {
+  return Type.Object(
+    {
+      liveType: Type.Literal(liveType),
+      operations: Type.Array(operation, { minItems: 1 }),
+      status: Type.Optional(Type.String({ maxLength: 128 })),
+      idempotencyKey: Type.Optional(LiveIdempotencyKeySchema),
+    },
+    { additionalProperties },
+  );
+}
+
+export const LiveEditRequestSchema = Type.Union([
+  edits('doc', LiveDocOperationSchema),
+  edits('slides', LiveSlidesOperationSchema),
+  edits('data', LiveDataOperationSchema),
+  edits('board', LiveBoardOperationSchema),
+]);
+
+// Validate this shape after the server decides that the edit should be paced.
+export const LivePacedEditRequestSchema = Type.Intersect([
+  LiveEditRequestSchema,
+  Type.Object({ idempotencyKey: LiveIdempotencyKeySchema }),
+]);
+
+export const LiveEditResultSchema = Type.Object(
+  { ...version, epoch: counter, committedSequence: counter, committedProgress: counter },
+  { additionalProperties },
+);
+
+export const LiveCheckpointResultSchema = Type.Object(
+  { ...version, revisionId: Type.Union([OpaqueRevisionIdSchema, Type.Null()]) },
+  { additionalProperties },
+);
+
+export const LiveSlotSetRequestSchema = LiveSlotSettingsSchema;
+export const LiveSlotSetResultSchema = Type.Object(
+  { ...version, slot: LiveSlotDeclarationSchema },
+  { additionalProperties },
+);
+export const LiveSlotPushResultSchema = Type.Object(
+  {
+    ...version,
+    slotName: LiveSlotNameSchema,
+    version: Type.Integer({ minimum: 1, maximum: Number.MAX_SAFE_INTEGER }),
+    rowCount: counter,
+    replayed: Type.Boolean(),
+  },
+  { additionalProperties },
+);
+
+export const LiveEditModeRequestSchema = Type.Object(
+  { editMode: LiveEditModeSchema },
+  { additionalProperties },
+);
+export const LiveEditModeResultSchema = Type.Object(
+  { ...version, editMode: LiveEditModeSchema },
+  { additionalProperties },
+);
+
+export type LiveCreateRequest = Static<typeof LiveCreateRequestSchema>;
+export type LiveCreateResult = Static<typeof LiveCreateResultSchema>;
+export type LiveContentQuery = Static<typeof LiveContentQuerySchema>;
+export type LiveContentResult = Static<typeof LiveContentResultSchema>;
+export type LiveEditRequest = Static<typeof LiveEditRequestSchema>;
+export type LiveEditResult = Static<typeof LiveEditResultSchema>;
+export type LiveCheckpointResult = Static<typeof LiveCheckpointResultSchema>;
+export type LiveSlotSetRequest = Static<typeof LiveSlotSetRequestSchema>;
+export type LiveSlotSetResult = Static<typeof LiveSlotSetResultSchema>;
+export type LiveSlotPushResult = Static<typeof LiveSlotPushResultSchema>;
+export type LiveEditModeRequest = Static<typeof LiveEditModeRequestSchema>;
+export type LiveEditModeResult = Static<typeof LiveEditModeResultSchema>;
