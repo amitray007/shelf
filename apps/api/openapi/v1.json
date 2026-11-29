@@ -10077,6 +10077,7 @@
                         "rowCap": {
                           "type": "integer",
                           "minimum": 1,
+                          "maximum": 100000,
                           "default": 10000
                         },
                         "retainVersions": {
@@ -10910,11 +10911,15 @@
               "anyOf": [
                 {
                   "type": "string",
-                  "enum": ["pptx"]
+                  "enum": ["docx"]
                 },
                 {
                   "type": "string",
                   "enum": ["html"]
+                },
+                {
+                  "type": "string",
+                  "enum": ["pptx"]
                 }
               ]
             },
@@ -10945,7 +10950,7 @@
           "200": {
             "description": "Default Response",
             "content": {
-              "application/vnd.openxmlformats-officedocument.presentationml.presentation": {
+              "application/vnd.openxmlformats-officedocument.wordprocessingml.document": {
                 "schema": {
                   "type": "string",
                   "format": "binary"
@@ -10954,6 +10959,12 @@
               "text/html": {
                 "schema": {
                   "type": "string"
+                }
+              },
+              "application/vnd.openxmlformats-officedocument.presentationml.presentation": {
+                "schema": {
+                  "type": "string",
+                  "format": "binary"
                 }
               }
             }
@@ -11432,6 +11443,7 @@
                   "rowCap": {
                     "type": "integer",
                     "minimum": 1,
+                    "maximum": 100000,
                     "default": 10000
                   },
                   "retainVersions": {
@@ -11519,6 +11531,7 @@
                         "rowCap": {
                           "type": "integer",
                           "minimum": 1,
+                          "maximum": 100000,
                           "default": 10000
                         },
                         "retainVersions": {

@@ -5,6 +5,7 @@ import {
   LIVE_CONTENT_RESPONSE_BYTES,
   LIVE_LIMITS,
   LIVE_XLSX_IMPORT_BYTES,
+  LiveBinaryExportFormatSchema,
   LiveCheckpointResultSchema,
   LiveContentResultSchema,
   LiveEditRequestSchema,
@@ -62,7 +63,7 @@ function withArtifact(command: Command): Command {
   return withContext(command).requiredOption('--artifact <id>', 'live artifact ID');
 }
 
-export function artifactPath(value: string): string {
+function artifactPath(value: string): string {
   if (!Value.Check(OpaqueArtifactIdSchema, value))
     throw usageFailure('The artifact ID is invalid.');
   return `/${value}`;
@@ -101,9 +102,7 @@ const readFormats = LiveReadFormatSchema.anyOf.map(({ const: value }) => value).
 
 export const LiveExportFormatSchema = Type.Union([
   Type.Literal('markdown'),
-  Type.Literal('docx'),
-  Type.Literal('html'),
-  Type.Literal('pptx'),
+  ...LiveBinaryExportFormatSchema.anyOf,
   Type.Literal('csv'),
   Type.Literal('xlsx'),
   Type.Literal('tldr'),
@@ -114,7 +113,6 @@ type ExportFormat = (typeof LiveExportFormatSchema.anyOf)[number]['const'];
 const exportFormats = LiveExportFormatSchema.anyOf.map(({ const: value }) => value).join(', ');
 
 const exportMediaTypes = {
-  docx: 'application/vnd.openxmlformats-officedocument.wordprocessingml.document',
   xlsx: 'application/vnd.openxmlformats-officedocument.spreadsheetml.sheet',
   csv: 'text/csv',
   markdown: 'text/markdown',
@@ -123,8 +121,6 @@ const exportMediaTypes = {
 
 // The default 100 MiB board asset budget expands by a third when encoded, plus board state.
 const MAX_TLDR_BYTES = 160 * 1024 * 1024;
-const MAX_SLOT_RESPONSE_BYTES = LIVE_LIMITS.stateBytes + 1024 * 1024;
-const slotRowsResponse = Type.Object({ rows: Type.Array(LiveSlotRowSchema) });
 
 export function readLive(
   context: RemoteContext,
@@ -161,34 +157,16 @@ export function exportLive(
       maxBytes: format === 'tldr' ? MAX_TLDR_BYTES : MAX_LIVE_EXPORT_BYTES,
     },
     async () => {
-      if (format === 'pptx' || format === 'html')
+      if (format === 'pptx' || format === 'html' || format === 'docx')
         return downloadLiveExport(context, id, format, fetch);
 
-      const result = await readLive(context, id, format === 'docx' ? 'json' : format, fetch);
-      let bytes: Uint8Array;
-      if (format === 'docx' && result.format === 'json') {
-        const { exportDocx } = await import('./live-docx.js');
-        bytes = await exportDocx(result.content, async (slot) => {
-          const { rows } = await requestLiveArtifact(
-            context,
-            {
-              path: slotPath({ artifact: id, slot }),
-              method: 'GET',
-              maxResponseBytes: MAX_SLOT_RESPONSE_BYTES,
-            },
-            slotRowsResponse,
-            fetch,
-          );
-          return rows;
-        });
-      } else if (format !== 'docx' && result.format === format) {
-        bytes =
-          result.format === 'tldr'
-            ? Buffer.from(JSON.stringify(result.content))
-            : Buffer.from(result.content, result.format === 'xlsx' ? 'base64' : 'utf8');
-      } else {
+      const result = await readLive(context, id, format, fetch);
+      if (result.format !== format)
         throw failure('INTERNAL_ERROR', 'Shelf returned a different document format.');
-      }
+      const bytes =
+        result.format === 'tldr'
+          ? Buffer.from(JSON.stringify(result.content))
+          : Buffer.from(result.content, result.format === 'xlsx' ? 'base64' : 'utf8');
       return {
         body: new ReadableStream({
           start(controller) {

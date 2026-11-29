@@ -282,59 +282,33 @@ describe('live imports and exports', () => {
     expect(fetch).toHaveBeenCalledOnce();
   });
 
-  it.each(['slot bytes', 'table cells', 'repeated chart text'] as const)(
-    'rejects DOCX export above the %s budget before packing',
-    async (budget) => {
-      const directory = await temporaryDir();
-      const output = join(directory, 'doc.docx');
-      const cellBudget = budget === 'table cells';
-      const slotNames = budget === 'slot bytes' ? ['one', 'two', 'three', 'four'] : ['one'];
-      const charts =
-        budget === 'repeated chart text' ? Array.from({ length: 5 }, () => 'one') : slotNames;
-      const encodings = Array.from({ length: cellBudget ? 11 : 1 }, (_, index) => ({
-        field: `field${index}`,
-        type: 'nominal',
-      }));
-      const content = {
-        type: 'doc',
-        content: charts.map((slot) => ({
-          type: 'chart',
-          attrs: { slot, spec: { mark: 'bar', encoding: { tooltip: encodings } } },
-        })),
-      };
-      const rows = cellBudget
-        ? Array.from({ length: 10_000 }, () => ({}))
-        : [
-            {
-              field0: budget === 'repeated chart text' ? 'é'.repeat(3_500_000) : 'revenue',
-              padding: budget === 'slot bytes' ? 'x'.repeat(8_500_000) : '',
-            },
-          ];
-      const fetch = vi.fn<typeof globalThis.fetch>(async (url) =>
-        String(url).endsWith('/content?format=json')
-          ? Response.json({ ...common, format: 'json', content })
-          : Response.json({ rows }),
-      );
-      const result = await run(fetch, [
-        'export',
-        '--artifact',
-        artifactId,
-        '--format',
-        'docx',
-        '--output',
-        output,
-      ]);
-      expect(JSON.parse(result.stderr)).toMatchObject({
-        error: {
-          code: 'LIVE_STATE_TOO_LARGE',
-          message: expect.stringContaining(budget === 'table cells' ? '100,000 cells' : '32 MiB'),
-        },
-      });
-      expect(await readdir(directory)).toEqual([]);
-      expect(fetch).toHaveBeenCalledTimes(1 + slotNames.length);
-    },
-    20_000,
-  );
+  it('downloads DOCX from one server export request', async () => {
+    const output = join(await temporaryDir(), 'doc.docx');
+    const fixture = Buffer.from('PK docx fixture');
+    const mediaType = 'application/vnd.openxmlformats-officedocument.wordprocessingml.document';
+    const fetch = vi
+      .fn<typeof globalThis.fetch>()
+      .mockResolvedValue(new Response(fixture, { headers: { 'content-type': mediaType } }));
+    const result = await run(fetch, [
+      'export',
+      '--artifact',
+      artifactId,
+      '--format',
+      'docx',
+      '--output',
+      output,
+    ]);
+    expect(result.code).toBe(0);
+    expect(JSON.parse(result.stdout)).toEqual({
+      output,
+      byteCount: fixture.length,
+      entityTag: null,
+      mediaType,
+    });
+    expect(await readFile(output)).toEqual(fixture);
+    expect(fetch).toHaveBeenCalledOnce();
+    expect(String(fetch.mock.calls[0]?.[0])).toBe(`${base}/${artifactId}/export?format=docx`);
+  });
 
   it('cancels oversized streaming exports and preserves an existing destination', async () => {
     const directory = await temporaryDir();
@@ -467,6 +441,14 @@ it('serves all five live types and the added tools over MCP stdio', async () => 
     const body = await requestBody(request);
     const { method, url } = request;
     requests.push({ method, url, body });
+    if (url === `${member}/export?format=docx` && method === 'GET') {
+      response.setHeader(
+        'Content-Type',
+        'application/vnd.openxmlformats-officedocument.wordprocessingml.document',
+      );
+      response.end('PK docx fixture');
+      return;
+    }
     response.setHeader('Content-Type', 'application/json');
     if (url === path && method === 'POST') {
       response.writeHead(201);
@@ -585,6 +567,16 @@ it('serves all five live types and the added tools over MCP stdio', async () => 
       mediaType: 'text/csv',
     });
     expect(await readFile(output, 'utf8')).toBe('revenue\n');
+    const docx = join(directory, 'doc.docx');
+    const requestsBeforeDocx = requests.length;
+    expect(await call('live_export', { artifactId, format: 'docx', output: docx })).toMatchObject({
+      output: docx,
+      mediaType: 'application/vnd.openxmlformats-officedocument.wordprocessingml.document',
+    });
+    expect(await readFile(docx, 'utf8')).toBe('PK docx fixture');
+    expect(requests.slice(requestsBeforeDocx)).toEqual([
+      { url: `${member}/export?format=docx`, method: 'GET', body: {} },
+    ]);
   } finally {
     await client.close();
     await transport.close();

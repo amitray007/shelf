@@ -15,7 +15,13 @@ export const LiveIdempotencyKeySchema = Type.String({
 const declaration = {
   schema: Type.Record(Type.String(), Type.Unknown()),
   mode: LiveSlotModeSchema,
-  rowCap: Type.Optional(Type.Integer({ minimum: 1, default: LIVE_LIMITS.defaultSlotRowCap })),
+  rowCap: Type.Optional(
+    Type.Integer({
+      minimum: 1,
+      maximum: LIVE_LIMITS.maxSlotRowCap,
+      default: LIVE_LIMITS.defaultSlotRowCap,
+    }),
+  ),
   retainVersions: Type.Optional(
     Type.Integer({ minimum: 1, default: LIVE_LIMITS.defaultSlotRetainVersions }),
   ),
