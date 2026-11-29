@@ -1,5 +1,6 @@
-import { execFile } from 'node:child_process';
+import { execFile, spawn } from 'node:child_process';
 import { randomBytes } from 'node:crypto';
+import { once } from 'node:events';
 import { mkdtemp, rm, writeFile } from 'node:fs/promises';
 import { createServer } from 'node:net';
 import { tmpdir } from 'node:os';
@@ -82,8 +83,6 @@ it.skipIf(adminUrl === undefined || process.env.SHELF_LIVE_DASHBOARD_BROWSER !==
         'workspace-main:live.edit',
         '--grant',
         'workspace-main:revision.read',
-        '--grant',
-        'workspace-main:share.create',
       ]);
       server = await createShelfServer(
         { ...(await loadShelfServerConfig(env)), port },
@@ -92,12 +91,13 @@ it.skipIf(adminUrl === undefined || process.env.SHELF_LIVE_DASHBOARD_BROWSER !==
         },
       );
       await server.start();
-      const { stdout } = await exec(
+      const playwright = spawn(
         'pnpm',
         ['exec', 'playwright', 'test', '--config', 'src/dashboard/testing/playwright.config.ts'],
-        { cwd: join(cwd, 'apps/web'), env, timeout: 200_000 },
+        { cwd: join(cwd, 'apps/web'), env, stdio: 'inherit', timeout: 200_000 },
       );
-      process.stdout.write(stdout);
+      const [code] = await once(playwright, 'exit');
+      if (code !== 0) throw new Error(`Playwright exited with code ${String(code)}.`);
     } finally {
       await server?.close();
       await admin.query(`drop database if exists ${database} with (force)`);
