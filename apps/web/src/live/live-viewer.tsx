@@ -91,6 +91,7 @@ export function LiveViewer(props: LiveViewerProps) {
 function LiveViewerSession({ title, save, ...editorProps }: LiveViewerProps) {
   const [session, setSession] = useState<LiveSyncState>();
   const Editor = liveEditors[editorProps.liveType];
+  const permission = session?.permission ?? editorProps.permission;
 
   return (
     <section aria-label={title} className="live-viewer">
@@ -98,9 +99,7 @@ function LiveViewerSession({ title, save, ...editorProps }: LiveViewerProps) {
         <div className="live-title-row">
           <h1>{title}</h1>
           <div className="live-state">
-            {(session?.permission ?? editorProps.permission) === 'read-only' && (
-              <Badge variant="secondary">Read-only</Badge>
-            )}
+            {permission === 'read-only' && <Badge variant="secondary">Read-only</Badge>}
             <SaveState
               connection={session?.connection ?? editorProps.connection}
               save={session?.save ?? save}
@@ -115,7 +114,11 @@ function LiveViewerSession({ title, save, ...editorProps }: LiveViewerProps) {
         )}
       </header>
       {/* oxlint-disable-next-line jsx-a11y/no-noninteractive-tabindex -- Keyboard users must be able to scroll the editor stage. */}
-      <section aria-label="Artifact content" className="live-stage" tabIndex={0}>
+      <section
+        aria-label="Artifact content"
+        className="live-stage"
+        tabIndex={editorProps.liveType === 'doc' && permission === 'edit' ? undefined : 0}
+      >
         <Editor {...editorProps} onSync={setSession} />
       </section>
     </section>

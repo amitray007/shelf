@@ -3,7 +3,14 @@ import { liveDocExtensions, liveDocField } from '@shelf/core/live/doc';
 import { Collaboration, isChangeOrigin } from '@tiptap/extension-collaboration';
 import { CollaborationCaret } from '@tiptap/extension-collaboration-caret';
 import { EditorContent, useEditor } from '@tiptap/react';
-import { type CSSProperties, useEffect, useEffectEvent, useMemo, useState } from 'react';
+import {
+  type CSSProperties,
+  useEffect,
+  useEffectEvent,
+  useLayoutEffect,
+  useMemo,
+  useState,
+} from 'react';
 import { createRoot } from 'react-dom/client';
 
 import { editorTypography, readShelfDesignTokens } from '../../../design/tokens.js';
@@ -14,7 +21,16 @@ import { renderLiveCaret } from './caret.js';
 import { DocToolbar } from './toolbar.js';
 import './editor.css';
 
-function DocSurface({ provider, editable }: { provider: HocuspocusProvider; editable: boolean }) {
+function DocSurface({
+  provider,
+  editable,
+  author,
+}: {
+  provider: HocuspocusProvider;
+  editable: boolean;
+  author: boolean;
+}) {
+  const [toolbarHeight, setToolbarHeight] = useState(0);
   const editor = useEditor({
     editable,
     injectCSS: false,
@@ -22,30 +38,47 @@ function DocSurface({ provider, editable }: { provider: HocuspocusProvider; edit
       attributes: {
         'aria-label': 'Document',
         class: 'doc-content',
-        role: editable ? 'textbox' : 'document',
-        ...(editable ? { 'aria-multiline': 'true' } : {}),
+        role: author ? 'textbox' : 'document',
+        ...(author ? { 'aria-multiline': 'true', tabindex: '0' } : {}),
       },
     },
     extensions: [
       ...liveDocExtensions({
-        updateDocument: editable,
+        updateDocument: author,
         filterTransaction: (transaction) => !isChangeOrigin(transaction),
       }),
       Collaboration.configure({ document: provider.document, field: liveDocField }),
-      CollaborationCaret.configure({
-        provider,
-        user: {},
-        render: renderLiveCaret,
-        selectionRender: (user) => ({
-          class: user.kind === 'agent' ? 'doc-selection doc-selection-agent' : 'doc-selection',
-        }),
-      }),
+      ...(author
+        ? [
+            CollaborationCaret.configure({
+              provider,
+              user: {},
+              render: renderLiveCaret,
+              selectionRender: (user) => ({
+                class:
+                  user.kind === 'agent' ? 'doc-selection doc-selection-agent' : 'doc-selection',
+              }),
+            }),
+          ]
+        : []),
     ],
   });
+  useLayoutEffect(() => {
+    if (!editor) return;
+    const element = editor.view.dom;
+    const focused = element.ownerDocument.activeElement === element;
+    editor.setEditable(editable, false);
+    if (author) element.setAttribute('aria-readonly', String(!editable));
+    if (focused && element.ownerDocument.activeElement !== element) {
+      element.focus({ preventScroll: true });
+    }
+  }, [author, editable, editor]);
+
   const typography = useMemo(() => editorTypography(readShelfDesignTokens()), []);
   return (
     <>
-      {editable && editor && <DocToolbar editor={editor} />}
+      {editable && editor && <DocToolbar editor={editor} measure={setToolbarHeight} />}
+      {!editable && author && <div aria-hidden style={{ blockSize: toolbarHeight }} />}
       <EditorContent
         editor={editor}
         className="doc-body"
@@ -61,7 +94,8 @@ function DocSurface({ provider, editable }: { provider: HocuspocusProvider; edit
 }
 
 function ConnectedDoc({ artifactId, permission, sync, onSync }: LiveEditorProps) {
-  const [provider, setProvider] = useState<HocuspocusProvider | null>(null);
+  const [room, setRoom] = useState<{ provider: HocuspocusProvider; author: boolean }>();
+  const [restored, setRestored] = useState(false);
   const [state, setState] = useState<LiveSyncState>();
   const notify = useEffectEvent((next: LiveSyncState) => onSync?.(next));
   const sourceKind = sync?.kind;
@@ -82,7 +116,10 @@ function ConnectedDoc({ artifactId, permission, sync, onSync }: LiveEditorProps)
       artifactId,
       source,
       edit: permission === 'edit',
-      onDocument: setProvider,
+      onDocument(provider, wasRestored, author) {
+        setRoom({ provider, author });
+        if (wasRestored) setRestored(true);
+      },
       onState(next) {
         setState(next);
         notify(next);
@@ -90,7 +127,7 @@ function ConnectedDoc({ artifactId, permission, sync, onSync }: LiveEditorProps)
     });
   }, [artifactId, permission, selector, shareId, sourceKind]);
 
-  if (!provider || state?.connection !== 'connected') {
+  if (!room) {
     return (
       <p className="doc-loading">
         {state?.connection === 'offline'
@@ -100,11 +137,17 @@ function ConnectedDoc({ artifactId, permission, sync, onSync }: LiveEditorProps)
     );
   }
   return (
-    <DocSurface
-      key={provider.document.clientID}
-      provider={provider}
-      editable={state.permission === 'edit'}
-    />
+    <>
+      {restored && (
+        <output className="doc-restored">This document was restored to an earlier revision.</output>
+      )}
+      <DocSurface
+        key={room.provider.document.clientID}
+        provider={room.provider}
+        author={room.author}
+        editable={state?.connection === 'connected' && state.permission === 'edit'}
+      />
+    </>
   );
 }
 
@@ -119,8 +162,10 @@ export const editor: LiveEditorModule = {
     return {
       update,
       dispose() {
-        stage.remove();
-        queueMicrotask(() => root.unmount());
+        queueMicrotask(() => {
+          root.unmount();
+          stage.remove();
+        });
       },
     };
   },

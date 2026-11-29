@@ -1,5 +1,6 @@
 import { expect, type Locator, test } from '@playwright/test';
 
+import { decodeOutgoingFrame } from '../../../connection/yjs.js';
 import { renderLiveCaret } from '../caret.js';
 
 test('renders human and agent caret labels', async ({ page }) => {
@@ -25,6 +26,9 @@ test('renders human and agent caret labels', async ({ page }) => {
   const human = await page.evaluateHandle(renderLiveCaret, { kind: 'human', name: 'Mira' });
   expect(await human.evaluate((element) => element.className)).toBe('doc-caret');
   expect(await human.evaluate((element) => element.textContent)).toBe('Mira');
+  const second = await page.evaluateHandle(renderLiveCaret, { kind: 'human', name: 'Avery' });
+  const color = (element: HTMLElement) => element.style.getPropertyValue('--doc-human-color');
+  expect(await human.evaluate(color)).not.toBe(await second.evaluate(color));
 });
 
 const memberPath = '/app/w/workspace/artifacts/art_0000000000000000000000/live';
@@ -48,8 +52,32 @@ test('syncs two editors and a read-only visitor through committed edits and rest
   const right = await browser.newPage({ extraHTTPHeaders: { 'x-fixture-actor': 'Avery' } });
   const visitor = await browser.newPage();
   const pageErrors: Error[] = [];
-  for (const page of [left, right, visitor])
+  const socketUrls: string[] = [];
+  let dropNextEdit = false;
+  let pauseTicket = false;
+  const pendingTicket = Promise.withResolvers<boolean>();
+  await left.route('**/api/v1/live/tickets', async (route) => {
+    if (pauseTicket) await pendingTicket.promise;
+    await route.continue();
+  });
+  await left.routeWebSocket('**/api/v1/live/connect', (socket) => {
+    const server = socket.connectToServer();
+    socket.onMessage((message) => {
+      if (
+        dropNextEdit &&
+        typeof message !== 'string' &&
+        decodeOutgoingFrame(new Uint8Array(message)) === 'edit'
+      ) {
+        dropNextEdit = false;
+        return;
+      }
+      server.send(message);
+    });
+  });
+  for (const page of [left, right, visitor]) {
     page.on('pageerror', (error) => pageErrors.push(error));
+    page.on('websocket', (socket) => socketUrls.push(socket.url()));
+  }
   const status = left.getByRole('status', { name: 'Connection and save status' });
   const document = left.getByRole('textbox', { name: 'Document' });
   const rightDocument = right.getByRole('textbox', { name: 'Document' });
@@ -65,8 +93,12 @@ test('syncs two editors and a read-only visitor through committed edits and rest
     await content(rightDocument).toBe('Original summary');
     await content(shared).toBe('Original summary');
     await expect(shared).toHaveAttribute('contenteditable', 'false');
-    await expect(visitor.getByRole('group', { name: 'Document formatting' })).toHaveCount(0);
+    await expect(visitor.getByRole('toolbar', { name: 'Document formatting' })).toHaveCount(0);
     await expect(status).toHaveText('Connected');
+    await expect(left.getByRole('region', { name: 'Artifact content' })).not.toHaveAttribute(
+      'tabindex',
+    );
+    await expect(document).toHaveCSS('box-shadow', 'none');
 
     await request.post('/test/hold');
     await document.press('End');
@@ -84,6 +116,12 @@ test('syncs two editors and a read-only visitor through committed edits and rest
     await right.keyboard.insertText(' Avery');
     await content(document).toContain('Avery');
     await content(shared).toContain('Avery');
+    await expect(
+      left.locator('.doc-caret-label').getByText('Avery', { exact: true }),
+    ).toBeVisible();
+    await expect(
+      right.locator('.doc-caret-label').getByText('Mira', { exact: true }),
+    ).toBeVisible();
     await shared.click();
     await visitor.keyboard.insertText('Visitor');
     await content(shared).not.toContain('Visitor');
@@ -91,26 +129,61 @@ test('syncs two editors and a read-only visitor through committed edits and rest
     const agent = request.post('/test/agent');
     const agentCaret = '.doc-caret-agent';
     await Promise.all(
-      [left, right, visitor].map(async (page) => {
+      [left, right].map(async (page) => {
         await expect(page.locator(agentCaret)).toContainText('Release bot');
         await expect(page.locator(agentCaret)).toContainText('Updating the summary');
       }),
     );
+    await expect(visitor.locator(agentCaret)).toHaveCount(0);
+    await expect(visitor.getByText('Release bot', { exact: true })).toBeVisible();
     await Promise.all(
       [left, right].map((page, index) =>
         page.screenshot({ path: testInfo.outputPath(index === 0 ? 'mira.png' : 'avery.png') }),
       ),
     );
+    await left
+      .locator(`${agentCaret} .doc-caret-label`)
+      .screenshot({ path: testInfo.outputPath('agent.png') });
     expect(await (await agent).json()).toMatchObject({ status: 'complete', committedProgress: 24 });
     await content(shared).toContain('Agent: ok ok');
 
+    dropNextEdit = true;
+    await document.press('End');
+    await left.keyboard.insertText(' Replay');
+    await expect.poll(() => dropNextEdit).toBe(false);
+    await content(shared).not.toContain('Replay');
+    const original = await document.elementHandle();
+    const stage = left.getByRole('region', { name: 'Artifact content' });
+    await left.setViewportSize({ width: 1280, height: 340 });
+    const scroll = await stage.evaluate((element) => {
+      element.scrollTop = 24;
+      return element.scrollTop;
+    });
+    expect(scroll).toBeGreaterThan(0);
+
     const preDisconnect = (await (await request.get('/test/status')).json()).tickets;
+    pauseTicket = true;
     await request.post('/test/disconnect');
     await expect(status).toHaveText('Offline');
-    await content(document).toContain('Agent: ok ok');
+    await content(document).toContain('Replay');
+    await expect(document).toHaveAttribute('contenteditable', 'false');
+    await expect(document).toBeFocused();
+    expect(
+      Math.abs((await stage.evaluate((element) => element.scrollTop)) - scroll),
+    ).toBeLessThanOrEqual(2);
+    pendingTicket.resolve(true);
     await expect
       .poll(async () => (await (await request.get('/test/status')).json()).tickets)
       .toBeGreaterThanOrEqual(preDisconnect + 3);
+    await content(shared).toContain('Replay');
+    await expect(status).toHaveText('Saved');
+    await expect(document).toBeFocused();
+    expect(
+      Math.abs((await stage.evaluate((element) => element.scrollTop)) - scroll),
+    ).toBeLessThanOrEqual(2);
+    expect(
+      await original?.evaluate((node) => node === window.document.querySelector('.doc-content')),
+    ).toBe(true);
 
     const before = (await (await request.get('/test/status')).json()).tickets;
     await request.post('/test/restore');
@@ -120,9 +193,48 @@ test('syncs two editors and a read-only visitor through committed edits and rest
     expect((await (await request.get('/test/status')).json()).tickets).toBeGreaterThanOrEqual(
       before + 3,
     );
+    await expect(
+      left.getByText('This document was restored to an earlier revision.'),
+    ).toBeVisible();
+    expect(socketUrls.length).toBeGreaterThanOrEqual(6);
+    expect([...new Set(socketUrls)]).toEqual(['ws://127.0.0.1:43881/api/v1/live/connect']);
     expect(pageErrors.map((error) => error.message)).toEqual([]);
   } finally {
+    pendingTicket.resolve(true);
     await request.post('/test/release');
     await Promise.all([left.close(), right.close(), visitor.close()]);
   }
+});
+
+test('formats blocks and links with a keyboard-operated toolbar', async ({ page, request }) => {
+  await request.post('/test/restore', { data: { text: 'Original summary' } });
+  page.setDefaultTimeout(8000);
+  await page.setExtraHTTPHeaders({ 'x-fixture-actor': 'Mira' });
+  await page.goto(memberPath);
+  const document = page.getByRole('textbox', { name: 'Document' });
+  const toolbar = page.getByRole('toolbar', { name: 'Document formatting' });
+  const block = toolbar.getByRole('button', { name: 'Block type: Paragraph' });
+  await block.focus();
+  await block.press('ArrowRight');
+  const bold = toolbar.getByRole('button', { name: 'Bold' });
+  await expect(bold).toBeFocused();
+  await expect(page.getByText(/^Bold \(.+[+]B\)$/u)).toBeVisible();
+  await block.click();
+  await page.getByRole('menuitem', { name: /Heading 2/u }).click();
+  await expect(document.locator('h2')).toHaveText('Original summary');
+  await expect(toolbar.getByRole('button', { name: 'Block type: Heading 2' })).toBeVisible();
+  await document.press('End');
+  await document.press('ControlOrMeta+k');
+  await page.getByRole('textbox', { name: 'Address' }).fill('https://example.com/');
+  await page.getByRole('dialog').getByRole('button', { name: 'Add link' }).click();
+  await expect(document.locator('a')).toHaveAttribute('href', 'https://example.com/');
+  await document.press('End');
+  await document.press('ArrowLeft');
+  await toolbar.getByRole('button', { name: 'Edit link' }).click();
+  await expect(page.getByRole('textbox', { name: 'Address' })).toHaveValue('https://example.com/');
+  await page.getByRole('textbox', { name: 'Address' }).fill('https://example.org/');
+  await page.getByRole('dialog').getByRole('button', { name: 'Edit link' }).click();
+  await expect(document.locator('a')).toHaveAttribute('href', 'https://example.org/');
+  await toolbar.getByRole('button', { name: 'Remove link' }).click();
+  await expect(document.locator('a')).toHaveCount(0);
 });
