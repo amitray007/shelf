@@ -119,6 +119,11 @@ const exportMediaTypes = {
   tldr: 'application/json',
 } as const;
 
+// The default 100 MiB board asset budget expands by a third when encoded, plus board state.
+const MAX_TLDR_BYTES = 160 * 1024 * 1024;
+const MAX_SLOT_RESPONSE_BYTES = LIVE_LIMITS.stateBytes + 1024 * 1024;
+const slotRowsResponse = Type.Object({ rows: Type.Array(LiveSlotRowSchema) });
+
 export function readLive(
   context: RemoteContext,
   id: string,
@@ -127,7 +132,11 @@ export function readLive(
 ) {
   return requestLiveArtifact(
     context,
-    { path: `${artifactPath(id)}/content?format=${format}`, method: 'GET' },
+    {
+      path: `${artifactPath(id)}/content?format=${format}`,
+      method: 'GET',
+      ...(format === 'tldr' ? { maxResponseBytes: MAX_TLDR_BYTES } : {}),
+    },
     LiveContentResultSchema,
     fetch,
   );
@@ -147,7 +156,7 @@ export function exportLive(
       outputPath: output,
       ...(overwrite === undefined ? {} : { overwrite }),
       failureMessage: 'Could not write the live export.',
-      maxBytes: MAX_LIVE_EXPORT_BYTES,
+      maxBytes: format === 'tldr' ? MAX_TLDR_BYTES : MAX_LIVE_EXPORT_BYTES,
     },
     async () => {
       if (format === 'pptx' || format === 'html')
@@ -157,7 +166,19 @@ export function exportLive(
       let bytes: Uint8Array;
       if (format === 'docx' && result.format === 'json') {
         const { exportDocx } = await import('./live-docx.js');
-        bytes = await exportDocx(result.content);
+        bytes = await exportDocx(result.content, async (slot) => {
+          const { rows } = await requestLiveArtifact(
+            context,
+            {
+              path: slotPath({ artifact: id, slot }),
+              method: 'GET',
+              maxResponseBytes: MAX_SLOT_RESPONSE_BYTES,
+            },
+            slotRowsResponse,
+            fetch,
+          );
+          return rows;
+        });
       } else if (format !== 'docx' && result.format === format) {
         bytes =
           result.format === 'tldr'

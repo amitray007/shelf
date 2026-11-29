@@ -96,7 +96,7 @@ async function withShelf(prove: (origin: string, token: string) => Promise<void>
 }
 
 it.skipIf(postgres === undefined)(
-  'seals doc chart payloads before slot history evicts them',
+  'exports current chart rows to DOCX and keeps sealed rows after slot history evicts them',
   async () => {
     await withShelf(async (origin, token) => {
       const headers = { authorization: `Bearer ${token}`, 'content-type': 'application/json' };
@@ -142,7 +142,11 @@ it.skipIf(postgres === undefined)(
               type: 'chart',
               attrs: {
                 slot: 'counts',
-                spec: { mark: 'bar', encoding: { y: { field: 'total', type: 'quantitative' } } },
+                spec: {
+                  title: 'Current counts',
+                  mark: 'bar',
+                  encoding: { y: { field: 'total', type: 'quantitative' } },
+                },
               },
             },
           },
@@ -164,6 +168,35 @@ it.skipIf(postgres === undefined)(
       const working = await fetch(`${origin}${live}/slots/counts`, { headers });
       expect(working.ok).toBe(true);
       expect(await working.json()).toMatchObject({ version: 2, rows: [{ total: 88 }] });
+      const exportDir = await mkdtemp(join(tmpdir(), 'shelf-chart-docx-'));
+      try {
+        const output = join(exportDir, 'chart.docx');
+        await exec(
+          process.execPath,
+          [
+            'apps/cli/dist/index.js',
+            'live',
+            'export',
+            '--artifact',
+            artifactId,
+            '--format',
+            'docx',
+            '--output',
+            output,
+            '--url',
+            origin,
+            '--allow-insecure-loopback',
+          ],
+          { cwd, env: { ...process.env, SHELF_TOKEN: token } },
+        );
+        const { stdout } = await exec('unzip', ['-p', output, 'word/document.xml']);
+        expect(stdout).toMatch(
+          /<w:t[^>]*>Current counts<\/w:t>.*<w:tbl>.*>total<.*>88<.*<\/w:tbl>/su,
+        );
+        expect(stdout).not.toContain('>34<');
+      } finally {
+        await rm(exportDir, { recursive: true, force: true });
+      }
       async function entry(path: string) {
         const query = new URLSearchParams({ path });
         const response = await fetch(

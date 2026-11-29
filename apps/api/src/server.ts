@@ -34,7 +34,7 @@ import { createLiveSnapshotSource } from './live/snapshot.js';
 import { liveRevocationsFor } from './live/revocations.js';
 import type { LiveRoutesOptions } from './live/routes.js';
 import { createShelfPersistence, type ShelfPersistence } from './persistence.js';
-import type { ShelfServerConfig } from './server-config.js';
+import { DEFAULT_BOARD_ASSET_MAX_BYTES, type ShelfServerConfig } from './server-config.js';
 import { createHmacShareSecurityCodecs } from './share-capability.js';
 
 export interface ShelfServer {
@@ -250,7 +250,13 @@ export async function createShelfServer(
     });
     if (live?.engines === undefined) yjs.register(engines);
     const board = createBoardEngine(
-      { repositories, grouping, now, onError: reportError },
+      {
+        repositories,
+        grouping,
+        now,
+        onError: reportError,
+        pacing: config.liveAgentPacing ?? 'auto',
+      },
       config.tldrawLicenseKey ?? '',
     );
     const origin = new URL(config.auth.baseUrl).origin;
@@ -277,7 +283,10 @@ export async function createShelfServer(
     if (board !== undefined)
       content.register(
         'board',
-        createBoardContentAdapter(repositories, board.applyBoardOperations),
+        createBoardContentAdapter(repositories, board.applyBoardOperations, {
+          contentReader: persistence.contentReader,
+          maxAssetBytes: config.boardAssetMaxBytes ?? DEFAULT_BOARD_ASSET_MAX_BYTES,
+        }),
       );
     const restore = createLiveRestoreService({
       repositories,

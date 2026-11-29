@@ -32,6 +32,7 @@ import { WebSocket } from 'ws';
 import { createShelfApp } from '../src/app.js';
 import { MemoryRevisionRepository } from '../src/adapters/memory-revision-repository.js';
 import { MemoryShareRepository } from '../src/adapters/memory-share-repository.js';
+import { createBoardContentAdapter } from '../src/live/content/board.js';
 import { createLiveEngineRegistry } from '../src/live/engines.js';
 import {
   boardSnapshotSource,
@@ -496,7 +497,7 @@ describePostgres('tldraw board gateway on PostgreSQL', () => {
           { op: 'connect', connectorId: 'arrow', fromShapeId: 'group', toShapeId: 'second' },
         ],
       });
-      expect(changes).toMatchObject({ committedSequence: 3, committedProgress: 3 });
+      expect(changes).toMatchObject({ committedSequence: 5, committedProgress: 3 });
       const connected = await repositories.readState(artifactId);
       if (connected === undefined) throw new Error('Connected board missing.');
       const records = decodeBoardSnapshot(connected.state.state).documents.map(
@@ -576,7 +577,7 @@ describePostgres('tldraw board gateway on PostgreSQL', () => {
       });
       sendPush(activeEditor, 1, { diff: { [asset.id]: ['put', asset] } });
       await vi.waitFor(async () =>
-        expect((await repositories.readState(artifactId))?.state.committedSequence).toBe(5),
+        expect((await repositories.readState(artifactId))?.state.committedSequence).toBe(7),
       );
       expect((await publicAsset()).statusCode).toBe(404);
       const unplaced = await grouping.checkpoint({ artifactId, epoch: 1 });
@@ -614,12 +615,110 @@ describePostgres('tldraw board gateway on PostgreSQL', () => {
         ],
       });
       expect((await publicAsset()).rawPayload).toEqual(image);
+      const settings = await repositories.getSettings(artifactId);
+      if (settings === undefined) throw new Error('The board settings are missing.');
+      const adapter = createBoardContentAdapter(repositories, board.applyBoardOperations, {
+        contentReader: store,
+        maxAssetBytes: image.byteLength,
+      });
+      const exported = await adapter.read(settings, 'tldr', new AbortController().signal);
+      const embedded = `data:image/png;base64,${image.toString('base64')}`;
+      expect(exported.content).toMatchObject({
+        records: expect.arrayContaining([
+          expect.objectContaining({
+            id: asset.id,
+            props: expect.objectContaining({ src: embedded }),
+          }),
+          expect.objectContaining({
+            id: 'shape:pixel',
+            props: expect.objectContaining({ assetId: asset.id }),
+          }),
+        ]),
+      });
+      expect(JSON.stringify(exported.content)).not.toContain(assetUrl);
       await board.applyBoardOperations({
         ...op,
         idempotencyKey: 'remove-pixel',
         operations: [{ op: 'deleteShapes', shapeIds: ['pixel'] }],
       });
       expect((await publicAsset()).statusCode).toBe(404);
+
+      const committing = Promise.withResolvers<undefined>();
+      const commitAllowed = Promise.withResolvers<undefined>();
+      const ownerPage = PageRecordType.create({
+        id: PageRecordType.createId('while-agent-saves'),
+        name: 'Written during the agent commit',
+        index: 'a3' as never,
+      });
+      let authorityChecks = 0;
+      const startPaced = viewer.events.length;
+      const paced = board.applyBoardOperations({
+        ...op,
+        authority: {
+          ...op.authority,
+          async isActive() {
+            authorityChecks += 1;
+            if (authorityChecks === 2) {
+              committing.resolve(undefined);
+              await commitAllowed.promise;
+            }
+            return true;
+          },
+        },
+        idempotencyKey: 'paced-shapes',
+        operations: [
+          {
+            op: 'createShapes',
+            shapes: ['paced-first', 'paced-second'].map((shapeId) => ({
+              shapeId,
+              shape: { type: 'group', props: {} },
+            })),
+          },
+        ],
+      });
+      try {
+        await committing.promise;
+        const duringCommit = activeEditor.events.length;
+        sendPush(activeEditor, 2, { diff: { [ownerPage.id]: ['put', ownerPage] } });
+        // A subsequent pong confirms the room received the push while its commit was held.
+        activeEditor.socket.send('{"type":"ping"}');
+        await vi.waitFor(() =>
+          expect(activeEditor.events.slice(duringCommit)).toContainEqual({ type: 'pong' }),
+        );
+        expect(activeEditor.socket.readyState).toBe(WebSocket.OPEN);
+      } finally {
+        commitAllowed.resolve(undefined);
+      }
+      await expect(paced).resolves.toMatchObject({ committedProgress: 1 });
+      await vi.waitFor(() => {
+        const patches = viewer.events.slice(startPaced).filter(({ type }) => type === 'patch');
+        const first = patches.findIndex(({ diff }) => diff?.['shape:paced-first'] !== undefined);
+        const second = patches.findIndex(({ diff }) => diff?.['shape:paced-second'] !== undefined);
+        expect(first).toBeGreaterThanOrEqual(0);
+        expect(second).toBeGreaterThan(first);
+      });
+      await vi.waitFor(async () => {
+        const savedBoard = await repositories.readState(artifactId);
+        expect(
+          savedBoard &&
+            decodeBoardSnapshot(savedBoard.state.state).documents.map(({ state }) => state.id),
+        ).toContain(ownerPage.id);
+      });
+      expect(activeEditor.socket.readyState).toBe(WebSocket.OPEN);
+
+      const startDeletion = viewer.events.length;
+      await board.applyBoardOperations({
+        ...op,
+        idempotencyKey: 'paced-deletion',
+        operations: [{ op: 'deleteShapes', shapeIds: ['paced-first', 'paced-second'] }],
+      });
+      await vi.waitFor(() => {
+        const patches = viewer.events.slice(startDeletion).filter(({ type }) => type === 'patch');
+        const first = patches.findIndex(({ diff }) => diff?.['shape:paced-first'] !== undefined);
+        const second = patches.findIndex(({ diff }) => diff?.['shape:paced-second'] !== undefined);
+        expect(first).toBeGreaterThanOrEqual(0);
+        expect(second).toBeGreaterThan(first);
+      });
 
       const epochChanged = once(activeEditor.socket, 'close');
       const restore = createLiveRestoreService({
