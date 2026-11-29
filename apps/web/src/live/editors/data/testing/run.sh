@@ -18,6 +18,7 @@ docker exec shelf-pg psql -U shelf -d postgres -c "create database $database"
 export DATABASE_URL="postgres://shelf:shelf@127.0.0.1:5432/$database"
 export SHELF_TEST_POSTGRES_URL="$DATABASE_URL"
 export SHELF_AUTH_BASE_URL=http://127.0.0.1:43982 SHELF_PORT=43982
+export SHELF_RENDERER_PUBLIC_ORIGIN=http://localhost:43983
 export SHELF_STORAGE_DRIVER=local SHELF_STORAGE_LOCAL_ROOT="$fixture_root/content"
 export SHELF_INSTALLATION_ID=installation-main SHELF_WEB_ROOT="$fixture_root/web"
 export SHELF_AUTH_SECRET=data-browser-auth-secret-at-least-32-characters

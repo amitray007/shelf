@@ -144,7 +144,9 @@ test('push redraws Latest, sealed pin survives eviction, invalid push keeps the 
     const start = performance.now();
     await push('February', 72);
     await expect(chartLabel(latest, 'February')).toBeVisible({ timeout: 1800 });
-    expect(performance.now() - start).toBeLessThan(2000);
+    const redrawMs = Math.round(performance.now() - start);
+    console.log(`${testInfo.project.name} CLI push to chart redraw: ${redrawMs} ms`);
+    expect(redrawMs).toBeLessThan(2000);
     await expect(latest.locator('.data-kpi')).toHaveText('72');
     expect((await request.get(`${slot}?version=1`, { headers })).ok()).toBe(false);
     expect(await (await request.get(pinnedPath)).json()).toMatchObject({
