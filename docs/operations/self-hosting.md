@@ -98,6 +98,12 @@ their Docker network. Shelf's session cookie is host-only. If a custom authentic
 configuration adds a parent-domain `Domain` attribute, place the renderer on an unrelated
 registrable domain rather than a sibling subdomain; otherwise renderer requests fail closed.
 
+Set `SHELF_TRUST_PROXY` on the Shelf service to rate-limit live visitor tickets by client IP
+behind a reverse proxy. Supply the proxy CIDRs as a comma-separated list, or use a hop count such
+as `1` for exactly one proxy. A hop count requires every request to take that path and the proxy
+to set or append the actual client IP in `X-Forwarded-For`. The default is `false`, which uses
+the connection's peer IP.
+
 The renderer builds each folder preview's Content Security Policy from the request `Host` header.
 The reverse proxy must forward the browser's original `Host` to the renderer. Traefik, which
 Dokploy uses, and Caddy do this by default; nginx needs `proxy_set_header Host $host;`. Folder

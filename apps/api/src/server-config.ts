@@ -1,6 +1,7 @@
 import { readFile } from 'node:fs/promises';
 import { isIP } from 'node:net';
 import { validatedTrustedResourceOrigins } from '@shelf/core';
+import ipaddr from 'ipaddr.js';
 import { validatedAppOrigin } from '@shelf/renderer';
 import {
   installationIdFromEnvironment,
@@ -19,6 +20,9 @@ export interface ShelfServerConfig {
   host: string;
   port: number;
   maxFileBytes: number;
+  trustProxy?: number | string[];
+  boardEnabled?: boolean;
+  sheetsEnabled?: boolean;
   installationId: string;
   auth: { baseUrl: string; secret: string };
   share: { signingKey: string };
@@ -78,6 +82,17 @@ function isLoopback(hostname: string): boolean {
     hostname === '127.0.0.1' ||
     (isIP(hostname) === 4 && hostname.startsWith('127.'))
   );
+}
+
+function parseTrustProxy(value: string | undefined): number | string[] | undefined {
+  const text = value?.trim();
+  if (text === undefined || text === '' || text === 'false' || text === '0') return undefined;
+  if (/^\d+$/u.test(text) && Number.isSafeInteger(Number(text))) return Number(text);
+  const ranges = text.split(/[\s,]+/u);
+  if (ranges.some((range) => !ipaddr.isValidCIDR(range))) {
+    throw new Error('SHELF_TRUST_PROXY must be a hop count or a list of proxy CIDRs.');
+  }
+  return ranges;
 }
 
 function parseMaxFileBytes(value: string | undefined): number {
@@ -196,7 +211,11 @@ export async function loadShelfServerConfig(
   }
   const allowedFrameOrigins = parseAllowedFrameOrigins(environment.SHELF_ALLOWED_FRAME_ORIGINS);
 
+  const trustProxy = parseTrustProxy(environment.SHELF_TRUST_PROXY);
   return {
+    ...(trustProxy === undefined ? {} : { trustProxy }),
+    boardEnabled: Boolean(environment.SHELF_TLDRAW_LICENSE_KEY?.trim()),
+    sheetsEnabled: environment.SHELF_LIVE_SHEETS === 'true',
     host,
     port,
     maxFileBytes,

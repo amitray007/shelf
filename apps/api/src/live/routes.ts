@@ -19,6 +19,7 @@ import {
   ShelfCoreError,
 } from '@shelf/core';
 import type { FastifyInstance, FastifyReply, FastifyRequest } from 'fastify';
+import ipaddr from 'ipaddr.js';
 import { Type } from 'typebox';
 
 import type { ShelfAppDependencies } from '../app.js';
@@ -57,6 +58,12 @@ function createVisitorLimiter(limit: number, now: () => number) {
     buckets.set(ip, (count ?? 0) + 1);
     return true;
   };
+}
+
+function visitorBucket(ip: string, peer: string | undefined): string {
+  const address = ipaddr.process(ipaddr.isValid(ip) ? ip : (peer ?? '0.0.0.0'));
+  if (address instanceof ipaddr.IPv6) return address.toByteArray().slice(0, 8).join('.');
+  return address.toString();
 }
 
 function validLimit(value: number): boolean {
@@ -127,7 +134,7 @@ export async function registerLiveRoutes(
   }
 
   function limitVisitor(request: FastifyRequest, reply: FastifyReply): boolean {
-    if (allowVisitor(request.ip)) return true;
+    if (allowVisitor(visitorBucket(request.ip, request.raw.socket.remoteAddress))) return true;
     void reply
       .code(429)
       .header('Retry-After', '60')

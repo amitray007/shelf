@@ -1,7 +1,10 @@
+import type { LiveInitialSeal } from '@shelf/core';
 import {
   assertPostgresMigrationsCurrent,
   createPostgresDatabase,
   createPostgresLiveRepositories,
+  createPostgresLiveArtifacts,
+  type ShelfPostgresDatabase,
   migratePostgresToLatest,
   PostgresAuthRepository,
   PostgresCommentRepository,
@@ -24,6 +27,7 @@ export interface ShelfPersistenceConfig {
 }
 
 export interface ShelfPersistence {
+  liveArtifacts: ReturnType<typeof createPostgresLiveArtifacts>;
   contentStore: ContentStorage;
   contentReader: ContentStorage;
   contentInventory: ContentStorage;
@@ -46,7 +50,10 @@ export interface ShelfPersistence {
  * Assemble Shelf's production data plane without coupling core publishing or reads to a provider.
  * Migrations remain an explicit operator action and are never run implicitly by API replicas.
  */
-export function createShelfPersistence(config: ShelfPersistenceConfig): ShelfPersistence {
+export function createShelfPersistence(
+  config: ShelfPersistenceConfig,
+  initialSeal?: (transaction: ShelfPostgresDatabase) => LiveInitialSeal,
+): ShelfPersistence {
   const contentStorage = createContentStorage(config.content);
   let database: ReturnType<typeof createPostgresDatabase>;
   try {
@@ -57,6 +64,7 @@ export function createShelfPersistence(config: ShelfPersistenceConfig): ShelfPer
   }
   const revisionRepository = new PostgresRevisionRepository(database);
   return {
+    liveArtifacts: createPostgresLiveArtifacts(database, initialSeal),
     contentStore: contentStorage,
     contentReader: contentStorage,
     contentInventory: contentStorage,

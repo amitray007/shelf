@@ -119,6 +119,12 @@ export interface LiveSlotRepository {
   declareSlot(input: LiveSlotKey & LiveSlotDeclaration): Promise<LiveSlot>;
   getSlot(input: LiveSlotKey): Promise<LiveSlot | undefined>;
   pushSlotVersion(input: LiveSlotPush): Promise<{ version: LiveSlotVersion; replayed: boolean }>;
+  findSlotPush(
+    input: Pick<
+      LiveSlotPush,
+      'artifactId' | 'slotName' | 'actorId' | 'idempotencyKey' | 'requestHash'
+    >,
+  ): Promise<LiveSlotVersion | undefined>;
   readSlotVersion(input: LiveSlotKey & { version?: number }): Promise<LiveSlotVersion | undefined>;
 }
 

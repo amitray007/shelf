@@ -5,12 +5,15 @@ import {
   createHumanAuth,
   type HumanAuth,
 } from '@shelf/auth';
-import { createHtmlPreviewSettingsService } from '@shelf/core';
+import { createHtmlPreviewSettingsService, type LiveInitialSeal } from '@shelf/core';
+import type { ShelfPostgresDatabase } from '@shelf/postgres';
 import type { FastifyInstance } from 'fastify';
 import { createShelfApp } from './app.js';
 import { createHybridAuthenticator, createShelfAuthorizer } from './auth/runtime.js';
 import { createReadinessState, type ReadinessState } from './health.js';
 import { createDashboardHtmlPreviewSettings } from './html-preview-settings.js';
+import { createLiveArtifactAccessReader } from './live/access.js';
+import { createLiveEngineRegistry } from './live/engines.js';
 import { liveRevocationsFor } from './live/revocations.js';
 import type { LiveRoutesOptions } from './live/routes.js';
 import { createShelfPersistence, type ShelfPersistence } from './persistence.js';
@@ -167,11 +170,15 @@ export function createCommentAbuseCleanupScheduler(
   };
 }
 
+export type ShelfServerLiveOptions = Partial<Omit<LiveRoutesOptions, 'origin'>> & {
+  initialSeal?: (transaction: ShelfPostgresDatabase) => LiveInitialSeal;
+};
+
 export async function createShelfServer(
   config: ShelfServerConfig,
-  live?: Omit<LiveRoutesOptions, 'origin'>,
+  live?: ShelfServerLiveOptions,
 ): Promise<ShelfServer> {
-  const persistence = createShelfPersistence(config.persistence);
+  const persistence = createShelfPersistence(config.persistence, live?.initialSeal);
   const shareSecurity = createHmacShareSecurityCodecs(config.share.signingKey);
   let humanAuth: HumanAuth | undefined;
   let app: FastifyInstance | undefined;
@@ -189,16 +196,32 @@ export async function createShelfServer(
     humanAuth = shelfHumanAuth;
     const credentials = createAccessCredentialService({ repository: persistence.authRepository });
     const readiness = createReadinessState(() => persistence.ready());
+    const authorizer = createShelfAuthorizer(credentials);
     const shelfApp = await createShelfApp({
-      ...(live === undefined
-        ? {}
-        : { live: { ...live, origin: new URL(config.auth.baseUrl).origin } }),
+      ...(config.trustProxy === undefined ? {} : { trustProxy: config.trustProxy }),
+      live: {
+        ...live,
+        origin: new URL(config.auth.baseUrl).origin,
+        engines: live?.engines ?? createLiveEngineRegistry(),
+        artifacts:
+          live?.artifacts ??
+          createLiveArtifactAccessReader(
+            persistence.revisionRepository,
+            persistence.liveArtifacts.repositories,
+            authorizer,
+          ),
+      },
+      liveArtifacts: {
+        persistence: persistence.liveArtifacts,
+        boardEnabled: config.boardEnabled ?? false,
+        sheetsEnabled: config.sheetsEnabled ?? false,
+      },
       authenticator: createHybridAuthenticator({
         humanAuth: shelfHumanAuth,
         credentials,
         actors: persistence.authRepository,
       }),
-      authorizer: createShelfAuthorizer(credentials),
+      authorizer,
       dashboardAccess: createDashboardAccessService({
         repository: persistence.authRepository,
         credentials,
@@ -248,11 +271,7 @@ export async function createShelfServer(
     );
     const retentionCleanup = createArtifactRetentionCleanupScheduler(persistence, shelfApp.log, {
       ...config.artifactRetentionCleanup,
-      ...(live === undefined
-        ? {}
-        : {
-            onTrash: () => liveRevocationsFor(shelfApp).publish({ kind: 'artifacts-changed' }),
-          }),
+      onTrash: () => liveRevocationsFor(shelfApp).publish({ kind: 'artifacts-changed' }),
     });
 
     let closePromise: Promise<void> | undefined;

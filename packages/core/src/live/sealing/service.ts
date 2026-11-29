@@ -1,6 +1,6 @@
 import { createHash } from 'node:crypto';
 
-import { FOLDER_LIMITS, LIVE_LIMITS, type LiveType } from '@shelf/contracts';
+import { FOLDER_LIMITS, LIVE_LIMITS } from '@shelf/contracts';
 
 import { ShelfCoreError } from '../../errors.js';
 import {
@@ -10,6 +10,7 @@ import {
 } from '../../folders/snapshot.js';
 import type { ContentReader, ContentStore, SealedContent } from '../../publishing/ports.js';
 import { createOpaqueId } from '../../publishing/publish.js';
+import type { LiveInitialSeal } from '../access/initial-seal.js';
 import type { LiveGroup, LiveRepositories } from '../model.js';
 import type { LiveSnapshot, LiveSnapshotSource, StoredLiveSnapshot } from './ports.js';
 
@@ -18,17 +19,6 @@ export const LIVE_SNAPSHOT_MEDIA_TYPE = 'application/vnd.shelf.live-snapshot+jso
 
 export interface LiveSealer {
   seal(repositories: LiveRepositories, group: LiveGroup, at: Date): Promise<string | null>;
-}
-
-export interface LiveInitialSeal {
-  sealInitial(input: {
-    artifactId: string;
-    workspaceId: string;
-    liveType: LiveType;
-    actorId: string;
-    title: string;
-    description: string;
-  }): Promise<{ revisionId: string }>;
 }
 
 export interface LiveSealerDependencies {

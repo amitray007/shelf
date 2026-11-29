@@ -1,6 +1,8 @@
-import { READ_REVISION_OPERATION } from '@shelf/contracts';
+import { LIVE_EDIT_OPERATION, PUBLISH_OPERATION, READ_REVISION_OPERATION } from '@shelf/contracts';
 import {
   AuthorizationDeniedError,
+  type Authorizer,
+  type LiveSettingsRepository,
   type LiveAccessPolicy,
   type LiveArtifactAccessReader,
   type LiveAuthority,
@@ -101,4 +103,48 @@ async function findLiveShare(
   return share.accessType === 'public' && share.publicCode === authority.selector
     ? share
     : undefined;
+}
+
+export function createLiveArtifactAccessReader(
+  artifacts: {
+    findArtifactIdentity(
+      id: string,
+    ): Promise<{ installationId: string; workspaceId: string; kind?: string } | undefined>;
+  },
+  settings: LiveSettingsRepository,
+  authorizer: Authorizer,
+): LiveArtifactAccessReader {
+  return {
+    async findActiveLiveArtifact(id, signal) {
+      signal?.throwIfAborted();
+      const artifact = await artifacts.findArtifactIdentity(id);
+      if (artifact?.kind !== 'live') return undefined;
+      const state = await settings.getSettings(id);
+      if (state === undefined) return undefined;
+      return {
+        installationId: artifact.installationId,
+        workspaceId: artifact.workspaceId,
+        engine: state.liveType === 'board' ? 'tldraw' : 'yjs',
+        epoch: state.epoch,
+        editMode: state.editMode,
+      };
+    },
+    async mayEdit(artifact, authority, signal) {
+      try {
+        await authorizer.authorize(
+          {
+            installationId: artifact.installationId,
+            workspaceId: artifact.workspaceId,
+            actorId: authority.actorId,
+            action: authority.kind === 'human-session' ? PUBLISH_OPERATION : LIVE_EDIT_OPERATION,
+          },
+          signal,
+        );
+        return true;
+      } catch (error) {
+        if (error instanceof AuthorizationDeniedError) return false;
+        throw error;
+      }
+    },
+  };
 }

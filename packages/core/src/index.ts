@@ -25,3 +25,4 @@ export * from './live/grouping/service.js';
 export * from './live/sealing/ports.js';
 export * from './live/sealing/service.js';
 export * from './live/restore/service.js';
+export type { LiveInitialSeal } from './live/access/initial-seal.js';

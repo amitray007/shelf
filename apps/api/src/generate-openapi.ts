@@ -4,6 +4,7 @@ import { createShelfApp } from './app.js';
 
 const target = new URL('../openapi/v1.json', import.meta.url);
 const app = await createShelfApp({
+  documentLiveRoutes: true,
   stagingRoot: '/tmp/shelf-openapi-generation',
   authenticator: { async authenticate() {} },
   authorizer: { async authorize() {} },

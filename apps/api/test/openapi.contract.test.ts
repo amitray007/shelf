@@ -8,6 +8,7 @@ let app: FastifyInstance;
 
 beforeAll(async () => {
   app = await createShelfApp({
+    documentLiveRoutes: true,
     stagingRoot: '/tmp/shelf-openapi-contract',
     authenticator: { async authenticate() {} },
     authorizer: { async authorize() {} },

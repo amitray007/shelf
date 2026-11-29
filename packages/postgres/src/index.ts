@@ -12,3 +12,4 @@ export {
   createPostgresLiveInitialSeal,
   createPostgresLiveRepositories,
 } from './live/repositories.js';
+export { createPostgresLiveArtifacts } from './live/create.js';
