@@ -216,6 +216,7 @@ export function trackBoardSaves(onChange: (state: SaveState) => void) {
   let roomId: string | undefined;
   let lost = false;
   let lostOnRestart = false;
+  let reconnecting = false;
 
   function unsaved() {
     return queued || pending.size > 0 || acknowledgedClock > savedClock;
@@ -286,16 +287,21 @@ export function trackBoardSaves(onChange: (state: SaveState) => void) {
         roomId = nextRoomId;
       }
       if (data.documentClock < savedClock) return;
+      if (reconnecting && nextRoomId !== undefined) {
+        // Reconnect hydration can satisfy the old diffs without sending another push.
+        queued = false;
+        reconnecting = false;
+      }
       savedClock = data.documentClock;
       if (!firstRoom) sequence = data.sequence;
       if (!unsaved()) lost = false;
       publish();
     },
     disconnected() {
-      // The SDK may replay outstanding diffs with new client clocks after reconnect.
       queued ||= pending.size > 0;
       pending.clear();
       lost ||= unsaved();
+      reconnecting = true;
       publish();
     },
     lostEdits: () => lost || lostOnRestart,
