@@ -52,12 +52,14 @@ const member = { kind: 'member' } as const;
 export function LiveArtifactRoute() {
   const artifact = useLoaderData<typeof liveArtifactLoader>();
 
+  const hasEditor = artifact.liveType === 'doc' || artifact.liveType === 'slides';
+
   return (
     <LiveViewer
       {...artifact}
       connection="offline"
-      permission={artifact.liveType === 'doc' ? 'edit' : 'read-only'}
-      {...(artifact.liveType === 'doc' ? { sync: member } : {})}
+      permission={hasEditor ? 'edit' : 'read-only'}
+      {...(hasEditor ? { sync: member } : {})}
       presence={[]}
       save={{ editedThrough: null, persistedThrough: null }}
     />

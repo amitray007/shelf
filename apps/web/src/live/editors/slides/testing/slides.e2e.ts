@@ -1,0 +1,117 @@
+import { randomUUID } from 'node:crypto';
+import { readFile } from 'node:fs/promises';
+import { expect, test, type APIRequestContext } from '@playwright/test';
+
+const path = '/app/w/workspace/artifacts/art_0000000000000000000000/live';
+const visitorPath = '/test/share/SLIDEVISIT01';
+
+async function edit(request: APIRequestContext, idempotencyKey: string, operations: unknown) {
+  return request.post('/test/edit', {
+    data: { liveType: 'slides', idempotencyKey, operations, status: 'Preparing the deck' },
+  });
+}
+
+test('round-trips slide operations through the durable engine', async ({ request }) => {
+  expect((await request.post('/test/restore')).ok()).toBe(true);
+  const operations = [
+    { op: 'addSlide', slideId: 'b', afterSlideId: 'summary', slide: { content: '# Roadmap' } },
+    {
+      op: 'updateSlide',
+      slideId: 'summary',
+      slide: {
+        layout: 'title',
+        content: [
+          { type: 'heading', attrs: { level: 1 }, content: [{ type: 'text', text: 'Overview' }] },
+        ],
+      },
+    },
+    { op: 'moveSlide', slideId: 'b', afterSlideId: null },
+  ];
+  const key = randomUUID();
+  const first = await edit(request, key, operations);
+  expect(first.ok(), await first.text()).toBe(true);
+  expect(await first.json()).toMatchObject({ committedProgress: 3 });
+  const replay = await edit(request, key, operations);
+  expect(await replay.json()).toEqual(await first.json());
+  const markdown = async () =>
+    (await (await request.get('/test/content?format=markdown')).json()).content;
+  expect(await markdown()).toBe('# Roadmap\n\n---\n\n# Overview');
+  const json = await (await request.get('/test/content')).json();
+  expect(json.content.content[1].attrs).toMatchObject({ slideId: 'summary', layout: 'title' });
+  const removed = await edit(request, randomUUID(), [{ op: 'deleteSlide', slideId: 'b' }]);
+  expect(removed.ok()).toBe(true);
+  expect(await markdown()).toBe('# Overview');
+});
+
+test('syncs two owners and a visitor with agent presence, reordering, and presentation', async ({
+  browser,
+  request,
+}, info) => {
+  expect((await request.post('/test/restore')).ok()).toBe(true);
+  const left = await browser.newPage({ extraHTTPHeaders: { 'x-fixture-actor': 'Mira' } });
+  const right = await browser.newPage({ extraHTTPHeaders: { 'x-fixture-actor': 'Avery' } });
+  const visitor = await browser.newPage();
+  const errors: Error[] = [];
+  for (const page of [left, right, visitor]) page.on('pageerror', (error) => errors.push(error));
+  try {
+    await Promise.all([left.goto(path), right.goto(path), visitor.goto(visitorPath)]);
+    const ownerCanvas = left.getByRole('textbox', { name: 'Slide canvas' });
+    const rightCanvas = right.getByRole('textbox', { name: 'Slide canvas' });
+    const visitorCanvas = visitor.getByRole('document', { name: 'Slide canvas' });
+    await expect(ownerCanvas).toHaveAttribute('contenteditable', 'true');
+    await expect(rightCanvas).toHaveAttribute('contenteditable', 'true');
+    await expect(visitorCanvas).toHaveAttribute('contenteditable', 'false');
+    await expect(visitor.getByRole('button', { name: 'Add slide' })).toHaveCount(0);
+    await expect(ownerCanvas).toContainText('Original summary');
+    await ownerCanvas.getByText('Original summary').click();
+    await left.keyboard.press('End');
+    await left.keyboard.insertText(' updated');
+    await expect(rightCanvas).toContainText('Original summary updated');
+    await expect(visitorCanvas).toContainText('Original summary updated');
+    const addition = edit(request, randomUUID(), [
+      {
+        op: 'addSlide',
+        slideId: 'roadmap',
+        afterSlideId: 'summary',
+        slide: {
+          layout: 'section',
+          content: '# Roadmap\n\nQ1 milestones',
+        },
+      },
+    ]);
+    await expect(left.locator('.doc-caret-agent .doc-caret-status')).toHaveText(
+      'Preparing the deck',
+    );
+    expect((await addition).ok()).toBe(true);
+    const roadmap = left.getByRole('button', { name: /Slide \d: Roadmap/u });
+    const opening = left.getByRole('button', { name: /Slide \d: Original summary updated/u });
+    await expect(right.getByRole('button', { name: 'Slide 2: Roadmap' })).toBeVisible();
+    await roadmap.dragTo(opening);
+    await expect(right.getByRole('button', { name: 'Slide 1: Roadmap' })).toBeVisible();
+    await roadmap.press('Alt+ArrowDown');
+    await expect(right.getByRole('button', { name: 'Slide 2: Roadmap' })).toBeVisible();
+    await expect(visitor.getByRole('button', { name: 'Slide 2: Roadmap' })).toBeVisible();
+    await left.screenshot({ path: info.outputPath('deck-editor.png') });
+    const download = left.waitForEvent('download');
+    await left.getByRole('button', { name: 'Export HTML' }).click();
+    const exported = await download;
+    expect(exported.suggestedFilename()).toBe('shelf-deck.html');
+    const html = await readFile(await exported.path(), 'utf8');
+    expect(html).toMatch(/<h1(?: [^>]*)?>Roadmap<\/h1>/u);
+    expect(html).toContain('href="#slide-2"');
+    expect(html).toContain("default-src 'none'");
+    await visitor.getByRole('button', { name: 'Present', exact: true }).click();
+    const dialog = visitor.getByRole('dialog', { name: 'Present slides' });
+    await expect(dialog).toContainText('Original summary updated');
+    await visitor.keyboard.press('ArrowRight');
+    await expect(dialog.getByRole('heading', { name: 'Roadmap' })).toBeVisible();
+    await visitor.screenshot({ path: info.outputPath('present-mode.png') });
+    await visitor.keyboard.press('ArrowLeft');
+    await expect(dialog).toContainText('Original summary updated');
+    await visitor.keyboard.press('Escape');
+    await expect(dialog).toBeHidden();
+    expect(errors).toEqual([]);
+  } finally {
+    await Promise.all([left.close(), right.close(), visitor.close()]);
+  }
+});
