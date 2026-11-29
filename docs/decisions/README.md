@@ -95,6 +95,7 @@ V1 includes sheets after slides. Shelf uses IronCalc through the `SheetEngine` p
 ## Deferred capabilities
 
 - Arbitrary preview-canvas annotations beyond file-, line-, and range-level review anchors
+- Live comment anchors that follow edits to working content. [Live Artifacts plan](../plans/2026-11-29-1233-feat-live-artifacts-plan.md#comments).
 - Live analytics
 - Custom domains
 - Public profiles

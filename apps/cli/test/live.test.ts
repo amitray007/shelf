@@ -1,6 +1,10 @@
-import { mkdtemp, rm, writeFile } from 'node:fs/promises';
+import { mkdtemp, readFile, rm, writeFile } from 'node:fs/promises';
+import { createServer, type IncomingMessage } from 'node:http';
 import { tmpdir } from 'node:os';
 import { join } from 'node:path';
+import { fileURLToPath } from 'node:url';
+import { Client } from '@modelcontextprotocol/sdk/client/index.js';
+import { StdioClientTransport } from '@modelcontextprotocol/sdk/client/stdio.js';
 import { afterEach, describe, expect, it, vi } from 'vitest';
 
 import { runCli } from '../src/index.js';
@@ -169,3 +173,319 @@ describe('shelf live', () => {
     expect(bodies[2]?.idempotencyKey).not.toEqual(bodies[0]?.idempotencyKey);
   });
 });
+
+describe('live imports and exports', () => {
+  it.each(['doc', 'slides'])('imports Markdown into %s at create time', async (liveType) => {
+    const source = join(await temporaryDir(), 'opening.md');
+    const content = '# Opening\n\nA new draft.\n';
+    await writeFile(source, content);
+    const fetch = vi
+      .fn<typeof globalThis.fetch>()
+      .mockResolvedValue(
+        Response.json(
+          { ...common, workspaceId, kind: 'live', liveType, editMode: 'open', epoch: 1 },
+          { status: 201 },
+        ),
+      );
+    const result = await run(fetch, [
+      'create',
+      '--type',
+      liveType,
+      '--from',
+      source,
+      '--workspace',
+      workspaceId,
+      '--title',
+      'Draft',
+      '--description',
+      'Agenda',
+    ]);
+    expect(result.code).toBe(0);
+    expect(JSON.parse(String(fetch.mock.calls[0]?.[1]?.body))).toEqual({
+      workspaceId,
+      liveType,
+      title: 'Draft',
+      description: 'Agenda',
+      importContent: { format: 'markdown', content },
+    });
+  });
+
+  it.each([
+    ['create', '--title', 'Draft', '--description', 'Agenda'],
+    ['edit', '--artifact', artifactId, '--ops', 'unused.json'],
+  ])('reports the accepted live types for %s', async (...args) => {
+    const fetch = vi.fn<typeof globalThis.fetch>();
+    const result = await run(fetch, [...args, '--type', 'table']);
+    expect(result.code).toBe(2);
+    for (const type of ['doc', 'slides', 'data', 'board', 'sheet'])
+      expect(result.stderr).toContain(type);
+    expect(fetch).not.toHaveBeenCalled();
+  });
+
+  it('reads and writes board TLDraw content as JSON', async () => {
+    const output = join(await temporaryDir(), 'board.tldr');
+    const content = { tldrawFileFormatVersion: 1, records: [], schema: { schemaVersion: 2 } };
+    const response = { ...common, format: 'tldr', content };
+    const fetch = vi
+      .fn<typeof globalThis.fetch>()
+      .mockImplementation(async () => Response.json(response));
+    const args = ['--artifact', artifactId, '--format', 'tldr'];
+    const read = await run(fetch, ['read', ...args]);
+    expect(read.code).toBe(0);
+    expect(JSON.parse(read.stdout)).toEqual(response);
+    const exported = await run(fetch, ['export', ...args, '--output', output]);
+    expect(exported.code).toBe(0);
+    expect(JSON.parse(await readFile(output, 'utf8'))).toEqual(content);
+    expect(fetch).toHaveBeenCalledTimes(2);
+    for (const [url] of fetch.mock.calls)
+      expect(String(url)).toBe(`${base}/${artifactId}/content?format=tldr`);
+  });
+
+  it('streams slides HTML to the requested output path', async () => {
+    const output = join(await temporaryDir(), 'slides.html');
+    const html = '<!doctype html><title>Opening</title><section>One</section>';
+    const fetch = vi.fn<typeof globalThis.fetch>().mockResolvedValue(
+      new Response(html, {
+        headers: { 'content-type': 'text/html', 'content-length': String(Buffer.byteLength(html)) },
+      }),
+    );
+    const result = await run(fetch, [
+      'export',
+      '--artifact',
+      artifactId,
+      '--format',
+      'html',
+      '--output',
+      output,
+    ]);
+    expect(result.code).toBe(0);
+    expect(JSON.parse(result.stdout)).toMatchObject({ output, mediaType: 'text/html' });
+    expect(await readFile(output, 'utf8')).toBe(html);
+    expect(String(fetch.mock.calls[0]?.[0])).toBe(`${base}/${artifactId}/export?format=html`);
+  });
+});
+
+const examples = [
+  {
+    liveType: 'doc',
+    operations: [{ op: 'replaceText', blockId: 'intro', search: 'old', replacement: 'new' }],
+    format: 'markdown',
+    content: 'new',
+  },
+  {
+    liveType: 'slides',
+    operations: [
+      { op: 'addSlide', slideId: 'intro', afterSlideId: null, slide: { layout: 'title' } },
+    ],
+    format: 'json',
+    content: { type: 'doc', content: [{ type: 'slide' }] },
+  },
+  {
+    liveType: 'data',
+    operations: [{ op: 'deleteTile', tileId: 'old' }],
+    format: 'json',
+    content: { tiles: {}, layout: {} },
+  },
+  {
+    liveType: 'board',
+    operations: [
+      { op: 'createShapes', shapes: [{ shapeId: 'box', shape: { type: 'group', props: {} } }] },
+    ],
+    format: 'tldr',
+    content: { tldrawFileFormatVersion: 1, schema: { schemaVersion: 2 }, records: [] },
+  },
+  {
+    liveType: 'sheet',
+    operations: [{ op: 'setCells', cells: [{ cell: 'A1', input: 'revenue' }] }],
+    format: 'csv',
+    content: 'revenue\n',
+  },
+] as const;
+
+const revisionId = 'rev_0123456789abcdefghijkl';
+const startedAt = '2026-11-29T12:00:00.000Z';
+const endedAt = '2026-11-29T12:01:00.000Z';
+const history = {
+  ...common,
+  workspaceId,
+  items: [],
+  nextCursor: null,
+  liveGroups: [
+    {
+      revisionId,
+      contributors: ['agent-1'],
+      steps: [{ stepId: 'step-1', actorId: 'agent-1', startedAt, endedAt }],
+    },
+  ],
+};
+
+it('prints live groups in CLI artifact history', async () => {
+  const fetch = vi.fn<typeof globalThis.fetch>().mockResolvedValue(Response.json(history));
+  let stdout = '';
+  const code = await runCli(
+    ['node', 'shelf', 'artifacts', 'history', '--artifact', artifactId, '--url', origin],
+    {
+      env: { SHELF_TOKEN: 'token-secret' },
+      fetch,
+      stdout: (line) => {
+        stdout += line;
+      },
+      stderr: () => {},
+    },
+  );
+  expect(code).toBe(0);
+  expect(JSON.parse(stdout)).toEqual(history);
+  expect(new URL(String(fetch.mock.calls[0]?.[0])).searchParams.get('includeLiveGroups')).toBe(
+    'true',
+  );
+});
+
+async function requestBody(request: IncomingMessage): Promise<Record<string, unknown>> {
+  const chunks: Buffer[] = [];
+  for await (const chunk of request) chunks.push(chunk as Buffer);
+  return chunks.length === 0 ? {} : JSON.parse(Buffer.concat(chunks).toString('utf8'));
+}
+
+it('serves all five live types and the added tools over MCP stdio', async () => {
+  const directory = await temporaryDir();
+  const path = '/api/v1/live/artifacts';
+  const member = `${path}/${artifactId}`;
+  const requests: { method: string | undefined; url: string | undefined; body: unknown }[] = [];
+  const declaration = { slotName: 'revenue', schema: { type: 'object' }, mode: 'replace' };
+  let active: (typeof examples)[number] = examples[0];
+  const replies = {
+    [`PUT ${member}/slots/revenue`]: { ...common, slot: declaration },
+    [`POST ${member}/edit-mode`]: { ...common, editMode: 'open' },
+    [`GET /api/v1/artifacts/${artifactId}/revisions?limit=20&order=newest&includeLiveGroups=true`]:
+      history,
+  };
+  const server = createServer(async (request, response) => {
+    const body = await requestBody(request);
+    const { method, url } = request;
+    requests.push({ method, url, body });
+    response.setHeader('Content-Type', 'application/json');
+    if (url === path && method === 'POST') {
+      response.writeHead(201);
+      response.end(
+        JSON.stringify({
+          ...common,
+          workspaceId,
+          kind: 'live',
+          liveType: body.liveType,
+          editMode: 'open',
+          epoch: 1,
+        }),
+      );
+      return;
+    }
+    const payload =
+      url === `${member}/edits` && method === 'POST'
+        ? { ...common, epoch: 1, committedSequence: 1, committedProgress: 1 }
+        : url === `${member}/content?format=${active.format}` && method === 'GET'
+          ? { ...common, format: active.format, content: active.content }
+          : replies[`${method} ${url}`];
+    response.writeHead(payload === undefined ? 404 : 200);
+    response.end(JSON.stringify(payload ?? {}));
+  });
+  await new Promise<void>((ready) => {
+    server.listen(0, '127.0.0.1', ready);
+  });
+  const address = server.address();
+  if (address === null || typeof address === 'string')
+    throw new Error('Missing HTTP fixture address.');
+  const env = { SHELF_CONFIG_DIR: directory, SHELF_TOKEN: 'token-secret' };
+  const client = new Client({ name: 'shelf-cli-test', version: '1.0.0' });
+  const transport = new StdioClientTransport({
+    command: process.execPath,
+    args: [fileURLToPath(new URL('../dist/index.js', import.meta.url)), 'mcp', 'serve'],
+    env,
+  });
+  try {
+    expect(
+      await runCli(
+        [
+          'node',
+          'shelf',
+          'profiles',
+          'set',
+          'default',
+          '--url',
+          `http://127.0.0.1:${address.port}`,
+          '--allow-insecure-loopback',
+          '--workspace',
+          workspaceId,
+          '--credential-env',
+          'SHELF_TOKEN',
+        ],
+        { env, stdout: () => {}, stderr: () => {} },
+      ),
+    ).toBe(0);
+    await client.connect(transport);
+    const call = async (name: string, args: Record<string, unknown>) => {
+      const result = await client.callTool({ name, arguments: args });
+      expect(result.isError ?? false, JSON.stringify(result.content)).toBe(false);
+      const [content] = result.content as { text: string }[];
+      if (content === undefined) throw new Error('Missing MCP tool result.');
+      return JSON.parse(content.text) as unknown;
+    };
+    const edit = (await client.listTools()).tools.find(({ name }) => name === 'live_edit');
+    expect(edit?.description).toContain('"op":"bindRange"');
+    expect(edit?.inputSchema.properties).toHaveProperty('operations.items.anyOf');
+    for (const example of examples) {
+      active = example;
+      const { liveType, operations, format, content } = example;
+      const create = { liveType, title: 'Working draft', description: 'MCP test' };
+      expect(await call('live_create', create)).toMatchObject({ artifactId, liveType });
+      expect(requests.at(-1)).toEqual({
+        url: path,
+        method: 'POST',
+        body: { ...create, workspaceId },
+      });
+      const args = { liveType, operations, idempotencyKey: 'first-edit' };
+      expect(await call('live_edit', { artifactId, ...args })).toMatchObject({
+        committedProgress: 1,
+      });
+      expect(requests.at(-1)).toEqual({ url: `${member}/edits`, method: 'POST', body: args });
+      expect(await call('live_read', { artifactId, format })).toEqual({
+        ...common,
+        format,
+        content,
+      });
+    }
+    const before = requests.length;
+    const mismatched = await client.callTool({
+      name: 'live_edit',
+      arguments: {
+        artifactId,
+        liveType: 'board',
+        operations: examples[0]?.operations,
+        idempotencyKey: 'wrong-kind',
+      },
+    });
+    expect(mismatched).toMatchObject({
+      isError: true,
+      structuredContent: { error: { code: 'INVALID_REQUEST' } },
+    });
+    expect(requests).toHaveLength(before);
+    expect(await call('live_slots_set', { artifactId, ...declaration })).toMatchObject({
+      slot: declaration,
+    });
+    expect(requests.at(-1)?.body).toEqual({ schema: declaration.schema, mode: declaration.mode });
+    expect(await call('live_unlock', { artifactId })).toMatchObject({ editMode: 'open' });
+    expect(requests.at(-1)?.body).toEqual({ editMode: 'open' });
+    expect(await call('live_history', { artifactId })).toEqual(history);
+    const output = join(directory, 'sheet.csv');
+    expect(await call('live_export', { artifactId, format: 'csv', output })).toMatchObject({
+      output,
+      byteCount: 8,
+      mediaType: 'text/csv',
+    });
+    expect(await readFile(output, 'utf8')).toBe('revenue\n');
+  } finally {
+    await client.close();
+    await transport.close();
+    await new Promise<void>((done) => {
+      server.close(() => done());
+    });
+  }
+}, 15_000);

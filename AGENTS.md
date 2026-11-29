@@ -309,35 +309,118 @@ shelf artifacts restore --artifact art_... --revision rev_... --idempotency-key 
 
 `rename` changes the label only; it creates no revision. `restore` creates a *new* revision whose content matches the earlier one. History stays intact.
 
-## Live documents
+## Live artifacts
 
-```sh
-shelf live create --type doc --title "Weekly report" --description "Team update"
-shelf live read --artifact art_... --format markdown
-shelf live edit --artifact art_... --ops ./ops.json --status "Updating the summary" --idempotency-key summary-update
-shelf live checkpoint --artifact art_...
-shelf live export --artifact art_... --format docx --output ./report.docx
-shelf live lock --artifact art_...
-```
+A live artifact has a working state and sealed revisions. Use `live read` for the working state and
+`artifacts history` for sealed revisions.
 
-Read supports `json` (ProseMirror JSON with block IDs) and `markdown`. The edit file contains an
-array of operations. Use `insertBlock`, `replaceBlock`, `deleteBlock`, or `replaceText` with a stable
-`blockId`. An insert uses `afterBlockId: null` at the start of the document. Pass a ProseMirror node
-as `block` for an insert or replacement. Text replacement changes the first match in the block.
-Use the same operation key when retrying an edit. If you omit the key, the CLI journals it.
-A `LIVE_EDIT_CONFLICT` includes `committedProgress`, the number of operations already committed.
-Read the document again before submitting a changed operation with a new key.
+| Intent | Command |
+| --- | --- |
+| Create | `shelf live create --type doc --title "Weekly report" --description "Team update"` |
+| Read | `shelf live read --artifact art_... --format markdown` |
+| Edit | `shelf live edit --artifact art_... --type doc --ops ./ops.json --status "Updating the summary" --idempotency-key summary-update` |
+| Seal the open group | `shelf live checkpoint --artifact art_...` |
+| Export | `shelf live export --artifact art_... --format docx --output ./report.docx` |
+| Turn off browser editing | `shelf live lock --artifact art_...` |
+| Turn on browser editing | `shelf live unlock --artifact art_...` |
+| Declare or update a slot | `shelf live slots set --artifact art_... --slot revenue --schema ./schema.json --mode replace` |
+| Push data | `shelf live push --artifact art_... --slot revenue --file ./rows.json` |
+| Restore | `shelf live restore --artifact art_... --revision rev_... --idempotency-key restore-weekly` |
+| Read history | `shelf artifacts history --artifact art_...` |
 
-Create, edit, checkpoint, restore, and lock need `live.edit`. Read and export need `revision.read`.
-Export supports `markdown` and `docx`. It writes the file atomically and reports the path as JSON.
-Use `--overwrite` to replace an existing file.
+### Create, read, and export
+
+Types are `doc`, `slides`, `data`, `board`, and `sheet`. Boards require a tldraw license key on the
+server. Use `--slots ./slots.json` to declare slots at create time. The file contains an array of
+objects with `slotName`, `schema`, `mode` (`replace` or `append`), and optional `rowCap` and
+`retainVersions`. Use `--from` with a Markdown file for a doc or slide deck, or with a CSV or XLSX
+file for a sheet.
+
+| Type | Read formats | Export formats |
+| --- | --- | --- |
+| `doc` | `json`, `markdown` | `markdown`, `docx` |
+| `slides` | `json`, `markdown` | `markdown`, `html`, `pptx` |
+| `data` | `json` | Read the JSON result for tiles and layout. |
+| `board` | `json`, `tldr` | `tldr` |
+| `sheet` | `json`, `csv`, `xlsx` | `csv`, `xlsx` |
+
+Read returns a JSON envelope with `format` and `content`. The XLSX read content is base64.
+Export writes the file atomically and reports its path, media type, and byte count as JSON.
+Use `--overwrite` to replace a file.
+
+### Edit
+
+Pass a JSON array of operations to `--ops`. Set `--type` to the artifact type. The default is `doc`.
+Use stable IDs from a read. Use `null` for the first position in a document or deck.
+Sheet cell addresses use A1 notation. Sheet row and column deletion is reserved for a later release.
+
+| Type | Operation example |
+| --- | --- |
+| `doc` | `{"op":"insertBlock","blockId":"intro","afterBlockId":null,"block":{"type":"paragraph"}}` |
+| `doc` | `{"op":"replaceBlock","blockId":"intro","block":{"type":"paragraph"}}` |
+| `doc` | `{"op":"deleteBlock","blockId":"intro"}` |
+| `doc` | `{"op":"replaceText","blockId":"intro","search":"draft","replacement":"final"}` |
+| `slides` | `{"op":"addSlide","slideId":"opening","afterSlideId":null,"slide":{"layout":"title"}}` |
+| `slides` | `{"op":"updateSlide","slideId":"opening","slide":{"layout":"section"}}` |
+| `slides` | `{"op":"moveSlide","slideId":"opening","afterSlideId":"agenda"}` |
+| `slides` | `{"op":"deleteSlide","slideId":"opening"}` |
+| `data` | `{"op":"upsertTile","tileId":"sales","tile":{"type":"kpi","title":"Sales","slot":"revenue","field":"amount","aggregate":"sum"}}` |
+| `data` | `{"op":"deleteTile","tileId":"sales"}` |
+| `data` | `{"op":"setLayout","layout":{"sales":{"x":0,"y":0,"w":4,"h":2}}}` |
+| `board` | `{"op":"createShapes","shapes":[{"shapeId":"box","shape":{"type":"group","x":0,"y":0,"props":{}}}]}` |
+| `board` | `{"op":"updateShapes","shapes":[{"shapeId":"box","shape":{"x":32}}]}` |
+| `board` | `{"op":"deleteShapes","shapeIds":["box"]}` |
+| `board` | `{"op":"connect","connectorId":"arrow","fromShapeId":"box","toShapeId":"note"}` |
+| `sheet` | `{"op":"setCells","cells":[{"cell":"B2","input":"=A1*2"}]}` |
+| `sheet` | `{"op":"insertRows","before":"A3","count":2}` |
+| `sheet` | `{"op":"insertColumns","before":"C1","count":1}` |
+| `sheet` | `{"op":"bindRange","start":"A1","end":"B10","slot":"revenue","fields":["date","amount"]}` |
+| `sheet` | `{"op":"deleteRows","before":"A3","count":2}` |
+| `sheet` | `{"op":"deleteColumns","before":"C1","count":1}` |
+
+
+Use the same key and operations when retrying an edit. If you omit the key, the CLI journals it.
+On `LIVE_EDIT_CONFLICT`, read the working state and check `error.committedProgress` before sending
+changed operations with a new key. It counts operations already committed.
+
+### Slots, history, and access
+
+A slot has a JSON Schema for each row. `slots set` also accepts `--row-cap` and
+`--retain-versions`. `live push` takes a JSON array of rows and optionally an explicit
+`--idempotency-key`. Without a key, the publish journal records one against the target and input.
+Run the identical command after an interruption or retryable failure to reuse that key.
+A completed push clears the journal. A later invocation starts a new push.
+
+`live checkpoint` returns the sealed revision ID, or `null` when no revision is sealed.
+History uses `items` and `nextCursor`. Live pages also carry `liveGroups` by revision ID, with
+contributors and ordered steps. Restore loads the sealed state into a new live epoch.
+`shelf artifacts restore` dispatches live artifacts to live restore.
+
+Create, edit, checkpoint, lock, unlock, restore, and slot declaration require `live.edit`.
+Push requires `live.push` or `live.edit`. Read, export, and history require `revision.read`.
+
+| Live error (exit `5`) | Meaning |
+| --- | --- |
+| `LIVE_TYPE_UNAVAILABLE` | The server has disabled the type or does not support the requested operation. |
+| `LIVE_ARTIFACT_LOCKED` | The artifact's edit mode blocks the requested write. |
+| `LIVE_EDIT_CONFLICT` | The operation no longer applies to the current state. Check committed progress. |
+| `LIVE_STATE_TOO_LARGE` | The change would exceed the live state limit. |
 
 ### MCP server
 
 Launch `shelf mcp serve [--profile <name>]` as an MCP client subprocess. It uses the selected
-profile or `default`. Stdout carries the MCP stdio protocol. Tool errors include the Shelf error
-envelope. The client can discover `live_create`, `live_read`, `live_edit`, `live_checkpoint`,
-`live_push`, `live_lock`, `live_restore`, `artifacts_list`, and `artifacts_show`.
+profile or `default`. Stdout carries MCP stdio messages and tool errors carry the Shelf error envelope.
+Use `tools/list` to discover input schemas and edit examples.
+
+- `live_create`, `live_read`, `live_edit`, `live_checkpoint`, `live_export`, `live_history`
+- `live_lock`, `live_unlock`, `live_restore`, `live_slots_set`, `live_push`
+- `artifacts_list`, `artifacts_show`
+
+`live_create` requires `liveType`. It accepts optional declarations in `slots` and import content
+as `importContent: { format, content }`. Use base64 for XLSX import content.
+`live_edit` takes `operations` and a stable `idempotencyKey`. `live_push` also requires a key.
+For `live_export`, supply the destination as `output` on the MCP server host. It returns the
+absolute path, media type, and byte count. Use `overwrite: true` to replace an existing file.
 
 ## Idempotency
 
@@ -346,7 +429,8 @@ These commands require `--idempotency-key`:
 | Command | Required |
 | --- | --- |
 | `shelf folders publish` | Yes |
-| `shelf artifacts restore` | Yes |
+| `shelf artifacts restore` or `shelf live restore` | Yes |
+| `shelf live edit` or `shelf live push` | No. The CLI journals a key when omitted. |
 | `shelf shares create` | Yes |
 | `shelf publish <path>` (profile mode) | No. Optional override. |
 | `shelf artifacts recover` | No. Optional. |
@@ -414,6 +498,7 @@ shelf --version
 `--help` and `--version` write to stdout and exit `0`, but they are **not** JSON. Do not feed them to a JSON parser.
 
 ## Running from this repository
+
 Run `pnpm check` before you commit.
 
 The published binary is `shelf`, installed with `brew install amitray007/tap/shelf`. Inside this repo, run the built CLI through the workspace script:

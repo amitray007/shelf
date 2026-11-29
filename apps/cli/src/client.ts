@@ -742,12 +742,18 @@ export async function listArtifactRevisions(
   url.searchParams.set('limit', String(options.limit));
   url.searchParams.set('order', options.order);
   if (options.cursor !== undefined) url.searchParams.set('cursor', options.cursor);
-  return requestApiJson(
+  url.searchParams.set('includeLiveGroups', 'true');
+  const page = await requestApiJson(
     url,
     { token: options.token, allowInsecureLoopback },
     dependencies,
     isArtifactRevisionPage,
   );
+  if (page.liveGroups?.length === 0 && !page.items.some(({ kind }) => kind === 'live')) {
+    const { liveGroups: _emptyGroups, ...history } = page;
+    return history;
+  }
+  return page;
 }
 
 export async function getFolderTree(
@@ -849,15 +855,16 @@ async function requestContentStream(
   throw failure('INTERNAL_ERROR', 'Shelf returned too many redirects.');
 }
 
-export async function downloadLivePptx(
+export async function downloadLiveExport(
   context: RemoteContext,
   artifactId: string,
+  format: 'pptx' | 'html',
   fetch: typeof globalThis.fetch = defaultDependencies.fetch,
 ): Promise<RevisionContentDownload> {
   const allowInsecureLoopback = context.allowInsecureLoopback ?? false;
   const origin = installationOrigin(context.installationUrl, allowInsecureLoopback);
   const url = new URL(
-    `/api/v1/live/artifacts/${encodeURIComponent(artifactId)}/export?format=pptx`,
+    `/api/v1/live/artifacts/${encodeURIComponent(artifactId)}/export?format=${format}`,
     origin,
   );
   return requestContentStream(url, { token: context.token, allowInsecureLoopback }, { fetch });

@@ -143,6 +143,7 @@ Files and folders keep their current behavior.
 - Pull data sources, where Shelf fetches URLs on a schedule.
 - More than one human user. W1 still applies.
 - Offline editing in the browser.
+- Live comment anchors that follow content through edits. See [Comments](#comments).
 - Live artifacts in the native desktop app.
 - Real-time updates for file and folder artifacts. That entry stays deferred.
 - Converting a live artifact to a file or folder artifact, or back. Export and import cover this.
@@ -360,7 +361,7 @@ shelf mcp serve
 
 ### Comments
 
-Live comment threads keep T12's rules, and add a live anchor beside the existing revision anchor. Each thread records the revision that was current when it was created:
+Live comment anchors are deferred. Revision anchors keep T12's rules. A later change can record the current revision when a thread starts and add a live anchor alongside it:
 
 | Type | Live anchor |
 |---|---|
@@ -368,7 +369,7 @@ Live comment threads keep T12's rules, and add a live anchor beside the existing
 | `data` | Tile ID |
 | `board` | tldraw shape ID |
 
-When the anchored content is deleted or the anchor belongs to an earlier document epoch, the thread shows as outdated, as T12 already does for revision-bound anchors.
+When the anchored content is deleted or the anchor belongs to an earlier document epoch, the thread would show as outdated, as T12 already does for revision-bound anchors.
 
 ### Configuration
 

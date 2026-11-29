@@ -7,11 +7,8 @@ import {
 } from '@modelcontextprotocol/sdk/types.js';
 import {
   LiveCheckpointResultSchema,
-  LiveContentResultSchema,
   LiveCreateRequestSchema,
   LiveCreateResultSchema,
-  LiveDataOperationSchema,
-  LiveDocOperationSchema,
   LiveEditModeResultSchema,
   LiveEditRequestSchema,
   LiveEditResultSchema,
@@ -21,15 +18,30 @@ import {
   LiveSlotNameSchema,
   LiveSlotPushRequestSchema,
   LiveSlotPushResultSchema,
+  LiveSlotSetRequestSchema,
+  LiveSlotSetResultSchema,
+  LiveTypeSchema,
   OpaqueArtifactIdSchema,
 } from '@shelf/contracts';
 import { Type, type Static, type TObject } from 'typebox';
 import { Value } from 'typebox/value';
 
-import { getArtifact, listArtifacts, requestLiveArtifact } from '../client.js';
+import {
+  getArtifact,
+  listArtifactRevisions,
+  listArtifacts,
+  requestLiveArtifact,
+} from '../client.js';
+import {
+  exportLive,
+  LiveExportFormatSchema,
+  LiveReadFormatSchema,
+  readLive,
+} from '../commands/live.js';
 import type { WorkspaceRemoteContext } from '../context.js';
 import { CliFailure, failure, redactEnvelope } from '../output.js';
 import type { CliRuntime } from '../runtime.js';
+import { McpLiveOperationSchema, operationsDescription } from './live-operations.js';
 
 function tool<S extends TObject>(
   name: string,
@@ -59,9 +71,11 @@ function liveTools(context: WorkspaceRemoteContext, fetch: CliRuntime['fetch']) 
   return [
     tool(
       'live_create',
-      'Create a live document.',
+      'Create a live doc, sheet, slides, data or board artifact.',
       Type.Object(
         {
+          liveType: LiveTypeSchema,
+          importContent: LiveCreateRequestSchema.properties.importContent,
           title: LiveCreateRequestSchema.properties.title,
           description: LiveCreateRequestSchema.properties.description,
           slots: LiveCreateRequestSchema.properties.slots,
@@ -75,7 +89,7 @@ function liveTools(context: WorkspaceRemoteContext, fetch: CliRuntime['fetch']) 
             path: '',
             method: 'POST',
             expectedStatus: 201,
-            body: { ...input, liveType: 'doc', workspaceId: context.workspaceId },
+            body: { ...input, workspaceId: context.workspaceId },
           },
           LiveCreateResultSchema,
           fetch,
@@ -87,33 +101,71 @@ function liveTools(context: WorkspaceRemoteContext, fetch: CliRuntime['fetch']) 
       Type.Object(
         {
           artifactId,
-          format: Type.Union([Type.Literal('json'), Type.Literal('markdown')]),
+          format: LiveReadFormatSchema,
+        },
+        exact,
+      ),
+      (input) => readLive(context, input.artifactId, input.format, fetch),
+    ),
+    tool(
+      'live_export',
+      'Export working content to a local file and return its absolute path, media type and byte count.',
+      Type.Object(
+        {
+          artifactId,
+          format: LiveExportFormatSchema,
+          output: Type.String({
+            minLength: 1,
+            description: 'Destination path on the MCP server host.',
+          }),
+          overwrite: Type.Optional(
+            Type.Boolean({ description: 'Allow replacing an existing file.' }),
+          ),
+        },
+        exact,
+      ),
+      (input) => exportLive(context, input, fetch),
+    ),
+    tool(
+      'live_history',
+      'List sealed revisions with live groups, contributors and steps. Use nextCursor to read more.',
+      Type.Object(
+        {
+          artifactId,
+          limit: Type.Optional(Type.Integer({ minimum: 1, maximum: 100 })),
+          cursor: Type.Optional(Type.String({ maxLength: 1024 })),
+          order: Type.Optional(Type.Union([Type.Literal('newest'), Type.Literal('oldest')])),
         },
         exact,
       ),
       (input) =>
-        requestLiveArtifact(
-          context,
-          {
-            path: `/${input.artifactId}/content?format=${input.format}`,
-            method: 'GET',
-          },
-          LiveContentResultSchema,
-          fetch,
+        listArtifactRevisions(
+          { ...context, ...input, limit: input.limit ?? 20, order: input.order ?? 'newest' },
+          fetch === undefined ? undefined : { fetch },
         ),
     ),
     tool(
       'live_edit',
-      'Apply operations to a document or dashboard and wait for commit.',
+      operationsDescription,
       Type.Object(
         {
           artifactId,
-          liveType: Type.Optional(Type.Union([Type.Literal('doc'), Type.Literal('data')])),
-          operations: Type.Array(Type.Union([LiveDocOperationSchema, LiveDataOperationSchema]), {
-            minItems: 1,
+          liveType: Type.Optional({
+            ...LiveTypeSchema,
+            description: 'Artifact type. Defaults to doc.',
           }),
-          status: Type.Optional(Type.String({ maxLength: 128 })),
-          idempotencyKey: LiveIdempotencyKeySchema,
+          operations: Type.Array(McpLiveOperationSchema, {
+            minItems: 1,
+            description:
+              'Operation batch in apply order. Use operations for the selected liveType.',
+          }),
+          status: Type.Optional(
+            Type.String({ maxLength: 128, description: 'Status displayed to viewers.' }),
+          ),
+          idempotencyKey: {
+            ...LiveIdempotencyKeySchema,
+            description: 'Reuse this key to retry an identical batch.',
+          },
         },
         exact,
       ),
@@ -145,6 +197,21 @@ function liveTools(context: WorkspaceRemoteContext, fetch: CliRuntime['fetch']) 
             method: 'POST',
           },
           LiveCheckpointResultSchema,
+          fetch,
+        ),
+    ),
+    tool(
+      'live_slots_set',
+      'Declare or update a live data slot with a JSON Schema for each row.',
+      Type.Object(
+        { artifactId, slotName: LiveSlotNameSchema, ...LiveSlotSetRequestSchema.properties },
+        exact,
+      ),
+      ({ artifactId: id, slotName, ...body }) =>
+        requestLiveArtifact(
+          context,
+          { path: `/${id}/slots/${slotName}`, method: 'PUT', body },
+          LiveSlotSetResultSchema,
           fetch,
         ),
     ),
@@ -189,6 +256,18 @@ function liveTools(context: WorkspaceRemoteContext, fetch: CliRuntime['fetch']) 
             method: 'POST',
             body,
           },
+          LiveEditModeResultSchema,
+          fetch,
+        ),
+    ),
+    tool(
+      'live_unlock',
+      'Turn on browser editing for a live artifact.',
+      Type.Object({ artifactId }, exact),
+      ({ artifactId: id }) =>
+        requestLiveArtifact(
+          context,
+          { path: `/${id}/edit-mode`, method: 'POST', body: { editMode: 'open' } },
           LiveEditModeResultSchema,
           fetch,
         ),

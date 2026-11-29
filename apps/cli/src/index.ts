@@ -1,10 +1,7 @@
 #!/usr/bin/env node
-import { resolveWorkspaceContext } from './context.js';
-
 import { pathToFileURL } from 'node:url';
 import { CLI_EXIT_CODES } from '@shelf/contracts';
 import { Command, CommanderError } from 'commander';
-import { registerLiveCommands } from './commands/live.js';
 import {
   type ArtifactHistoryCommandOptions,
   type DeleteArtifactCommandOptions,
@@ -59,6 +56,7 @@ import {
   type FolderTreeCommandOptions,
   type PublishFolderCommandOptions,
 } from './commands/folders.js';
+import { registerLiveCommands } from './commands/live.js';
 import { executePublish, type PublishCommandOptions } from './commands/publish.js';
 import {
   executePublishWorkflow,
@@ -82,6 +80,7 @@ import {
   type RevokeShareCommandOptions,
   type ShareCommentsCommandOptions,
 } from './commands/shares.js';
+import { resolveWorkspaceContext } from './context.js';
 import {
   CliFailure,
   CliPartialFailure,

@@ -460,6 +460,7 @@ describe('shelf artifacts', () => {
       artifactId: artifact.artifactId,
       workspaceId: artifact.workspaceId,
       items: [revision],
+      liveGroups: [],
       nextCursor: null,
     };
     const stdout = capture();
@@ -489,9 +490,10 @@ describe('shelf artifacts', () => {
     );
 
     expect(exitCode).toBe(0);
-    expect(JSON.parse(stdout.value())).toEqual(page);
+    const { liveGroups: _, ...fileHistory } = page;
+    expect(JSON.parse(stdout.value())).toEqual(fileHistory);
     expect(fetch.mock.calls[0]?.[0].toString()).toBe(
-      `https://shelf.example/api/v1/artifacts/${artifact.artifactId}/revisions?limit=5&order=oldest`,
+      `https://shelf.example/api/v1/artifacts/${artifact.artifactId}/revisions?limit=5&order=oldest&includeLiveGroups=true`,
     );
   });
 
