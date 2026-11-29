@@ -35,12 +35,35 @@ function cell(value: unknown): string {
   return typeof value === 'object' ? JSON.stringify(value) : String(value);
 }
 
-function kpi(tile: Extract<DataTile, { type: 'kpi' }>, rows: LiveSlotRow[]): string {
-  if (tile.aggregate === 'count') return rows.length.toLocaleString();
-  if (tile.aggregate === 'latest') return cell(rows.at(-1)?.[tile.field]);
+function kpi(tile: Extract<DataTile, { type: 'kpi' }>, rows: LiveSlotRow[]) {
+  if (tile.aggregate === 'count') return rows.length;
+  if (tile.aggregate === 'latest') return rows.at(-1)?.[tile.field];
   const numbers = rows.map((row) => row[tile.field]).filter((value) => typeof value === 'number');
-  if (numbers.length === 0) return '—';
-  return numbers.reduce((sum, value) => sum + value, 0).toLocaleString();
+  if (numbers.length === 0) return undefined;
+  return numbers.reduce((sum, value) => sum + value, 0);
+}
+
+const signedNumber = new Intl.NumberFormat(undefined, { signDisplay: 'exceptZero' });
+
+function Kpi({
+  tile,
+  slot,
+}: {
+  tile: Extract<DataTile, { type: 'kpi' }>;
+  slot: Extract<SlotState, { state: 'ready' }>;
+}) {
+  const value = kpi(tile, slot.data.rows);
+  const previous = slot.previous && kpi(tile, slot.previous.rows);
+  const delta =
+    typeof value === 'number' && typeof previous === 'number' ? value - previous : undefined;
+  return (
+    <>
+      <p className="data-kpi">{typeof value === 'number' ? value.toLocaleString() : cell(value)}</p>
+      {delta !== undefined && Number.isFinite(delta) && (
+        <span className="data-kpi-delta">{signedNumber.format(delta)} vs. previous update</span>
+      )}
+    </>
+  );
 }
 
 export function TileBody({ tile, slot }: { tile: DataTile; slot: SlotState | undefined }) {
@@ -52,7 +75,7 @@ export function TileBody({ tile, slot }: { tile: DataTile; slot: SlotState | und
     case 'text':
       return <p className="data-tile-text">{tile.text}</p>;
     case 'kpi':
-      return <p className="data-kpi">{kpi(tile, rows)}</p>;
+      return <Kpi tile={tile} slot={slot} />;
     case 'chart':
       return (
         <Suspense fallback={<output>Loading chart…</output>}>

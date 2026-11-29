@@ -17,6 +17,7 @@ export default function Chart({
     const parent = container.current;
     if (parent === null) return;
     const stage = parent.appendChild(document.createElement('div'));
+    stage.className = 'data-chart-stage';
     let cancelled = false;
     let finalize: (() => void) | undefined;
     const deny = async (): Promise<never> => {
@@ -25,8 +26,11 @@ export default function Chart({
     void embed(
       stage,
       {
-        width: 'container',
         ...spec,
+        // Vega observes this stage through the container-size signals.
+        width: 'container',
+        height: 'container',
+        autosize: { type: 'fit', contains: 'padding', resize: true },
         data: { values: structuredClone(rows) },
       } as VisualizationSpec,
       {
@@ -60,7 +64,7 @@ export default function Chart({
   return (
     <>
       {error && <output>The chart specification or slot data is invalid.</output>}
-      <div className="data-chart" ref={container} />
+      <div className="data-chart" hidden={error} ref={container} />
     </>
   );
 }

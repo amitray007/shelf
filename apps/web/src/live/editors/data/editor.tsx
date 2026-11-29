@@ -1,4 +1,5 @@
 import { Button } from '@cloudflare/kumo/components/button';
+import { Empty } from '@cloudflare/kumo/components/empty';
 import type { HocuspocusProvider } from '@hocuspocus/provider';
 import { DotsSixVerticalIcon, PencilSimpleIcon, PlusIcon, TrashIcon } from '@phosphor-icons/react';
 import {
@@ -35,11 +36,27 @@ interface DashboardProps {
   editable: boolean;
 }
 
+function nextPosition(tile: DataTile, placements: readonly DataPosition[]): DataPosition {
+  const w = tile.type === 'kpi' ? 3 : 6;
+  const h = tile.type === 'kpi' || tile.type === 'text' ? 4 : 6;
+  const next = { x: 0, y: Number.POSITIVE_INFINITY, w, h };
+  for (let x = 0; x <= dataColumns - w; x++) {
+    const y = placements.reduce(
+      (bottom, item) =>
+        x < item.x + item.w && x + w > item.x ? Math.max(bottom, item.y + item.h) : bottom,
+      0,
+    );
+    if (y < next.y) Object.assign(next, { x, y });
+  }
+  return next;
+}
+
 function Dashboard({ artifactId, source, document, provider, editable }: DashboardProps) {
   const { tiles, layout } = dataMaps(document);
   const [, render] = useState(0);
   const [editing, setEditing] = useState<{ id: string; slot: string }>();
   const { width, containerRef, mounted } = useContainerWidth();
+  const desktop = mounted && width >= 920;
   useEffect(() => {
     const changed = () => render((current) => current + 1);
     document.on('update', changed);
@@ -54,14 +71,13 @@ function Dashboard({ artifactId, source, document, provider, editable }: Dashboa
   const draftNames =
     draftSlot && /^[A-Za-z0-9][A-Za-z0-9_-]{0,127}$/u.test(draftSlot) ? [draftSlot] : [];
   const draft = useSlots(source, artifactId, draftNames, provider);
-  const storedBottom = Math.max(0, ...[...layout.values()].map(({ y, h }) => y + h));
-  const placements = entries.map(([id], index) => ({
-    i: id,
-    ...(layout.get(id) ?? { x: 0, y: storedBottom + index * 6, w: 6, h: 6 }),
-    maxH: 40,
-    minH: 3,
-    minW: 3,
-  }));
+  const occupied = [...layout.values()];
+  const placements = entries.map(([id, tile]) => {
+    const stored = layout.get(id);
+    const position = stored ?? nextPosition(tile, occupied);
+    if (stored === undefined) occupied.push(position);
+    return { i: id, ...position, maxH: 40, minH: 3, minW: 3 };
+  });
 
   function changeLayout(next: Layout) {
     if (!editable) return;
@@ -80,23 +96,25 @@ function Dashboard({ artifactId, source, document, provider, editable }: Dashboa
     document.transact(() => {
       applyDataOperation(document, { op: 'upsertTile', tileId: id, tile: { ...tile } });
       if (insertion) {
-        const bottom = Math.max(0, ...placements.map(({ y, h }) => y + h));
         applyDataOperation(document, {
           op: 'setLayout',
-          layout: { [id]: { x: 0, y: bottom, w: 6, h: 6 } },
+          layout: { [id]: { ...nextPosition(tile, placements) } },
         });
       }
     });
     setEditing(undefined);
   }
 
-  const cards = entries.map(([id, tile]) => {
+  const cards = placements.toSorted((a, b) => a.y - b.y || a.x - b.x).map((position) => {
+    const id = position.i;
+    const tile = tiles.get(id);
+    if (tile === undefined) return null;
     const slot = slots.get(tile.slot);
     return (
-      <div key={id} className="data-grid-item">
+      <div key={id} className="data-grid-item" data-wide={position.w >= dataColumns / 2}>
         <section className="data-tile" aria-label={tile.title}>
           <header className="data-tile-header">
-            {editable && (
+            {editable && desktop && (
               <span className="data-tile-grip" aria-hidden="true">
                 <DotsSixVerticalIcon />
               </span>
@@ -109,14 +127,14 @@ function Dashboard({ artifactId, source, document, provider, editable }: Dashboa
               </div>
             </div>
             {editable && (
-              <div className="data-tile-actions">
+              <div className="data-tile-actions data-tile-controls">
                 <Button
                   aria-label={`Edit ${tile.title}`}
                   icon={<PencilSimpleIcon />}
                   onClick={() => setEditing({ id, slot: tile.slot })}
                   shape="square"
                   size="sm"
-                  variant="ghost"
+                  variant="secondary"
                 />
                 <Button
                   aria-label={`Remove ${tile.title}`}
@@ -124,12 +142,12 @@ function Dashboard({ artifactId, source, document, provider, editable }: Dashboa
                   onClick={() => applyDataOperation(document, { op: 'deleteTile', tileId: id })}
                   shape="square"
                   size="sm"
-                  variant="ghost"
+                  variant="secondary"
                 />
               </div>
             )}
           </header>
-          <div className="data-tile-body">
+          <div className="data-tile-body" data-tile-type={tile.type}>
             <TileBody tile={tile} slot={slot} />
           </div>
         </section>
@@ -144,6 +162,7 @@ function Dashboard({ artifactId, source, document, provider, editable }: Dashboa
             icon={<PlusIcon />}
             onClick={() => setEditing({ id: crypto.randomUUID(), slot: '' })}
             disabled={entries.length >= 100}
+            variant="primary"
           >
             Add tile
           </Button>
@@ -159,16 +178,24 @@ function Dashboard({ artifactId, source, document, provider, editable }: Dashboa
           onSave={(tile) => saveTile(editing.id, tile)}
         />
       )}
-      {entries.length === 0 && <p className="data-empty">No tiles yet.</p>}
-      <div ref={containerRef}>
-        {mounted && width > 560 ? (
+      {entries.length === 0 && editing === undefined && (
+        <Empty
+          title="No tiles yet"
+          {...(editable && {
+            description: 'Add a tile and connect it to a declared data slot.',
+            commandLine: 'shelf live push --artifact <id> --slot <name> --file data.json',
+          })}
+        />
+      )}
+      <div className="data-grid-container" ref={containerRef}>
+        {desktop ? (
           <GridLayout
             width={width}
             layout={placements}
             compactor={noCompactor}
             gridConfig={{
               cols: dataColumns,
-              rowHeight: 38,
+              rowHeight: 34,
               margin: [12, 12],
               containerPadding: [0, 0],
             }}
