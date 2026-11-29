@@ -32,6 +32,7 @@ export function RendererFrame(props: RendererFrameProps) {
 
 function RecoveringRenderer(props: RendererFrameProps) {
   const [attempt, setAttempt] = useState(0);
+  // oxlint-disable-next-line react/purity -- The recovery deadline starts with this mount and stays fixed across retries.
   const started = useRef(Date.now());
   const timer = useRef<number | undefined>(undefined);
   useEffect(() => () => window.clearTimeout(timer.current), []);
@@ -53,6 +54,7 @@ function RecoveringRenderer(props: RendererFrameProps) {
       key={attempt}
       {...props}
       onRecover={recover}
+      // oxlint-disable-next-line react/refs -- The recovery deadline stays fixed from the first render across retries.
       deadline={started.current + 10_000}
     />
   );
@@ -70,6 +72,7 @@ function RendererDocument({
   deadline,
 }: RendererFrameProps & { readonly onRecover: () => void; readonly deadline: number }) {
   const onOpenPathRef = useRef(onOpenPath);
+  // oxlint-disable-next-line react/refs -- The existing callbacks read current values through this ref without changing their identity.
   onOpenPathRef.current = onOpenPath;
   const frameRef = useRef<HTMLIFrameElement>(null);
   const nonceRef = useRef<string>(window.crypto.randomUUID());
@@ -197,6 +200,7 @@ function RendererDocument({
     }
 
     document.body.append(form);
+    // oxlint-disable-next-line react/todo -- Keep the cleanup and error propagation of this try/finally block.
     try {
       submittedRef.current = true;
       form.submit();
@@ -255,6 +259,7 @@ function RendererDocument({
           <ArtifactLoadingState label="Opening artifact…" />
         </div>
       ) : status === 'unavailable' ? (
+        // oxlint-disable-next-line jsx-a11y/prefer-tag-over-role -- Keep the existing live region and its layout without native output element behavior.
         <div className="renderer-status" role="status">
           <span className="status-mark" aria-hidden="true" />
           <p>Preview unavailable</p>
@@ -265,6 +270,7 @@ function RendererDocument({
         aria-hidden={status !== 'ready'}
         className="renderer-frame"
         data-preview-theme={theme}
+        // oxlint-disable-next-line react/refs -- The frame keeps the same browsing context name across renders.
         name={frameNameRef.current}
         onError={recoverFrame}
         onLoad={stopPostReadyNavigation}

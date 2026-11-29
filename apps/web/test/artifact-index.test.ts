@@ -70,7 +70,7 @@ describe('artifact index presentation', () => {
     expect(source).toContain('width: 144px;');
     expect(source).toContain('width: 142px;');
     expect(source).toContain('min-width: 0;');
-    expect(source).toContain('"comments actions"');
+    expect(source).toMatch(/(["'])comments actions\1;/u);
     expect(source).toContain('.artifact-comments-popover');
     expect(source).toContain('.artifact-table th.artifact-updated-cell');
     expect(source).toContain('text-overflow: clip;');

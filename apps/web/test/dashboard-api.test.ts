@@ -34,10 +34,7 @@ afterEach(() => {
 });
 
 function json(value: unknown, status = 200): Response {
-  return new Response(JSON.stringify(value), {
-    status,
-    headers: { 'content-type': 'application/json' },
-  });
+  return Response.json(value, { status });
 }
 
 describe('dashboard API client', () => {

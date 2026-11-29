@@ -39,6 +39,7 @@ export type ElevenLabsWaveformProps = HTMLAttributes<HTMLDivElement> & {
 };
 
 export function ElevenLabsWaveform({
+  // oxlint-disable-next-line react/no-object-type-as-default-prop -- Keep the current per-render fallback and its identity.
   data = [],
   barWidth = 3,
   barHeight: baseBarHeight = 4,

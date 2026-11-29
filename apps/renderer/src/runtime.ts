@@ -25,7 +25,7 @@ export interface RendererDataPlane {
   close(): Promise<void>;
 }
 
-export interface RendererRuntime extends RendererServer {}
+export type RendererRuntime = RendererServer;
 
 export async function createRendererRuntime(
   config: RendererConfig,

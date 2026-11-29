@@ -96,5 +96,6 @@ export function exitCodeForError(code: ErrorCode): CliExitCode {
       return CLI_EXIT_CODES.transient;
     case 'INTERNAL_ERROR':
       return CLI_EXIT_CODES.unexpected;
+    // no default
   }
 }

@@ -113,7 +113,7 @@ fieldset.share-access-group {
   color: var(--text-muted);
 }
 
-.share-options-trigger[aria-expanded="true"] .share-options-caret {
+.share-options-trigger[aria-expanded='true'] .share-options-caret {
   rotate: 90deg;
 }
 

@@ -1,10 +1,8 @@
-/* biome-ignore-all lint/complexity/noImportantStyles: Panel-library inline dimensions need mobile overrides. */
-
-@import "@cloudflare/kumo/styles/standalone";
+@import '@cloudflare/kumo/styles/standalone';
 
 :root {
   color-scheme: dark;
-  font-family: "Geist Variable", ui-sans-serif, system-ui, sans-serif;
+  font-family: 'Geist Variable', ui-sans-serif, system-ui, sans-serif;
   font-synthesis: none;
   --ease-out: cubic-bezier(0.23, 1, 0.32, 1);
   --canvas: #0a0a0a;
@@ -145,7 +143,7 @@ a {
   display: flex;
 }
 
-.viewer-sidebar-split > [data-testid="viewer-sidebar"],
+.viewer-sidebar-split > [data-testid='viewer-sidebar'],
 .viewer-sidebar-split-sidebar,
 .viewer-sidebar-split-separator {
   transition: none !important;
@@ -163,7 +161,7 @@ a {
   position: absolute;
   inset: 0;
   border-right: 1px solid var(--rule);
-  content: "";
+  content: '';
 }
 
 .viewer-sidebar-split-separator span {
@@ -178,12 +176,12 @@ a {
 }
 
 .viewer-sidebar-split-separator:hover::before,
-.viewer-sidebar-split-separator[data-separator="active"]::before,
+.viewer-sidebar-split-separator[data-separator='active']::before,
 .viewer-sidebar-split-separator:focus-visible::before {
   border-color: var(--accent);
 }
 
-.viewer-sidebar-split-collapsed > [data-testid="viewer-sidebar"] {
+.viewer-sidebar-split-collapsed > [data-testid='viewer-sidebar'] {
   width: 0 !important;
   min-width: 0 !important;
   max-width: 0 !important;
@@ -278,7 +276,7 @@ a {
   color: var(--text-muted);
   cursor: pointer;
   font:
-    500 12px / 1 "Geist Variable",
+    500 12px / 1 'Geist Variable',
     ui-sans-serif,
     system-ui,
     sans-serif;
@@ -291,22 +289,22 @@ a {
   left: 0;
   height: 1px;
   background: transparent;
-  content: "";
+  content: '';
 }
 
 .review-sidebar-mode:hover,
-.review-sidebar-mode[aria-selected="true"] {
+.review-sidebar-mode[aria-selected='true'] {
   color: var(--text);
 }
 
-.review-sidebar-mode[aria-selected="true"]::after {
+.review-sidebar-mode[aria-selected='true']::after {
   background: var(--text);
 }
 
 .review-sidebar-count {
   color: var(--text-muted);
   font:
-    500 10px / 1 "Geist Mono Variable",
+    500 10px / 1 'Geist Mono Variable',
     ui-monospace,
     monospace;
 }
@@ -326,7 +324,7 @@ a {
 }
 
 .review-sidebar-tool:hover:not(:disabled),
-.review-sidebar-tool[aria-pressed="true"] {
+.review-sidebar-tool[aria-pressed='true'] {
   border-color: transparent;
   background: var(--elevated);
   color: var(--text);
@@ -375,7 +373,7 @@ a {
 }
 .review-eyebrow {
   font:
-    560 10px / 1.2 "Geist Mono Variable",
+    560 10px / 1.2 'Geist Mono Variable',
     ui-monospace,
     monospace;
   letter-spacing: 0.08em;
@@ -413,7 +411,7 @@ a {
   background: var(--surface);
   color: var(--text);
   font:
-    13px "Geist Variable",
+    13px 'Geist Variable',
     ui-sans-serif,
     sans-serif;
 }
@@ -547,7 +545,7 @@ a {
 .review-thread-badge {
   color: var(--warning);
   font:
-    500 10px "Geist Mono Variable",
+    500 10px 'Geist Mono Variable',
     ui-monospace,
     monospace;
 }
@@ -570,7 +568,7 @@ a {
   border-radius: 3px;
   background: var(--elevated);
   font:
-    12px "Geist Mono Variable",
+    12px 'Geist Mono Variable',
     ui-monospace,
     monospace;
 }
@@ -586,7 +584,7 @@ a {
   color: var(--text-muted);
   cursor: pointer;
   font:
-    11px "Geist Mono Variable",
+    11px 'Geist Mono Variable',
     ui-monospace,
     monospace;
   text-overflow: ellipsis;
@@ -648,7 +646,7 @@ a {
   cursor: pointer;
   text-align: left;
   font:
-    560 11px "Geist Mono Variable",
+    560 11px 'Geist Mono Variable',
     ui-monospace,
     monospace;
   letter-spacing: 0.01em;
@@ -726,7 +724,7 @@ a {
   border-radius: 7px;
   cursor: pointer;
   font:
-    560 12px "Geist Variable",
+    560 12px 'Geist Variable',
     ui-sans-serif,
     sans-serif;
 }
@@ -809,7 +807,7 @@ a {
   cursor: pointer;
 }
 .review-post-menu-trigger:hover,
-.review-post-menu-trigger[aria-expanded="true"] {
+.review-post-menu-trigger[aria-expanded='true'] {
   border-color: var(--rule);
   background: var(--surface);
   color: var(--text);
@@ -952,7 +950,7 @@ a {
   background: transparent;
   color: var(--text);
   font:
-    13px / 1.5 "Geist Variable",
+    13px / 1.5 'Geist Variable',
     ui-sans-serif,
     sans-serif;
 }
@@ -1018,7 +1016,7 @@ a {
   overflow: hidden;
   color: var(--text-muted);
   font:
-    11px "Geist Mono Variable",
+    11px 'Geist Mono Variable',
     ui-monospace,
     monospace;
   text-overflow: ellipsis;
@@ -1106,7 +1104,7 @@ a {
   overflow: hidden;
   color: var(--text-subtle);
   font:
-    500 11px "Geist Mono Variable",
+    500 11px 'Geist Mono Variable',
     ui-monospace,
     monospace;
   text-overflow: ellipsis;
@@ -1243,7 +1241,7 @@ a {
   gap: 8px;
   color: var(--text-muted);
   font:
-    500 12px / 1.2 "Geist Mono Variable",
+    500 12px / 1.2 'Geist Mono Variable',
     ui-monospace,
     monospace;
   white-space: nowrap;
@@ -1266,14 +1264,14 @@ a {
   height: 20px;
   flex: 0 0 auto;
   background: currentColor;
-  mask: url("./assets/shelf-bracket.svg") center / contain no-repeat;
+  mask: url('./assets/shelf-bracket.svg') center / contain no-repeat;
 }
 
 .rail-separator {
   flex: 0 0 auto;
   color: var(--text-muted);
   font:
-    500 12px / 1 "Geist Mono Variable",
+    500 12px / 1 'Geist Mono Variable',
     ui-monospace,
     monospace;
 }
@@ -1282,7 +1280,7 @@ a {
 .target-state {
   color: var(--text-muted);
   font:
-    500 12px / 1.2 "Geist Mono Variable",
+    500 12px / 1.2 'Geist Mono Variable',
     ui-monospace,
     monospace;
 }
@@ -1346,7 +1344,7 @@ a {
   min-height: 32px;
 }
 
-[role="listbox"]:has(> .viewer-revision-option) {
+[role='listbox']:has(> .viewer-revision-option) {
   max-height: 320px;
   overflow-y: auto;
 }
@@ -1363,7 +1361,7 @@ a {
   gap: 5px;
 }
 
-.viewer-update-icon[data-refreshing="true"] {
+.viewer-update-icon[data-refreshing='true'] {
   animation: loading-turn 700ms linear infinite;
   transform-origin: center;
 }
@@ -1467,7 +1465,7 @@ a {
   align-items: center;
   gap: 5px;
   color: var(--text-subtle);
-  font-family: "Geist Variable", ui-sans-serif, system-ui, sans-serif;
+  font-family: 'Geist Variable', ui-sans-serif, system-ui, sans-serif;
   font-size: var(--font-meta);
   font-weight: 540;
   text-decoration: none;
@@ -1671,7 +1669,7 @@ a {
   border-left: 2px solid var(--accent);
   color: var(--text-muted);
   font:
-    500 11px / 1.35 "Geist Variable",
+    500 11px / 1.35 'Geist Variable',
     ui-sans-serif,
     system-ui,
     sans-serif;
@@ -1683,7 +1681,7 @@ a {
   padding: 5px 12px 11px;
   color: var(--text);
   font:
-    12px / 1.45 "Geist Variable",
+    12px / 1.45 'Geist Variable',
     ui-sans-serif,
     system-ui,
     sans-serif;
@@ -1704,7 +1702,7 @@ a {
 }
 
 .pierre-inline-thread-trigger:hover,
-.pierre-inline-thread-trigger[aria-expanded="true"] {
+.pierre-inline-thread-trigger[aria-expanded='true'] {
   border-color: var(--rule-strong);
   background: var(--elevated);
   color: var(--text);
@@ -1752,7 +1750,7 @@ a {
 .pierre-inline-thread-heading strong {
   color: var(--text-subtle);
   font:
-    500 11px "Geist Mono Variable",
+    500 11px 'Geist Mono Variable',
     ui-monospace,
     monospace;
 }
@@ -1762,7 +1760,7 @@ a {
   padding: 4px 10px 7px;
 }
 
-.pierre-inline-messages[data-scrollable="true"] {
+.pierre-inline-messages[data-scrollable='true'] {
   max-height: 290px;
   overflow-y: auto;
   overscroll-behavior: contain;
@@ -1829,7 +1827,7 @@ a {
   color: var(--text-muted);
   cursor: pointer;
   font:
-    500 11px / 1.4 "Geist Variable",
+    500 11px / 1.4 'Geist Variable',
     ui-sans-serif,
     system-ui,
     sans-serif;
@@ -1981,7 +1979,7 @@ a {
   flex: 0 0 auto;
   color: var(--text-muted);
   font:
-    500 11px / 1.2 "Geist Mono Variable",
+    500 11px / 1.2 'Geist Mono Variable',
     ui-monospace,
     monospace;
 }
@@ -2079,7 +2077,7 @@ a {
   --trees-bg-override: var(--canvas);
   --trees-border-color-override: var(--rule);
   --trees-border-radius-override: 6px;
-  --trees-font-family-override: "Geist Variable", ui-sans-serif, system-ui, sans-serif;
+  --trees-font-family-override: 'Geist Variable', ui-sans-serif, system-ui, sans-serif;
   --trees-font-size-override: 13px;
   --trees-fg-muted-override: var(--text-muted);
   --trees-fg-override: var(--text-subtle);
@@ -2176,7 +2174,7 @@ a {
 .tree-meta {
   color: var(--text-muted);
   font:
-    450 11px / 1.2 "Geist Mono Variable",
+    450 11px / 1.2 'Geist Mono Variable',
     ui-monospace,
     monospace;
 }
@@ -2309,21 +2307,21 @@ a {
   border: 0;
 }
 
-.renderer-frame[data-preview-theme="dark"] {
+.renderer-frame[data-preview-theme='dark'] {
   background: var(--canvas);
 }
 
-.renderer-frame[data-preview-theme="light"] {
+.renderer-frame[data-preview-theme='light'] {
   background: #fff;
 }
 
-.renderer-stage[data-status="loading"] .renderer-frame,
-.renderer-stage[data-status="unavailable"] .renderer-frame {
+.renderer-stage[data-status='loading'] .renderer-frame,
+.renderer-stage[data-status='unavailable'] .renderer-frame {
   /* Loading with visibility:hidden leaves WebKit's iframe scroller disabled. */
   opacity: 0;
 }
 
-.renderer-stage[data-status="ready"] .renderer-frame {
+.renderer-stage[data-status='ready'] .renderer-frame {
   animation: renderer-reveal 180ms ease-out both;
 }
 
@@ -2338,7 +2336,7 @@ a {
 }
 
 @media (prefers-reduced-motion: reduce) {
-  .renderer-stage[data-status="ready"] .renderer-frame {
+  .renderer-stage[data-status='ready'] .renderer-frame {
     animation: none;
   }
 }
@@ -2429,7 +2427,7 @@ a {
     display: contents !important;
   }
 
-  .viewer-main .viewer-sidebar-split > [data-testid="viewer-sidebar"] {
+  .viewer-main .viewer-sidebar-split > [data-testid='viewer-sidebar'] {
     position: fixed;
     inset: var(--bar-size) 0 0;
     z-index: 8;
@@ -2439,7 +2437,7 @@ a {
     border-left: 0;
   }
 
-  .viewer-main .viewer-sidebar-split > [data-testid="viewer-content"] {
+  .viewer-main .viewer-sidebar-split > [data-testid='viewer-content'] {
     width: 100% !important;
     min-width: 0 !important;
     max-width: none !important;
@@ -2447,7 +2445,7 @@ a {
     flex: 1 1 auto !important;
   }
 
-  .viewer-main .viewer-sidebar-split-collapsed > [data-testid="viewer-sidebar"] {
+  .viewer-main .viewer-sidebar-split-collapsed > [data-testid='viewer-sidebar'] {
     position: static;
     width: 0;
     min-width: 0;
@@ -2455,7 +2453,7 @@ a {
     flex: 0 0 0;
   }
 
-  .viewer-main .viewer-sidebar-split-collapsed > [data-testid="viewer-content"] {
+  .viewer-main .viewer-sidebar-split-collapsed > [data-testid='viewer-content'] {
     width: 100% !important;
     height: 100% !important;
   }
@@ -2478,10 +2476,10 @@ a {
 
   .folder-browser
     .folder-browser-sidebar-split-review.viewer-sidebar-split-open
-    > [data-testid="viewer-sidebar"],
+    > [data-testid='viewer-sidebar'],
   .folder-browser
     .folder-browser-sidebar-split-tree.viewer-sidebar-split-open
-    > [data-testid="viewer-sidebar"] {
+    > [data-testid='viewer-sidebar'] {
     position: fixed;
     inset: var(--bar-size) 0 0;
     z-index: 8;
@@ -2491,10 +2489,10 @@ a {
 
   .folder-browser
     .folder-browser-sidebar-split-review.viewer-sidebar-split-collapsed
-    > [data-testid="viewer-sidebar"],
+    > [data-testid='viewer-sidebar'],
   .folder-browser
     .folder-browser-sidebar-split-tree.viewer-sidebar-split-collapsed
-    > [data-testid="viewer-sidebar"] {
+    > [data-testid='viewer-sidebar'] {
     position: static;
     width: 0 !important;
     min-width: 0 !important;
@@ -2509,8 +2507,8 @@ a {
     border-bottom: 1px solid var(--rule);
   }
 
-  .folder-browser-tree:has(> [aria-label="Review tools"] [aria-expanded="true"]),
-  .folder-browser-tree:has(> .review-panel [aria-expanded="true"]) {
+  .folder-browser-tree:has(> [aria-label='Review tools'] [aria-expanded='true']),
+  .folder-browser-tree:has(> .review-panel [aria-expanded='true']) {
     z-index: auto;
   }
 

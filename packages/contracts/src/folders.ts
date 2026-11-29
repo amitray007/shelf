@@ -8,14 +8,15 @@ import {
   PublisherMetadataSchema,
 } from './publish.js';
 
-export * from './folder-tree.js';
-
 import {
   FOLDER_LIMITS,
   type FolderEntrySchema,
   FolderManifestInputSchema,
   FolderTreePageSchema,
 } from './folder-tree.js';
+
+// oxlint-disable-next-line oxc/no-barrel-file -- This export preserves the package or module entry point used by callers.
+export * from './folder-tree.js';
 
 export const FolderPublishResultSchema = Type.Object(
   {

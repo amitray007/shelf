@@ -22,7 +22,7 @@ describe('folder snapshot module', () => {
       entries: [
         ...entries,
         { path: `${segments.join('/')}/file.txt`, kind: 'file' as const, mediaType: 'text/plain' },
-      ].reverse(),
+      ].toReversed(),
     };
     expect(validateFolderManifestInput(manifest)).toEqual(manifest);
   });

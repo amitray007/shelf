@@ -1520,7 +1520,8 @@ export class PostgresRevisionRepository
         .where('installation_id', '=', request.namespace.installationId)
         .where('workspace_id', '=', request.namespace.workspaceId)
         .executeTakeFirst();
-      if (workspace?.deleted_at != null) {
+      const deletedAt = workspace?.deleted_at;
+      if (deletedAt !== null && deletedAt !== undefined) {
         return { status: 'not-found' as const };
       }
 
@@ -1745,9 +1746,8 @@ export class PostgresRevisionRepository
       let ordered = query.orderBy('recoverable_until', 'asc').orderBy('artifact_id', 'asc');
       if (request.limit !== undefined) ordered = ordered.limit(request.limit);
       const locked = ordered.forUpdate();
-      const artifacts = await (request.expiredOnly === true
-        ? locked.skipLocked()
-        : locked
+      const artifacts = await (
+        request.expiredOnly === true ? locked.skipLocked() : locked
       ).execute();
       for (const artifact of artifacts) {
         const contents = await sql<{ content_id: string }>`

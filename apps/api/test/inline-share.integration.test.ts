@@ -22,8 +22,8 @@ function multipart(
   const boundary = 'shelf-share-test-boundary';
   const chunks: string[] = [];
   for (const part of parts) {
-    chunks.push(`--${boundary}\r\n`);
     chunks.push(
+      `--${boundary}\r\n`,
       `Content-Disposition: form-data; name="${part.name}"${part.filename === undefined ? '' : `; filename="${part.filename}"`}\r\n`,
     );
     if (part.type !== undefined) chunks.push(`Content-Type: ${part.type}\r\n`);
@@ -61,8 +61,10 @@ async function publishFile(
   value: string,
   key: string,
   artifactId?: string,
-  file: { filename: string; type: string } = { filename: 'note.txt', type: 'text/plain' },
+  providedFile: { filename: string; type: string } | undefined = undefined,
 ) {
+  const file =
+    providedFile === undefined ? { filename: 'note.txt', type: 'text/plain' } : providedFile;
   const body = multipart([
     { name: 'publisherMetadata', value: '{"privateSource":"agent-run"}' },
     { name: 'file', ...file, value },
@@ -76,11 +78,15 @@ async function publishFile(
   });
 }
 
+function latestTarget(): { mode: 'latest' } {
+  return { mode: 'latest' };
+}
+
 async function createShare(
   app: FastifyInstance,
   artifactId: string,
   key: string,
-  target: { mode: 'latest' } | { mode: 'pinned'; revisionId: string } = { mode: 'latest' },
+  target: { mode: 'latest' } | { mode: 'pinned'; revisionId: string } = latestTarget(),
   expiresAt: string | null = null,
   accessType: 'protected' | 'public' = 'protected',
   revisionAccess?: 'target-only' | 'shared-history',

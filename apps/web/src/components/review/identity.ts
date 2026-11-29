@@ -16,7 +16,7 @@ function randomToken(): string | null {
     return null;
   }
   let binary = '';
-  for (const byte of bytes) binary += String.fromCharCode(byte);
+  for (const byte of bytes) binary += String.fromCodePoint(byte);
   return typeof btoa === 'function'
     ? btoa(binary).replaceAll('+', '-').replaceAll('/', '_').replaceAll('=', '')
     : null;

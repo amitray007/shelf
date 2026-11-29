@@ -15,12 +15,11 @@ it('composes the existing share data plane into an independently managed rendere
   const viewerToken = `${'v'.repeat(24)}.${'s'.repeat(43)}`;
   const ready = vi.fn(async () => undefined);
   let currentOrigins = ['https://cdn.example'];
-  let runtime: RendererRuntime;
   const close = vi.fn(async () => {
     expect(runtime.app.server.listening).toBe(false);
   });
   const dependencies = rendererDependencies();
-  runtime = await createRendererRuntime(
+  const runtime: RendererRuntime = await createRendererRuntime(
     {
       host: '127.0.0.1',
       port: 0,

@@ -1,5 +1,3 @@
-// biome-ignore-all lint/a11y/noNoninteractiveTabindex: Scrollable previews must be keyboard reachable.
-
 import type { FileTreeDirectoryHandle } from '@pierre/trees';
 import { FileTree, useFileTree } from '@pierre/trees/react';
 import type { CommentAnchor, CommentThread, FolderEntry } from '@shelf/contracts';
@@ -175,10 +173,12 @@ export function FolderBrowser({
   );
   const defaultPath = controls === undefined ? firstFile?.path : (landingPath ?? firstFile?.path);
   const filePathsRef = useRef(filePaths);
+  // oxlint-disable-next-line react/refs -- The existing callbacks read current values through this ref without changing their identity.
   filePathsRef.current = filePaths;
   const focusRequestId = review?.focusRequestId;
   const consumedFocusRequestIdRef = useRef<number | undefined>(undefined);
   const onSelectFileRef = useRef(review?.onSelectFile);
+  // oxlint-disable-next-line react/refs -- The existing callbacks read current values through this ref without changing their identity.
   onSelectFileRef.current = review?.onSelectFile;
   const programmaticSelectionPathRef = useRef<string | undefined>(undefined);
   const treeMountedRef = useRef(false);
@@ -188,6 +188,7 @@ export function FolderBrowser({
   useEffect(() => {
     if (selectedPath !== undefined) return;
     const next = readSelectedFilePath(filePaths) ?? defaultPath;
+    // oxlint-disable-next-line react/set-state-in-effect -- Restore the saved selection after the tree entries become available.
     if (next !== undefined) setSelectedPath(next);
   }, [defaultPath, filePaths, selectedPath]);
   const selected = selectedPath === undefined ? undefined : fileEntriesByPath.get(selectedPath);
@@ -217,7 +218,9 @@ export function FolderBrowser({
     { readonly path: string; readonly fragment: string } | undefined
   >(undefined);
   const handleSelectionChange = useCallback((selectedPaths: readonly string[]) => {
-    const nextFile = [...selectedPaths].reverse().find((path) => filePathsRef.current.has(path));
+    const nextFile = Array.from(selectedPaths)
+      .toReversed()
+      .find((path) => filePathsRef.current.has(path));
     if (nextFile === undefined) return;
     if (isProgrammaticFolderSelection(nextFile, programmaticSelectionPathRef.current)) {
       programmaticSelectionPathRef.current = undefined;
@@ -333,6 +336,7 @@ export function FolderBrowser({
     )
       return;
     const frame = window.requestAnimationFrame(() => {
+      // oxlint-disable-next-line unicorn/prefer-query-selector -- The caller supplies a literal ID, which can be empty or contain selector syntax.
       const sidebar = document.getElementById(sidebarControlsId);
       const target = sidebar?.querySelector<HTMLElement>('.review-sidebar-close, button, input');
       target?.focus();
@@ -392,6 +396,7 @@ export function FolderBrowser({
 
   useEffect(() => {
     if (!treeComplete || selectedPath === undefined || filePaths.has(selectedPath)) return;
+    // oxlint-disable-next-line react/set-state-in-effect -- Replace a stale selection only after the full tree has loaded.
     setSelectedPath(defaultPath);
   }, [filePaths, defaultPath, selectedPath, treeComplete]);
 
@@ -402,6 +407,7 @@ export function FolderBrowser({
     if (path === undefined || !filePaths.has(path)) return;
     consumedFocusRequestIdRef.current = focusRequestId;
     if (path !== selectedPath) {
+      // oxlint-disable-next-line react/set-state-in-effect -- Select the folder entry requested by the discussion view.
       setSelectedPath(path);
       programmaticSelectionPathRef.current = path;
       model.getItem(path)?.select();
@@ -411,6 +417,7 @@ export function FolderBrowser({
   useEffect(() => {
     if (selected === undefined) return;
     const controller = new AbortController();
+    // oxlint-disable-next-line react/set-state-in-effect -- Replace the previous file with loading state before the next fetch settles.
     setLoadedFile({ path: selected.path, content: { status: 'loading' } });
     const renderer = selectRenderer(selected.mediaType, rendererOrigin, selected.path);
     const sourceView = supportsSourceView(selected.mediaType, selected.path);
@@ -435,6 +442,7 @@ export function FolderBrowser({
       setLoadedFile({ path: selected.path, content: { status: 'ready' } });
       return () => controller.abort();
     }
+    // oxlint-disable-next-line promise/prefer-catch -- The rejection handler must run only when the original promise rejects.
     void loadFile(selected.path, controller.signal).then(
       (value) => {
         if (!controller.signal.aborted) {
@@ -443,6 +451,8 @@ export function FolderBrowser({
             content: { status: 'ready', bytes: value },
           });
         }
+
+        return undefined;
       },
       () => {
         if (!controller.signal.aborted) {
@@ -688,6 +698,7 @@ export function FolderBrowser({
               />
             )}
             {treeStatus && sidebarOpen && review?.mode !== 'discussion' ? (
+              // oxlint-disable-next-line jsx-a11y/prefer-tag-over-role -- Keep the existing live region and its layout without native output element behavior.
               <div className="folder-tree-status" role="status">
                 {treeStatus}
               </div>

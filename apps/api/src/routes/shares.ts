@@ -90,7 +90,7 @@ const HttpShareCreateBodySchema = Type.Unsafe<ShareCreateInput>({
       allOf: [
         {
           if: { properties: { mode: { const: 'pinned' } }, required: ['mode'] },
-          // biome-ignore lint/suspicious/noThenProperty: JSON Schema conditionals use then.
+          // oxlint-disable-next-line unicorn/no-thenable -- JSON Schema conditionals use the keyword then. This schema is never awaited.
           then: { required: ['revisionId'] },
           else: { not: { required: ['revisionId'] } },
         },
@@ -238,7 +238,7 @@ const PublicPreviewRangeErrorResponseSchema = {
 function encodedFileName(value: string): string {
   return encodeURIComponent(value).replace(
     /['()*]/gu,
-    (character) => `%${character.charCodeAt(0).toString(16).toUpperCase()}`,
+    (character) => `%${(character.codePointAt(0) ?? 0).toString(16).toUpperCase()}`,
   );
 }
 
@@ -255,7 +255,7 @@ function attachmentDisposition(originalFileName: string, revisionId: string): st
   if (unicodeName === '' || unicodeName === '.' || unicodeName === '..') {
     unicodeName = `share-${revisionId}.bin`;
   }
-  let asciiName = unicodeName.replace(/[^\x20-\x7e]/gu, '_').replace(/["\\;]/gu, '_');
+  let asciiName = unicodeName.replace(/[^\u0020-\u007E]/gu, '_').replace(/["\\;]/gu, '_');
   if (asciiName === '' || asciiName === '.' || asciiName === '..') {
     asciiName = `share-${revisionId}.bin`;
   }

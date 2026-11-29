@@ -273,6 +273,7 @@ export function createFolderPublishService(dependencies: {
         }
         const hash = createHash('sha256');
         let byteCount = 0;
+        // oxlint-disable-next-line eslint/no-loop-func -- The generator updates the shared byte count and the loop awaits each stage before advancing.
         const hashingContent = (async function* content() {
           for await (const chunk of next.value) {
             throwIfCancelled(request.signal);
@@ -292,9 +293,10 @@ export function createFolderPublishService(dependencies: {
             yield chunk;
           }
         })();
-        const value = await dependencies.contentStore.stage(hashingContent, {
-          ...(request.signal === undefined ? {} : { signal: request.signal }),
-        });
+        const value = await dependencies.contentStore.stage(
+          hashingContent,
+          request.signal === undefined ? {} : { signal: request.signal },
+        );
         staged.push({
           entry,
           staged: value,

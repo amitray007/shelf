@@ -1,4 +1,3 @@
-// biome-ignore-all lint/a11y/noNoninteractiveTabindex: Scrollable code blocks and tables must be keyboard reachable.
 import { type ComponentPropsWithoutRef, isValidElement, type ReactNode } from 'react';
 import ReactMarkdown, { type ExtraProps, type UrlTransform } from 'react-markdown';
 import remarkFrontmatter from 'remark-frontmatter';
@@ -55,6 +54,7 @@ function ScrollableCodeBlock({
           {language}
         </div>
       )}
+      {/* oxlint-disable-next-line jsx-a11y/no-noninteractive-tabindex -- Keyboard users need to focus and scroll this preview region. */}
       <pre tabIndex={0} {...props}>
         {children}
       </pre>
@@ -68,6 +68,7 @@ function ScrollableTable({
   ...props
 }: ComponentPropsWithoutRef<'table'> & ExtraProps) {
   return (
+    // oxlint-disable-next-line jsx-a11y/no-noninteractive-tabindex -- Keyboard users need to focus and scroll this preview region.
     <section aria-label="Scrollable table" className="markdown-table-scroll" tabIndex={0}>
       <table {...props}>{children}</table>
     </section>

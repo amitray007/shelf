@@ -44,6 +44,7 @@ export interface ManagedArtifactReview {
   readonly onDeletePost?: ((postId: string) => Promise<void>) | undefined;
 }
 
+// oxlint-disable-next-line eslint/prefer-arrow-callback -- The named component function gives memo its existing display name.
 export const ManagedArtifactContent = memo(function ManagedArtifactContent({
   revision,
   bytes,

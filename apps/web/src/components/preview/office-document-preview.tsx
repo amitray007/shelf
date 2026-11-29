@@ -1,5 +1,3 @@
-// biome-ignore-all lint/a11y/noNoninteractiveTabindex: Office pages are keyboard-reachable scroll surfaces.
-
 import { ArrowsInIcon } from '@phosphor-icons/react/ArrowsIn';
 import { CaretLeftIcon } from '@phosphor-icons/react/CaretLeft';
 import { CaretRightIcon } from '@phosphor-icons/react/CaretRight';
@@ -341,6 +339,7 @@ export function DocxPreview({
     let disposed = false;
     const controller = new AbortController();
     void reloadToken;
+    // oxlint-disable-next-line react/set-state-in-effect -- Reset the page and previous document before loading the new source or retry.
     setDocument(null);
     setPageNumber(1);
     setErrorMessage(undefined);
@@ -356,14 +355,16 @@ export function DocxPreview({
         ),
       )
       .then((nextDocument) => {
-        if (disposed) return;
+        if (disposed) return undefined;
         if (nextDocument.pages.length === 0) {
           setErrorMessage('The DOCX adapter returned no pages.');
           setLoading(false);
-          return;
+          return undefined;
         }
         setDocument(nextDocument);
         setLoading(false);
+
+        return undefined;
       })
       .catch((error: unknown) => {
         if (disposed) return;
@@ -375,6 +376,7 @@ export function DocxPreview({
       disposed = true;
       controller.abort();
     };
+    // oxlint-disable-next-line react/exhaustive-effect-dependencies -- The retry token explicitly restarts the preview request.
   }, [adapter, byteCount, fileName, mediaType, reloadToken, src]);
 
   const page = document?.pages[pageNumber - 1];
@@ -447,12 +449,14 @@ export function DocxPreview({
   }, [errorMessage, loading, page]);
 
   return (
+    // oxlint-disable-next-line jsx-a11y/no-noninteractive-element-interactions -- The region handles focus or keyboard events for its existing controls.
     <section
       aria-label={title}
       aria-busy={loading}
       className={viewerClassName}
       data-preview-kind="docx"
       onKeyDown={onKeyDown}
+      // oxlint-disable-next-line jsx-a11y/no-noninteractive-tabindex -- Keyboard users need to focus and scroll this preview region.
       tabIndex={0}
     >
       <ViewerToolbarContent>
@@ -527,6 +531,7 @@ export function DocxPreview({
       </ViewerToolbarContent>
 
       {status !== undefined && (
+        // oxlint-disable-next-line jsx-a11y/prefer-tag-over-role -- Keep the existing live region and its layout without native output element behavior.
         <div className="office-docx-status" aria-live="polite" role="status">
           {loading && (
             <SpinnerGapIcon aria-hidden="true" className="office-docx-spinner" size={16} />

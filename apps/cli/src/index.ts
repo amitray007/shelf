@@ -116,12 +116,16 @@ function collect(value: string, previous: string[]): string[] {
 
 export async function runCli(
   argv: readonly string[],
-  runtime: CliRuntime = {
-    env: process.env,
-    stdout: (chunk) => process.stdout.write(chunk),
-    stderr: (chunk) => process.stderr.write(chunk),
-  },
+  providedRuntime: CliRuntime | undefined = undefined,
 ): Promise<number> {
+  const runtime: CliRuntime =
+    providedRuntime === undefined
+      ? {
+          env: process.env,
+          stdout: (chunk) => process.stdout.write(chunk),
+          stderr: (chunk) => process.stderr.write(chunk),
+        }
+      : providedRuntime;
   // Commander reports "no command given" by writing help to stderr and throwing
   // commander.help. Capture that text so it can be re-emitted on stdout instead of
   // surfacing Commander's internal "(outputHelp)" sentinel as an error message.

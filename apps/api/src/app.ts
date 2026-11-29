@@ -327,22 +327,22 @@ export async function createShelfApp(options: CreateShelfAppOptions): Promise<Fa
     });
   }
   registerPublicConfigRoute(app, options.rendererPublicOrigin);
-  app.get('/llms.txt', { schema: { hide: true } }, async (_request, reply) => {
-    return reply
+  app.get('/llms.txt', { schema: { hide: true } }, async (_request, reply) =>
+    reply
       .header('Cache-Control', 'no-store')
       .header('X-Content-Type-Options', 'nosniff')
       .header('X-Robots-Tag', 'noindex, nofollow, noarchive')
       .header('Referrer-Policy', 'no-referrer')
       .type('text/plain; charset=utf-8')
-      .send(SHARE_READER_GUIDE);
-  });
-  app.get('/api/v1/openapi.json', { schema: { hide: true } }, async (_request, reply) => {
-    return reply
+      .send(SHARE_READER_GUIDE),
+  );
+  app.get('/api/v1/openapi.json', { schema: { hide: true } }, async (_request, reply) =>
+    reply
       .header('Cache-Control', 'no-store')
       .header('X-Content-Type-Options', 'nosniff')
       .header('X-Robots-Tag', 'noindex, nofollow, noarchive')
-      .send(app.swagger());
-  });
+      .send(app.swagger()),
+  );
   if (options.webRoot !== undefined) {
     await registerWebApp(app, {
       root: options.webRoot,

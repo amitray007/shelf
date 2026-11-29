@@ -19,15 +19,16 @@ export function ViewerRecoveryView({
   const transient = recoverable && isTransientViewerFailure(error);
   const [recovering, setRecovering] = useState(transient);
   const [cycle, setCycle] = useState(0);
-  // biome-ignore lint/correctness/useExhaustiveDependencies: Revalidation changes error; one recovery window spans those changes.
   useEffect(() => {
     if (!transient) return;
     const controller = new AbortController();
     let first = true;
+    // oxlint-disable-next-line react/set-state-in-effect -- Start the recovery indicator with the first attempt for this mount.
     setRecovering(true);
     void recoverViewerOperation(async () => {
       if (first) {
         first = false;
+        // oxlint-disable-next-line react/exhaustive-effect-dependencies -- One recovery window spans revalidation changes without restarting.
         throw error;
       }
       await revalidate();
@@ -37,6 +38,7 @@ export function ViewerRecoveryView({
       if (!controller.signal.aborted) setRecovering(false);
     });
     return () => controller.abort();
+    // oxlint-disable-next-line react/exhaustive-deps -- Revalidation can change the error within a single recovery window.
   }, [cycle]);
   useEffect(() => {
     const recover = () => {

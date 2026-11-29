@@ -79,7 +79,7 @@
   align-items: center;
   gap: 5px;
   color: var(--text-muted);
-  font-family: "Geist Mono Variable", ui-monospace, monospace;
+  font-family: 'Geist Mono Variable', ui-monospace, monospace;
   font-size: 12px;
   font-variant-numeric: tabular-nums;
   white-space: nowrap;
@@ -106,7 +106,7 @@
 .pdf-viewer-zoom-label {
   min-width: 42px;
   color: var(--text-muted);
-  font-family: "Geist Mono Variable", ui-monospace, monospace;
+  font-family: 'Geist Mono Variable', ui-monospace, monospace;
   font-size: 12px;
   font-variant-numeric: tabular-nums;
   text-align: center;

@@ -47,6 +47,7 @@ it.each([
   [429, false],
 ])('does not retry terminal HTTP %s with retryable %s', async (status, retryable) => {
   const fetcher = vi.fn(
+    // oxlint-disable-next-line unicorn/prefer-response-static-json -- This fixture keeps the original text/plain response while testing a JSON body.
     async () => new Response(JSON.stringify({ error: { retryable } }), { status }),
   );
   vi.stubGlobal('fetch', fetcher);
@@ -62,11 +63,13 @@ it.each([500, 503])(
     const fetcher = vi
       .fn()
       .mockResolvedValueOnce(
+        // oxlint-disable-next-line unicorn/prefer-response-static-json -- This fixture keeps the original text/plain response while testing a JSON body.
         new Response(JSON.stringify({ error: { code: 'INTERNAL_ERROR', retryable: false } }), {
           status,
         }),
       )
       .mockResolvedValue(
+        // oxlint-disable-next-line unicorn/prefer-response-static-json -- This fixture keeps the original text/plain response while testing a JSON body.
         new Response(JSON.stringify({ error: { retryable: false } }), { status: 403 }),
       );
     vi.stubGlobal('fetch', fetcher);
@@ -82,9 +85,11 @@ it('retries a retryable envelope on the session exchange', async () => {
   const fetcher = vi
     .fn()
     .mockResolvedValueOnce(
+      // oxlint-disable-next-line unicorn/prefer-response-static-json -- This fixture keeps the original text/plain response while testing a JSON body.
       new Response(JSON.stringify({ error: { retryable: true } }), { status: 503 }),
     )
     .mockResolvedValue(
+      // oxlint-disable-next-line unicorn/prefer-response-static-json -- This fixture keeps the original text/plain response while testing a JSON body.
       new Response(JSON.stringify({ error: { retryable: false } }), { status: 403 }),
     );
   vi.stubGlobal('fetch', fetcher);

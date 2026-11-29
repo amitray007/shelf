@@ -41,7 +41,7 @@ function isUniqueViolation(error: unknown): boolean {
   return false;
 }
 
-export interface InstallationCredentialSummary extends ManagedAccessCredentialSummary {}
+export type InstallationCredentialSummary = ManagedAccessCredentialSummary;
 
 interface CredentialPageCursor {
   createdAt: Date;

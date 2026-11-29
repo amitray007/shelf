@@ -142,6 +142,7 @@ function ArtifactCommentsPopover({
       }}
       open={open}
     >
+      {/* oxlint-disable-next-line jsx-a11y/no-noninteractive-element-interactions -- Focus within the comment activity control opens its popover. */}
       <fieldset
         aria-label="Comment activity"
         className="artifact-comments-anchor"
@@ -251,6 +252,7 @@ export function ArtifactsPage() {
   const sort = searchParams.get('sort') === 'created' ? 'created' : 'updated';
   const order = searchParams.get('order') === 'asc' ? 'asc' : 'desc';
   useEffect(() => {
+    // oxlint-disable-next-line react/no-deriving-state-in-effects, react/set-state-in-effect -- URL changes reset the editable search draft after navigation.
     setSearchInput(searchQuery);
   }, [searchQuery]);
   useEffect(() => {
@@ -305,6 +307,7 @@ export function ArtifactsPage() {
   const visibleArtifactKey = visibleArtifacts.map((artifact) => artifact.artifactId).join('\u0000');
   const visibleArtifactIds = useMemo(
     () => (visibleArtifactKey.length === 0 ? [] : visibleArtifactKey.split('\u0000')),
+    // oxlint-disable-next-line react/preserve-manual-memoization -- The memo key is stable across changes to rows with the same visible IDs.
     [visibleArtifactKey],
   );
   const [commentSummaries, setCommentSummaries] = useState<ReadonlyMap<string, CommentSummary>>(
@@ -313,13 +316,16 @@ export function ArtifactsPage() {
   useEffect(() => {
     const controller = new AbortController();
     if (visibleArtifactIds.length === 0) {
+      // oxlint-disable-next-line react/set-state-in-effect -- Clear the previous summary map when the visible artifact list becomes empty.
       setCommentSummaries(new Map());
       return () => controller.abort();
     }
     void loadArtifactCommentSummaries(workspaceId, visibleArtifactIds, controller.signal)
       .then((summaries) => {
-        if (controller.signal.aborted) return;
+        if (controller.signal.aborted) return undefined;
         setCommentSummaries(new Map(summaries.map((summary) => [summary.artifactId, summary])));
+
+        return undefined;
       })
       .catch(() => {
         if (!controller.signal.aborted) setCommentSummaries(new Map());
@@ -333,16 +339,16 @@ export function ArtifactsPage() {
     next.set('order', sort === field && order === 'desc' ? 'asc' : 'desc');
     return `?${next}`;
   };
-  const sortIcon = (field: 'created' | 'updated') =>
-    sort !== field ? CaretUpDownIcon : order === 'asc' ? CaretUpIcon : CaretDownIcon;
   const nextPagePath = () => {
     if (page.nextCursor === null) return undefined;
     const next = new URLSearchParams(searchParams);
     next.set('cursor', page.nextCursor);
     return `?${next}`;
   };
-  const CreatedSortIcon = sortIcon('created');
-  const UpdatedSortIcon = sortIcon('updated');
+  const CreatedSortIcon =
+    sort !== 'created' ? CaretUpDownIcon : order === 'asc' ? CaretUpIcon : CaretDownIcon;
+  const UpdatedSortIcon =
+    sort !== 'updated' ? CaretUpDownIcon : order === 'asc' ? CaretUpIcon : CaretDownIcon;
   const nextPath = nextPagePath();
   const currentPath = `${location.pathname}${location.search}`;
   const previousPath = cursorTrail.at(-1);
@@ -376,6 +382,7 @@ export function ArtifactsPage() {
         }
       }
       setRecoveryError(caught instanceof DashboardApiError ? caught.message : 'Recovery failed.');
+      // oxlint-disable-next-line react/todo -- Keep the cleanup and error propagation of this try/finally block.
     } finally {
       setRecovering(false);
     }
@@ -404,6 +411,7 @@ export function ArtifactsPage() {
       </header>
 
       {recentDeletion === undefined ? null : (
+        // oxlint-disable-next-line jsx-a11y/prefer-tag-over-role -- Keep the existing live region and its layout without native output element behavior.
         <div aria-live="polite" className="artifact-deletion-toast" role="status">
           <div>
             <strong>{recentDeletion.artifact.name} deleted</strong>

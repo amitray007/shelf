@@ -157,12 +157,11 @@ export function registerShareDocuments(
             ? `<link rel="alternate" href="${metadata.replaceAll('&', '&amp;')}" type="application/json">`
             : ''
         }`;
-        const fallback =
-          '<noscript><p>Read this share without JavaScript. <a href="/llms.txt">HTTP reading guide</a>.</p>' +
-          (protectedLink || publicLink
+        const fallback = `<noscript><p>Read this share without JavaScript. <a href="/llms.txt">HTTP reading guide</a>.</p>${
+          protectedLink || publicLink
             ? `<p><a href="${metadata.replaceAll('&', '&amp;')}">Share metadata and read instructions</a></p>`
-            : '') +
-          '</noscript>';
+            : ''
+        }</noscript>`;
         return reply
           .type('text/html')
           .send(

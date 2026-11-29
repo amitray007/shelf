@@ -36,6 +36,7 @@ export function CreateWorkspaceDialog({
       onCreated(created.workspaceId);
     } catch (caught) {
       setError(caught instanceof DashboardApiError ? caught.message : 'Workspace creation failed.');
+      // oxlint-disable-next-line react/todo -- Keep the cleanup and error propagation of this try/finally block.
     } finally {
       setBusy(false);
     }

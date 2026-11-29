@@ -45,11 +45,11 @@ function validScope(value: ResolvedStoredShare): boolean {
   return revision.revisionId === artifact.latestRevision.revisionId;
 }
 
-type PublicRevisionPointer = {
+interface PublicRevisionPointer {
   revisionId: string;
   revisionNumber: number;
   createdAt: string;
-};
+}
 
 function revisionPointer(revision: StoredArtifactRevision): PublicRevisionPointer {
   return {
@@ -314,7 +314,7 @@ export function createShareResolutionService(dependencies: {
         );
         const previous = older[0];
         const next = newer[0];
-        const revisions = [...older.reverse(), selected.revision, ...newer];
+        const revisions = [...older.toReversed(), selected.revision, ...newer];
         navigation = {
           revisions: revisions.map(revisionPointer),
           previous: previous === undefined ? null : revisionPointer(previous),

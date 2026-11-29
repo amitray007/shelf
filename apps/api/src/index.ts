@@ -1,3 +1,4 @@
+// oxlint-disable-next-line oxc/no-barrel-file -- This export preserves the package or module entry point used by callers.
 export * from './adapters/memory-revision-repository.js';
 export * from './adapters/temporary-content-store.js';
 export * from './app.js';

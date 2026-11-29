@@ -819,7 +819,7 @@ Build the contracts and core service before transport adapters. Add the Fastify 
 
 | Gate | Scope | Done signal |
 |---|---|---|
-| `pnpm format:check` | Repository | Biome reports no formatting or lint violations. |
+| `pnpm format:check` | Repository | Oxfmt reports no formatting violations. |
 | `pnpm typecheck` | All workspaces | TypeScript reports no errors under strict settings. |
 | `pnpm test` | Contracts, core, auth, storage, API, CLI, web, and renderer | Unit, protocol-adapter, integration, socket cancellation, range, auth, share, profile, viewer, dashboard, and CLI parity tests pass; PostgreSQL suites skip unless explicitly configured. |
 | `pnpm build` | All workspaces | Package exports and executable entry points compile without undeclared workspace coupling. |

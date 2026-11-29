@@ -14,16 +14,20 @@ export interface ServerCliRuntime {
 }
 
 export async function runShelfServer(
-  runtime: ServerCliRuntime = {
-    env: process.env,
-    stdout: (chunk) => process.stdout.write(chunk),
-    stderr: (chunk) => process.stderr.write(chunk),
-    onSignal: (signal, listener) => process.once(signal, listener),
-    setExitCode: (code) => {
-      process.exitCode = code;
-    },
-  },
+  providedRuntime: ServerCliRuntime | undefined = undefined,
 ): Promise<number> {
+  const runtime: ServerCliRuntime =
+    providedRuntime === undefined
+      ? {
+          env: process.env,
+          stdout: (chunk) => process.stdout.write(chunk),
+          stderr: (chunk) => process.stderr.write(chunk),
+          onSignal: (signal, listener) => process.once(signal, listener),
+          setExitCode: (code) => {
+            process.exitCode = code;
+          },
+        }
+      : providedRuntime;
   let server: ShelfServer | undefined;
   try {
     server = await createShelfServer(await loadShelfServerConfig(runtime.env));
@@ -34,9 +38,12 @@ export async function runShelfServer(
     const stop = () => {
       if (stopping) return;
       stopping = true;
+      // oxlint-disable-next-line promise/prefer-catch -- The rejection handler must run only when the original promise rejects.
       void activeServer.close().then(
         () => {
           runtime.setExitCode(0);
+
+          return undefined;
         },
         () => {
           runtime.stderr(

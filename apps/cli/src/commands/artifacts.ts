@@ -86,7 +86,7 @@ export interface SetArtifactRetentionCommandOptions extends ShowArtifactCommandO
   mode: string;
 }
 
-export interface ListTrashCommandOptions extends ListArtifactsCommandOptions {}
+export type ListTrashCommandOptions = ListArtifactsCommandOptions;
 
 export interface ResolveArtifactCommandOptions {
   profile?: string;

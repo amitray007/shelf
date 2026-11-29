@@ -55,7 +55,7 @@ If you change the database schema, add a new migration file in `packages/postgre
 
 ## Code style
 
-- Biome enforces formatting and lint rules. Run `pnpm format` to fix formatting.
+- Oxfmt and Oxlint enforce formatting and lint rules. Run `pnpm format` to fix formatting.
 - Match the style of the surrounding code.
 - Do not add code comments that restate the code. Comment only what the code cannot show.
 

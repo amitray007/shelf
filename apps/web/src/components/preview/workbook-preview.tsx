@@ -1,6 +1,3 @@
-// biome-ignore-all lint/a11y/noNoninteractiveTabindex: The workbook grid is a keyboard-reachable scroll surface.
-// biome-ignore-all lint/a11y/useSemanticElements: A positioned virtual grid cannot use table layout.
-
 import { CaretLeftIcon } from '@phosphor-icons/react/CaretLeft';
 import { CaretRightIcon } from '@phosphor-icons/react/CaretRight';
 import { SpinnerGapIcon } from '@phosphor-icons/react/SpinnerGap';
@@ -156,7 +153,7 @@ export function workbookColumnLabel(column: number): string {
   let value = Math.max(0, Math.floor(column));
   let label = '';
   do {
-    label = String.fromCharCode(65 + (value % 26)) + label;
+    label = String.fromCodePoint(65 + (value % 26)) + label;
     value = Math.floor(value / 26) - 1;
   } while (value >= 0);
   return label;
@@ -248,8 +245,10 @@ export function WorkbookSheetGrid({
   };
   useEffect(() => {
     void sheet.name;
+    // oxlint-disable-next-line react/set-state-in-effect -- Reset both the scroll viewport and its virtual window on a sheet change.
     setScrollPosition({ left: 0, top: 0 });
     viewportRef.current?.scrollTo({ left: 0, top: 0 });
+    // oxlint-disable-next-line react/exhaustive-effect-dependencies -- The sheet name explicitly resets the scroll position.
   }, [sheet.name]);
 
   useEffect(() => {
@@ -285,6 +284,7 @@ export function WorkbookSheetGrid({
       >
         <div
           className="workbook-grid-corner"
+          // oxlint-disable-next-line jsx-a11y/prefer-tag-over-role -- The positioned virtual grid uses divs to preserve its measured row and column layout.
           role="columnheader"
           style={{ left: scrollPosition.left, top: scrollPosition.top }}
           tabIndex={-1}
@@ -303,6 +303,7 @@ export function WorkbookSheetGrid({
               aria-colindex={column + 1}
               className="workbook-grid-column-header"
               key={`column:${column}`}
+              // oxlint-disable-next-line jsx-a11y/prefer-tag-over-role -- The positioned virtual grid uses divs to preserve its measured row and column layout.
               role="columnheader"
               style={style}
               tabIndex={-1}
@@ -322,6 +323,7 @@ export function WorkbookSheetGrid({
               aria-rowindex={row + 1}
               className="workbook-grid-row-header"
               key={`row:${row}`}
+              // oxlint-disable-next-line jsx-a11y/prefer-tag-over-role -- The positioned virtual grid uses divs to preserve its measured row and column layout.
               role="rowheader"
               style={style}
               tabIndex={-1}
@@ -349,6 +351,7 @@ export function WorkbookSheetGrid({
               className="workbook-grid-cell"
               data-formula={cell.formula === undefined ? undefined : 'inert'}
               key={coordinate}
+              // oxlint-disable-next-line jsx-a11y/prefer-tag-over-role -- The positioned virtual grid uses divs to preserve its measured row and column layout.
               role="gridcell"
               style={style}
               tabIndex={-1}
@@ -400,6 +403,7 @@ export function WorkbookPreview({
     let disposed = false;
     const controller = new AbortController();
     void reloadToken;
+    // oxlint-disable-next-line react/set-state-in-effect -- Reset the prior model before loading a different file or retrying.
     setModel(null);
     setSelectedSheet(0);
     setErrorMessage(undefined);
@@ -419,12 +423,12 @@ export function WorkbookPreview({
     void adapterPromise
       .then((resolvedAdapter) => resolvedAdapter.load(src, metadata, { signal: controller.signal }))
       .then((nextModel) => {
-        if (disposed) return;
+        if (disposed) return undefined;
         const bounded = boundWorkbookModel(nextModel, limits);
         if (bounded.sheets.length === 0) {
           setErrorMessage('The workbook has no visible sheets.');
           setLoading(false);
-          return;
+          return undefined;
         }
         const initialIndex =
           initialSheet === undefined
@@ -436,6 +440,8 @@ export function WorkbookPreview({
         setSelectedSheet(initialIndex);
         setModel(bounded);
         setLoading(false);
+
+        return undefined;
       })
       .catch((error: unknown) => {
         if (disposed) return;
@@ -449,6 +455,7 @@ export function WorkbookPreview({
       disposed = true;
       controller.abort();
     };
+    // oxlint-disable-next-line react/exhaustive-effect-dependencies -- The retry token explicitly restarts the preview request.
   }, [adapter, initialSheet, limits, metadata, reloadToken, src]);
 
   const sheet = model?.sheets[selectedSheet];
@@ -480,6 +487,7 @@ export function WorkbookPreview({
         ) : null}
       </ViewerToolbarContent>
       {statusText === '' ? null : (
+        // oxlint-disable-next-line jsx-a11y/prefer-tag-over-role -- Keep the existing live region and its layout without native output element behavior.
         <div className="workbook-preview-status" aria-live="polite" role="status">
           {loading && (
             <SpinnerGapIcon aria-hidden="true" className="workbook-preview-spinner" size={16} />

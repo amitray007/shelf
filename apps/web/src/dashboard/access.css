@@ -121,7 +121,7 @@
   background: var(--surface);
   color: var(--text-subtle);
   font:
-    520 10px / 1.4 "Geist Mono Variable",
+    520 10px / 1.4 'Geist Mono Variable',
     ui-monospace,
     monospace;
   letter-spacing: 0.01em;

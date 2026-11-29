@@ -83,23 +83,27 @@ async function readBoundedFile(path: string): Promise<string> {
 
 export async function runShelfAdmin(
   argv: readonly string[],
-  runtime: ShelfAdminRuntime = {
-    env: process.env,
-    stdout: (chunk) => process.stdout.write(chunk),
-    stderr: (chunk) => process.stderr.write(chunk),
-    async readStdin(maxBytes) {
-      const chunks: string[] = [];
-      let bytes = 0;
-      process.stdin.setEncoding('utf8');
-      for await (const chunk of process.stdin) {
-        bytes += Buffer.byteLength(chunk);
-        if (bytes > maxBytes) throw new Error('Password input is too large.');
-        chunks.push(chunk);
-      }
-      return chunks.join('');
-    },
-  },
+  providedRuntime: ShelfAdminRuntime | undefined = undefined,
 ): Promise<number> {
+  const runtime: ShelfAdminRuntime =
+    providedRuntime === undefined
+      ? {
+          env: process.env,
+          stdout: (chunk) => process.stdout.write(chunk),
+          stderr: (chunk) => process.stderr.write(chunk),
+          async readStdin(maxBytes) {
+            const chunks: string[] = [];
+            let bytes = 0;
+            process.stdin.setEncoding('utf8');
+            for await (const chunk of process.stdin) {
+              bytes += Buffer.byteLength(chunk);
+              if (bytes > maxBytes) throw new Error('Password input is too large.');
+              chunks.push(chunk);
+            }
+            return chunks.join('');
+          },
+        }
+      : providedRuntime;
   const program = new Command()
     .name('shelf-admin')
     .exitOverride()

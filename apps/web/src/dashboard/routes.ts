@@ -286,10 +286,8 @@ export async function artifactPreviewLoader({
     prefetchRendererModules(revision);
     if (revision.kind === 'folder') {
       entries = await loadFolderEntries(revision.revisionId, request.signal);
-    } else {
-      if (shouldLoadManagedRevisionBytes(revision)) {
-        bytes = await loadRevisionBytes(revision.revisionId, request.signal);
-      }
+    } else if (shouldLoadManagedRevisionBytes(revision)) {
+      bytes = await loadRevisionBytes(revision.revisionId, request.signal);
     }
     return { artifact, revision, revisions, bytes, entries };
   });

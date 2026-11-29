@@ -23,8 +23,8 @@ function multipart(
   const boundary = 'shelf-test-boundary';
   const chunks: string[] = [];
   for (const part of parts) {
-    chunks.push(`--${boundary}\r\n`);
     chunks.push(
+      `--${boundary}\r\n`,
       `Content-Disposition: form-data; name="${part.name}"${part.filename === undefined ? '' : `; filename="${part.filename}"`}\r\n`,
     );
     if (part.type !== undefined) chunks.push(`Content-Type: ${part.type}\r\n`);
@@ -95,7 +95,9 @@ async function waitFor(assertion: () => Promise<boolean>, timeoutMs = 2_000): Pr
   const deadline = Date.now() + timeoutMs;
   while (!(await assertion())) {
     if (Date.now() >= deadline) throw new Error('Timed out waiting for observable state.');
-    await new Promise((resolve) => setTimeout(resolve, 10));
+    await new Promise((resolve) => {
+      setTimeout(resolve, 10);
+    });
   }
 }
 

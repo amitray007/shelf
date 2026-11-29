@@ -298,7 +298,7 @@ const paginationArtifacts = paginationRevisions.map(
     ({
       apiVersion: 'v1',
       workspaceId,
-      artifactId: `art_${String.fromCharCode(112 + index).repeat(22)}`,
+      artifactId: `art_${String.fromCodePoint(112 + index).repeat(22)}`,
       kind: 'file',
       name: paginationRevision.originalFileName,
       createdAt: paginationRevision.createdAt,
@@ -309,8 +309,8 @@ const paginationArtifacts = paginationRevisions.map(
       },
       latestRevision: paginationRevision,
       paths: {
-        artifact: `/api/v1/artifacts/art_${String.fromCharCode(112 + index).repeat(22)}`,
-        revisions: `/api/v1/artifacts/art_${String.fromCharCode(112 + index).repeat(22)}/revisions`,
+        artifact: `/api/v1/artifacts/art_${String.fromCodePoint(112 + index).repeat(22)}`,
+        revisions: `/api/v1/artifacts/art_${String.fromCodePoint(112 + index).repeat(22)}/revisions`,
       },
     }) satisfies Artifact,
 );

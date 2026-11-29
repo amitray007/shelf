@@ -113,6 +113,7 @@ export function ViewerRefreshButton({
 
 export function ViewerRevisionLoadingState() {
   return (
+    // oxlint-disable-next-line jsx-a11y/prefer-tag-over-role -- Keep the existing live region and its layout without native output element behavior.
     <div aria-live="polite" className="state-center viewer-revision-loading" role="status">
       <span aria-hidden="true" className="loading-mark" />
       <p>Loading revision…</p>
@@ -129,6 +130,7 @@ export function ViewerUpdateNotification({
 }) {
   return (
     <div className="viewer-update-notification">
+      {/* oxlint-disable-next-line jsx-a11y/prefer-tag-over-role -- Keep the existing live region and its layout without native output element behavior. */}
       <p role="status">A newer version is available</p>
       <button disabled={refreshing} onClick={onRefresh} type="button">
         {refreshing ? 'Refreshing…' : 'Refresh'}

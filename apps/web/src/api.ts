@@ -141,10 +141,13 @@ function adoptEarlyResponse(
   return new Promise((resolve, reject) => {
     const onAbort = () => reject(signal.reason);
     signal.addEventListener('abort', onAbort, { once: true });
-    early.then(
+    // oxlint-disable-next-line promise/prefer-catch -- The rejection handler must run only when the original promise rejects.
+    void early.then(
       (response) => {
         signal.removeEventListener('abort', onAbort);
         resolve(response);
+
+        return undefined;
       },
       (error: unknown) => {
         signal.removeEventListener('abort', onAbort);
@@ -214,7 +217,9 @@ async function responseJson(response: Response): Promise<unknown> {
   }
 }
 
-type PublicClientConfig = { readonly rendererOrigin?: string };
+export interface PublicClientConfig {
+  readonly rendererOrigin?: string;
+}
 let publicConfig: { value: PublicClientConfig; expiresAt: number } | undefined;
 
 export function clearViewerCaches(): void {
@@ -247,6 +252,7 @@ function persistedLoader(
     try {
       const downloading = load(network.signal);
       const stored = readPersistedContent(key);
+      // oxlint-disable-next-line promise/prefer-catch -- The rejection handler must run only when the original promise rejects.
       const fromNetwork = downloading.then(
         (bytes) => ({ bytes, downloaded: true }),
         async (error: unknown) => {
@@ -471,7 +477,10 @@ export function seedViewerInlineContent(
   let bytes: ArrayBuffer;
   let folderPath: string;
   if (inline.kind === 'file' && resolution.revision.kind === 'file') {
-    bytes = Uint8Array.from(atob(inline.base64), (character) => character.charCodeAt(0)).buffer;
+    bytes = Uint8Array.from(
+      atob(inline.base64),
+      (character) => character.codePointAt(0) ?? 0,
+    ).buffer;
     folderPath = '';
   } else if (
     inline.kind === 'folder' &&

@@ -207,6 +207,7 @@ function parseBackupManifest(value: unknown): ShelfBackupBundleManifest {
   const manifest = requireRecord(value, 'manifest');
   requireLiteral(manifest.apiVersion, 'shelf.backup/v1', 'API version');
   if (typeof manifest.installationId !== 'string') {
+    // oxlint-disable-next-line unicorn/prefer-type-error -- Keep the existing Error class at this boundary.
     throw new Error('The backup installation ID is invalid.');
   }
   if (
@@ -223,10 +224,11 @@ function parseBackupManifest(value: unknown): ShelfBackupBundleManifest {
     'writer consistency declaration',
   );
   if (!Array.isArray(manifest.referencedContent)) {
+    // oxlint-disable-next-line unicorn/prefer-type-error -- Keep the existing Error class at this boundary.
     throw new Error('The backup referenced-content manifest is invalid.');
   }
-  const referencedContent = manifest.referencedContent.map((value) => {
-    const reference = requireRecord(value, 'content reference');
+  const referencedContent = manifest.referencedContent.map((referenceValue) => {
+    const reference = requireRecord(referenceValue, 'content reference');
     if (
       typeof reference.contentId !== 'string' ||
       !/^cnt_[a-f0-9]{32}$/u.test(reference.contentId) ||
@@ -303,10 +305,11 @@ export async function createVerifiedBackupManifest(options: {
     for await (const chunk of source) {
       hash.update(chunk);
       byteCount += chunk.byteLength;
+      // oxlint-disable-next-line unicorn/prefer-type-error -- Keep the existing Error class at this boundary.
       if (!Number.isSafeInteger(byteCount)) throw new Error('Backup content is too large.');
     }
-    const contentHash = `sha256:${hash.digest('hex')}`;
-    if (byteCount !== reference.byteCount || contentHash !== reference.contentHash) {
+    const computedContentHash = `sha256:${hash.digest('hex')}`;
+    if (byteCount !== reference.byteCount || computedContentHash !== reference.contentHash) {
       throw new Error('Referenced content failed backup verification.');
     }
   }

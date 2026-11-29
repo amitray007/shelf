@@ -172,7 +172,9 @@ async function withRecordLock<T>(path: string, operation: () => Promise<T>): Pro
           retryable: true,
         });
       }
-      await new Promise((resolve) => setTimeout(resolve, LOCK_RETRY_MS));
+      await new Promise((resolve) => {
+        setTimeout(resolve, LOCK_RETRY_MS);
+      });
       continue;
     }
 

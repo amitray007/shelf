@@ -19,7 +19,7 @@
   ],
   "scripts": {
     "build": "tsc -b",
-    "openapi:generate": "pnpm build && node dist/generate-openapi.js && pnpm exec biome format --write openapi/v1.json",
+    "openapi:generate": "pnpm build && node dist/generate-openapi.js && pnpm exec oxfmt openapi/v1.json",
     "test:streaming-memory": "pnpm build && node test/streaming-memory.mjs",
     "typecheck": "tsc -b"
   },

@@ -1,5 +1,3 @@
-// biome-ignore-all lint/a11y/noNoninteractiveTabindex: Scrollable previews must be keyboard reachable.
-
 import { Button } from '@cloudflare/kumo/components/button';
 import { DownloadSimpleIcon } from '@phosphor-icons/react/DownloadSimple';
 import { type ReactNode, useEffect, useMemo } from 'react';
@@ -148,6 +146,7 @@ export function ArtifactFileView({
       <section
         aria-label="Artifact document preview"
         className="artifact-surface artifact-document"
+        // oxlint-disable-next-line jsx-a11y/no-noninteractive-tabindex -- Keyboard users need to focus and scroll this preview region.
         tabIndex={0}
       >
         <MarkdownView source={source} />

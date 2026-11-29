@@ -21,7 +21,7 @@ const { canonicalFolderManifest, validateFolderManifestInput } = await import(
 const sampleArgument = process.argv.find((value) => value.startsWith('--samples='));
 const samples =
   sampleArgument === undefined ? 9 : Number(sampleArgument.slice('--samples='.length));
-assert(Number.isInteger(samples) && samples > 0, '--samples must be a positive integer');
+assert.ok(Number.isInteger(samples) && samples > 0, '--samples must be a positive integer');
 const iterations = 1_000;
 
 async function measure(run) {
@@ -231,9 +231,8 @@ async function manifest() {
 async function rendererBenchmarks() {
   const { createCoreHtmlResolver } = await import(`../apps/renderer/dist/resolver${suffix}.js`);
   const { rewritePublicPreviewReferences } = await import('../apps/renderer/dist/folder-assets.js');
-  const { rendererFolderDependencies, rendererStoredShare, rendererIds } = await import(
-    '../apps/renderer/test/support/renderer-dependencies.ts'
-  );
+  const { rendererFolderDependencies, rendererStoredShare, rendererIds } =
+    await import('../apps/renderer/test/support/renderer-dependencies.ts');
   const authority = { type: 'public', publicCode: rendererIds.publicCode };
   for (const size of [1024 * 1024, 10 * 1024 * 1024]) {
     const bytes = new TextEncoder().encode(`<p>Synthetic</p>${'x'.repeat(size - 16)}`);
@@ -326,8 +325,8 @@ async function rendererBenchmarks() {
       publicCode: authority.publicCode,
       sessionPath: '/f/synthetic.signature/',
     });
-    assert(result.includes('src="/f/synthetic.signature/image.png"'));
-    assert(!result.includes(prefix));
+    assert.ok(result.includes('src="/f/synthetic.signature/image.png"'));
+    assert.ok(!result.includes(prefix));
   });
   console.log(
     JSON.stringify({

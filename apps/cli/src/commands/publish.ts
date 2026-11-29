@@ -44,8 +44,8 @@ export function publisherMetadata(options: PublisherMetadataOptions): PublisherM
   const metadata: PublisherMetadata = {};
   for (const entry of entries) {
     const separator = entry.indexOf('=');
-    const key = separator < 0 ? '' : entry.slice(0, separator);
-    const value = separator < 0 ? '' : entry.slice(separator + 1);
+    const key = separator === -1 ? '' : entry.slice(0, separator);
+    const value = separator === -1 ? '' : entry.slice(separator + 1);
     if (key.length === 0) throw usageFailure('Publisher metadata must use key=value syntax.');
     if (key.length > PUBLISHER_METADATA_LIMITS.maxKeyLength) {
       throw usageFailure('A publisher metadata key is too long.');

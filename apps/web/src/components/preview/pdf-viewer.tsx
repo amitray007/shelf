@@ -1,5 +1,3 @@
-// biome-ignore-all lint/a11y/noNoninteractiveTabindex: The PDF surface exposes keyboard shortcuts from its focusable region.
-
 import { ArrowsInIcon } from '@phosphor-icons/react/ArrowsIn';
 import { CaretLeftIcon } from '@phosphor-icons/react/CaretLeft';
 import { CaretRightIcon } from '@phosphor-icons/react/CaretRight';
@@ -214,6 +212,7 @@ export function PdfViewer({
   useEffect(() => {
     const persistedZoom = readPersistedZoom();
     if (persistedZoom === undefined) return;
+    // oxlint-disable-next-line react/set-state-in-effect -- Apply zoom from the stored preference when that preference arrives.
     setZoom(persistedZoom);
     setRenderedZoom(persistedZoom);
     setFitWidth(false);
@@ -227,6 +226,7 @@ export function PdfViewer({
     documentRef.current = null;
     if (previousDocument?.destroy !== undefined) void previousDocument.destroy();
     if (adapter === undefined) {
+      // oxlint-disable-next-line react/set-state-in-effect -- Update the viewer state when the adapter or source changes.
       setLoading(false);
       setErrorMessage('PDF.js is not configured for this viewer.');
       setPageCount(0);
@@ -249,12 +249,14 @@ export function PdfViewer({
       .then((document) => {
         if (disposed) {
           if (document.destroy !== undefined) void document.destroy();
-          return;
+          return undefined;
         }
         documentRef.current = document;
         setPageCount(document.numPages);
         setPageNumber(1);
         setLoading(false);
+
+        return undefined;
       })
       .catch((error: unknown) => {
         if (disposed) return;
@@ -273,6 +275,7 @@ export function PdfViewer({
         void loadingTask.destroy?.();
       }
     };
+    // oxlint-disable-next-line react/exhaustive-effect-dependencies -- The retry token explicitly restarts the preview request.
   }, [adapter, reloadToken, sourceValue]);
 
   const renderPage = useCallback(async () => {
@@ -301,6 +304,7 @@ export function PdfViewer({
         : clampZoom(zoom);
       const viewport = page.getViewport({ scale: nextZoom });
       const context = canvas.getContext('2d');
+      // oxlint-disable-next-line react/todo -- The existing throw routes canvas initialization failure through the PDF error handler.
       if (context === null) throw new Error('The browser could not create a PDF canvas.');
 
       canvas.width = Math.ceil(viewport.width * pixelRatio);
@@ -313,7 +317,6 @@ export function PdfViewer({
       renderTaskRef.current = renderTask;
       setRenderedZoom(nextZoom);
       await renderTask.promise;
-      if (renderVersion !== renderVersionRef.current) return;
     } catch (error: unknown) {
       if (renderVersion !== renderVersionRef.current) return;
       lastRequestKeyRef.current = undefined;
@@ -322,6 +325,7 @@ export function PdfViewer({
           error instanceof Error ? error.message : 'The PDF page could not be rendered.',
         );
       }
+      // oxlint-disable-next-line react/todo -- Keep the cleanup and error propagation of this try/finally block.
     } finally {
       if (renderVersion === renderVersionRef.current) setRendering(false);
     }
@@ -416,11 +420,13 @@ export function PdfViewer({
   const currentZoom = fitWidth ? renderedZoom : zoom;
 
   return (
+    // oxlint-disable-next-line jsx-a11y/no-noninteractive-element-interactions -- The region handles focus or keyboard events for its existing controls.
     <section
       aria-label={title}
       aria-busy={loading || rendering}
       className={viewerClassName}
       onKeyDown={onKeyDown}
+      // oxlint-disable-next-line jsx-a11y/no-noninteractive-tabindex -- Keyboard users need to focus and scroll this preview region.
       tabIndex={0}
     >
       <ViewerToolbarContent>
@@ -488,6 +494,7 @@ export function PdfViewer({
         </header>
       </ViewerToolbarContent>
 
+      {/* oxlint-disable-next-line jsx-a11y/prefer-tag-over-role -- Keep the existing live region and its layout without native output element behavior. */}
       <div className="pdf-viewer-status" aria-live="polite" role="status">
         {loading && (
           <>
@@ -519,6 +526,7 @@ export function PdfViewer({
           aria-label={`${pageStatus} of ${title}`}
           className="pdf-viewer-canvas"
           ref={canvasRef}
+          // oxlint-disable-next-line jsx-a11y/prefer-tag-over-role -- The labelled graphic contains rendered content that an img element cannot contain.
           role="img"
         />
       </div>

@@ -101,6 +101,7 @@ export function useViewerReview(
       } catch (cause) {
         if (signal?.aborted) return;
         setError(messageForError(cause));
+        // oxlint-disable-next-line react/todo -- Keep the cleanup and error propagation of this try/finally block.
       } finally {
         if (!signal?.aborted) setLoading(false);
       }
@@ -127,6 +128,7 @@ export function useViewerReview(
       setNextCursor(value.nextCursor);
     } catch (cause) {
       setError(messageForError(cause));
+      // oxlint-disable-next-line react/todo -- Keep the cleanup and error propagation of this try/finally block.
     } finally {
       setLoadingOlder(false);
     }
@@ -134,6 +136,7 @@ export function useViewerReview(
 
   useEffect(() => {
     const controller = new AbortController();
+    // oxlint-disable-next-line react/set-state-in-effect -- Refresh the thread list for the current share and cancel it on cleanup.
     void refresh(controller.signal);
     return () => controller.abort();
   }, [refresh]);
@@ -183,6 +186,7 @@ export function useViewerReview(
         }
         setError(messageForError(cause));
         throw cause;
+        // oxlint-disable-next-line react/todo -- Keep the cleanup and error propagation of this try/finally block.
       } finally {
         setSaving(false);
       }
@@ -263,6 +267,7 @@ export function useViewerReview(
     } catch (cause) {
       setError(messageForError(cause));
       throw cause;
+      // oxlint-disable-next-line react/todo -- Keep the cleanup and error propagation of this try/finally block.
     } finally {
       setSaving(false);
     }

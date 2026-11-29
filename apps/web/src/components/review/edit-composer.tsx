@@ -43,6 +43,7 @@ export function ReviewEditComposer({
   const submit = async () => {
     if (body.trim() === '' || pending || disabled) return;
     setPending(true);
+    // oxlint-disable-next-line react/todo -- Keep the cleanup and error propagation of this try/finally block.
     try {
       await onSubmit(body.trim());
     } finally {

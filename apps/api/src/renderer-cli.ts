@@ -25,16 +25,20 @@ export interface RendererCliRuntime {
 }
 
 export async function runShelfRenderer(
-  runtime: RendererCliRuntime = {
-    env: process.env,
-    stdout: (chunk) => process.stdout.write(chunk),
-    stderr: (chunk) => process.stderr.write(chunk),
-    onSignal: (signal, listener) => process.once(signal, listener),
-    setExitCode: (code) => {
-      process.exitCode = code;
-    },
-  },
+  providedRuntime: RendererCliRuntime | undefined = undefined,
 ): Promise<number> {
+  const runtime: RendererCliRuntime =
+    providedRuntime === undefined
+      ? {
+          env: process.env,
+          stdout: (chunk) => process.stdout.write(chunk),
+          stderr: (chunk) => process.stderr.write(chunk),
+          onSignal: (signal, listener) => process.once(signal, listener),
+          setExitCode: (code) => {
+            process.exitCode = code;
+          },
+        }
+      : providedRuntime;
   let renderer: RendererRuntime | undefined;
   let closePersistence: (() => Promise<void>) | undefined;
   try {
@@ -74,6 +78,7 @@ export async function runShelfRenderer(
     const stop = () => {
       if (stopping) return;
       stopping = true;
+      // oxlint-disable-next-line promise/prefer-catch -- The rejection handler must run only when the original promise rejects.
       void activeRenderer.close().then(
         () => runtime.setExitCode(0),
         () => {

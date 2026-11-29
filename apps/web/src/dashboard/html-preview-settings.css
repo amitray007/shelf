@@ -40,7 +40,7 @@
   background: var(--canvas);
   color: var(--text);
   font:
-    450 13px / 1.5 "Geist Mono Variable",
+    450 13px / 1.5 'Geist Mono Variable',
     ui-monospace,
     monospace;
 }

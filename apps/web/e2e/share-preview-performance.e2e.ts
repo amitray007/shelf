@@ -49,8 +49,8 @@ const entries = Object.entries(images).map(([path, bytes]) => ({
 
 async function installLayoutShiftObserver(page: Page) {
   await page.addInitScript(() => {
-    const entries: { readonly value: number }[] = [];
-    Reflect.set(window, '__shelfLayoutShifts', entries);
+    const directoryEntries: { readonly value: number }[] = [];
+    Reflect.set(window, '__shelfLayoutShifts', directoryEntries);
     try {
       new PerformanceObserver((list) => {
         for (const entry of list.getEntries()) {
@@ -59,7 +59,7 @@ async function installLayoutShiftObserver(page: Page) {
             readonly value?: number;
           };
           if (!shift.hadRecentInput && shift.value !== undefined)
-            entries.push({ value: shift.value });
+            directoryEntries.push({ value: shift.value });
         }
       }).observe({ buffered: true, type: 'layout-shift' });
     } catch {
@@ -70,8 +70,8 @@ async function installLayoutShiftObserver(page: Page) {
 
 async function resetLayoutShiftEntries(page: Page) {
   await page.evaluate(() => {
-    const entries = Reflect.get(window, '__shelfLayoutShifts');
-    if (Array.isArray(entries)) entries.length = 0;
+    const directoryEntries = Reflect.get(window, '__shelfLayoutShifts');
+    if (Array.isArray(directoryEntries)) directoryEntries.length = 0;
   });
 }
 
@@ -255,7 +255,10 @@ test('a shared folder opens before its first tree page finishes', async ({ page,
     await expect(page.getByRole('region', { name: 'Artifact document preview' })).toBeVisible();
     await expect(page.locator('.file-view-content')).toHaveCSS('animation-name', 'none');
     await page.evaluate(
-      () => new Promise((resolve) => requestAnimationFrame(() => requestAnimationFrame(resolve))),
+      () =>
+        new Promise((resolve) => {
+          requestAnimationFrame(() => requestAnimationFrame(resolve));
+        }),
     );
     expect(await layoutShiftEntries(page)).toEqual([]);
   } finally {
@@ -268,11 +271,7 @@ test('a failed initial folder request exposes Retry without opening the sidebar'
 }) => {
   let fail = true;
   await page.route(`**/api/v1/public/shares/${folderShareId}/tree`, async (route) => {
-    if (fail) {
-      await route.abort('failed');
-    } else {
-      await route.continue();
-    }
+    await (fail ? route.abort('failed') : route.continue());
   });
   await page.goto(`/s/${folderShareId}#${shareSecret}`);
   const listing = page.getByRole('region', { name: 'Folder files' });
@@ -327,10 +326,10 @@ test('folder images reuse bytes and fit the available viewport with details open
     await expect(page.locator('.file-view-content')).toHaveCSS('animation-name', 'none');
     const fit = async () =>
       image.evaluate((element) => {
-        const image = element as HTMLImageElement;
-        const surface = image.closest('.artifact-image');
+        const imageElement = element as HTMLImageElement;
+        const surface = imageElement.closest('.artifact-image');
         if (surface === null) throw new Error('Missing image surface');
-        const bounds = image.getBoundingClientRect();
+        const bounds = imageElement.getBoundingClientRect();
         const area = surface.getBoundingClientRect();
         return {
           horizontalOverflow: surface.scrollWidth - surface.clientWidth,
@@ -343,7 +342,7 @@ test('folder images reuse bytes and fit the available viewport with details open
           centeredX: Math.abs(bounds.left + bounds.width / 2 - area.left - area.width / 2),
           centeredY: Math.abs(bounds.top + bounds.height / 2 - area.top - area.height / 2),
           ratio: bounds.width / bounds.height,
-          originalRatio: image.naturalWidth / image.naturalHeight,
+          originalRatio: imageElement.naturalWidth / imageElement.naturalHeight,
         };
       });
     for (let state = 0; state < 2; state += 1) {
@@ -354,8 +353,7 @@ test('folder images reuse bytes and fit the available viewport with details open
       expect(metrics.centeredX).toBeLessThanOrEqual(1);
       expect(metrics.centeredY).toBeLessThanOrEqual(1);
       expect(metrics.ratio).toBeCloseTo(metrics.originalRatio, 2);
-      if (state === 0) await openArtifactDetails(page);
-      else await closeArtifactDetails(page);
+      await (state === 0 ? openArtifactDetails(page) : closeArtifactDetails(page));
     }
     await page.getByRole('button', { name: 'Zoom image in', exact: true }).click();
     await expect(page.getByLabel('Image zoom', { exact: true })).toHaveText('100%');

@@ -46,6 +46,7 @@ export function HtmlPreviewSettingsPage() {
           ? caught.message
           : 'Shelf could not save trusted asset sources. Try again.',
       );
+      // oxlint-disable-next-line react/todo -- Keep the cleanup and error propagation of this try/finally block.
     } finally {
       setPending(false);
     }
@@ -104,6 +105,7 @@ export function HtmlPreviewSettingsPage() {
           <Button disabled={!dirty || pending} onClick={() => void save()} type="button">
             {pending ? 'Saving…' : 'Save'}
           </Button>
+          {/* oxlint-disable-next-line jsx-a11y/prefer-tag-over-role -- Keep the existing live region and its layout without native output element behavior. */}
           {dirty && !pending ? <span role="status">Unsaved changes</span> : null}
         </div>
         {error === undefined ? null : (
@@ -116,6 +118,7 @@ export function HtmlPreviewSettingsPage() {
           </p>
         )}
         {success === undefined ? null : (
+          // oxlint-disable-next-line jsx-a11y/prefer-tag-over-role -- Keep the existing live region and its layout without native output element behavior.
           <p className="html-preview-settings-success" role="status">
             {success}
           </p>
