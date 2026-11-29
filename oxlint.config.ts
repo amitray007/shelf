@@ -5,6 +5,13 @@ export default defineConfig({
   env: core.env,
   extends: [core],
   ignorePatterns: core.ignorePatterns,
+  overrides: [
+    {
+      // Package entry points are intentional public barrels.
+      files: ['packages/*/src/index.ts', 'apps/*/src/index.ts'],
+      rules: { 'oxc/no-barrel-file': 'off' },
+    },
+  ],
   rules: {
     // Off: conflicts with an established Shelf convention or is style-only; the codebase follows the opposite pattern consistently.
     'eslint/curly': 'off',
