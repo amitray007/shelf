@@ -19,17 +19,13 @@ import type { YjsAgentSessionInput } from '../engines/yjs/agent.js';
 
 const emptyBlocks: JSONContent[] = [{ type: 'paragraph' }];
 
-type RunAgentSession = (
-  input: YjsAgentSessionInput,
-) => Promise<import('@shelf/core').LiveEditOperation>;
-
 type SlotFields = (slot: string) => ReadonlySet<string> | undefined;
 
 function invalid(message: string): never {
   throw new ShelfCoreError('INVALID_REQUEST', message, { retryable: false });
 }
 
-function blocks(value: unknown, slotFields: SlotFields): JSONContent[] {
+function blocks(value: unknown): JSONContent[] {
   const input = typeof value === 'string' ? parseSlideMarkdown(value) : value;
   if (!Array.isArray(input)) return invalid('Supply slide content as Markdown or block JSON.');
   const schema = liveSlidesSchema();
@@ -39,17 +35,8 @@ function blocks(value: unknown, slotFields: SlotFields): JSONContent[] {
       content: input.length ? input : emptyBlocks,
     });
     slide.check();
-    let valid = true;
-    slide.descendants((node) => {
-      if (node.type.name !== 'chart') return;
-      const slot: unknown = node.attrs.slot;
-      const fields = typeof slot === 'string' ? slotFields(slot) : undefined;
-      if (!fields || !validateSlideChart(node.attrs.spec, fields)) valid = false;
-    });
-    if (!valid) return invalid('A chart must use fields from its declared data slot.');
     return (slide.toJSON() as JSONContent).content ?? emptyBlocks;
-  } catch (error) {
-    if (error instanceof ShelfCoreError) throw error;
+  } catch {
     return invalid('The slide contains invalid blocks.');
   }
 }
@@ -66,7 +53,7 @@ type SlideOperation =
   | { kind: 'deleteSlide'; id: string }
   | { kind: 'moveSlide'; id: string; after: string | null };
 
-function parseOperation(input: LiveSlidesOperation, slotFields: SlotFields): SlideOperation {
+function parseOperation(input: LiveSlidesOperation): SlideOperation {
   const { op: kind, slideId: id } = input;
   if (!slideIdPattern.test(id)) return invalid('Supply a valid slide ID.');
   if (kind === 'deleteSlide') return { kind, id };
@@ -76,10 +63,22 @@ function parseOperation(input: LiveSlidesOperation, slotFields: SlotFields): Sli
   if (kind === 'moveSlide') return { kind, id, after };
   const { layout, content: rawContent } = input.slide;
   if (layout !== undefined && !isSlideLayout(layout)) return invalid('Unknown slide layout.');
-  const content = rawContent === undefined ? undefined : blocks(rawContent, slotFields);
+  const content = rawContent === undefined ? undefined : blocks(rawContent);
   if (kind === 'updateSlide' && layout === undefined && content === undefined)
     return invalid('Supply a layout or content to update.');
   return { kind, id, after, layout, content };
+}
+
+function validateCharts(nodes: readonly JSONContent[], slotFields: SlotFields) {
+  for (const node of nodes) {
+    if (node.type === 'chart') {
+      const slot: unknown = node.attrs?.slot;
+      const fields = typeof slot === 'string' ? slotFields(slot) : undefined;
+      if (!fields || !validateSlideChart(node.attrs?.spec, fields))
+        invalid('A chart must use fields from its declared data slot.');
+    }
+    if (node.content) validateCharts(node.content, slotFields);
+  }
 }
 
 function toYjs(node: JSONContent): Y.XmlElement | Y.XmlText {
@@ -143,51 +142,36 @@ function insertSlide(document: Y.Doc, operation: SlideEdit) {
   deck(document).insert(position(document, operation.after), [element]);
 }
 
-function signature(node: Y.XmlElement): string {
-  return JSON.stringify([node.getAttributes(), node.toString()]);
+function expected(document: Y.Doc, operation: SlideOperation): string {
+  const slide = target(document, operation.id);
+  return createHash('sha256')
+    .update(JSON.stringify(slide ? [slide.getAttributes(), slide.toString()] : null, sortKeys))
+    .digest('hex');
 }
 
-function stepFor(operation: SlideOperation): YjsAgentStep {
-  const { id } = operation;
-  let baseline: string | undefined;
-  return {
-    cursor(document) {
-      const slide = target(document, id);
-      if (slide) baseline = signature(slide);
-      if (operation.kind === 'addSlide') {
-        return cursor(target(document, operation.after ?? '') ?? deck(document));
-      }
-      return cursor(slide);
-    },
-    matches(document) {
-      const slide = target(document, id);
-      if (operation.kind === 'addSlide')
-        return slide === undefined && position(document, operation.after) >= 0;
-      return (
-        slide !== undefined &&
-        (baseline === undefined || signature(slide) === baseline) &&
-        (operation.kind !== 'moveSlide' || position(document, operation.after) >= 0)
-      );
-    },
-    apply(document) {
-      if (operation.kind === 'addSlide') {
-        insertSlide(document, operation);
-        return;
-      }
-      const slide = target(document, id);
-      if (!slide) return;
-      if (operation.kind === 'updateSlide') {
-        if (operation.layout !== undefined) slide.setAttribute('layout', operation.layout);
-        if (operation.content !== undefined) replaceBlocks(slide, operation.content);
-        return;
-      }
-      const fragment = deck(document);
-      const copy = slide.clone();
-      fragment.delete(slides(document).indexOf(slide), 1);
-      if (operation.kind === 'moveSlide')
-        fragment.insert(position(document, operation.after), [copy]);
-    },
-  };
+function canApply(document: Y.Doc, operation: SlideOperation): boolean {
+  const exists = target(document, operation.id) !== undefined;
+  if (operation.kind === 'addSlide') return !exists && position(document, operation.after) >= 0;
+  return exists && (operation.kind !== 'moveSlide' || position(document, operation.after) >= 0);
+}
+
+function applySlideOperation(document: Y.Doc, operation: SlideOperation) {
+  if (operation.kind === 'addSlide') {
+    insertSlide(document, operation);
+    return;
+  }
+  const slide = target(document, operation.id);
+  if (!slide) return;
+  if (operation.kind === 'updateSlide') {
+    if (operation.layout !== undefined) slide.setAttribute('layout', operation.layout);
+    if (operation.content !== undefined) replaceBlocks(slide, operation.content);
+    return;
+  }
+  const fragment = deck(document);
+  const copy = operation.kind === 'moveSlide' ? slide.clone() : undefined;
+  fragment.delete(slides(document).indexOf(slide), 1);
+  if (operation.kind === 'moveSlide' && copy)
+    fragment.insert(position(document, operation.after), [copy]);
 }
 
 function sortKeys(_key: string, value: unknown): unknown {
@@ -203,17 +187,41 @@ function sortKeys(_key: string, value: unknown): unknown {
   );
 }
 
-export function runSlidesOperation(
-  runAgentSession: RunAgentSession,
-  session: Omit<YjsAgentSessionInput, 'steps' | 'requestHash'>,
+export function prepareSlidesOperations(
   operations: readonly LiveSlidesOperation[],
-  slotFields: SlotFields,
+  status: YjsAgentSessionInput['status'] | undefined,
 ) {
-  return runAgentSession({
-    ...session,
-    requestHash: `sha256:${createHash('sha256')
-      .update(JSON.stringify({ operations, status: session.status }, sortKeys))
-      .digest('hex')}`,
-    steps: operations.map((operation) => stepFor(parseOperation(operation, slotFields))),
-  });
+  const parsed = operations.map(parseOperation);
+  const requestHash = createHash('sha256')
+    .update(JSON.stringify({ operations, status }, sortKeys))
+    .digest('hex');
+  return {
+    requestHash,
+    plan(document: Y.Doc, slotFields: SlotFields) {
+      return parsed.map((operation) => {
+        if ('content' in operation && operation.content)
+          validateCharts(operation.content, slotFields);
+        if (!canApply(document, operation))
+          return invalid('A slide ID or its destination is unavailable.');
+        const hash = expected(document, operation);
+        applySlideOperation(document, operation);
+        return hash;
+      });
+    },
+    steps(plan: readonly string[]): YjsAgentStep[] {
+      return parsed.map((operation, index) => ({
+        cursor(document) {
+          return operation.kind === 'addSlide'
+            ? cursor(target(document, operation.after ?? '') ?? deck(document))
+            : cursor(target(document, operation.id));
+        },
+        matches(document) {
+          return canApply(document, operation) && expected(document, operation) === plan[index];
+        },
+        apply(document) {
+          applySlideOperation(document, operation);
+        },
+      }));
+    },
+  };
 }

@@ -1,30 +1,23 @@
-import type { LiveContentQuery, LiveEditRequest } from '@shelf/contracts';
-import { ShelfCoreError, type LiveRepositories, type LiveSettings } from '@shelf/core';
+import { ShelfCoreError, type LiveRepositories } from '@shelf/core';
 import { slideChartSlots, slideRecord } from '@shelf/core/live/slides';
 
+import { withCommittedDocument } from '../content/doc.js';
+import type { LiveContentAdapter } from '../content/registry.js';
 import type { YjsAgentSessionInput } from '../engines/yjs/agent.js';
 import { readSlidesContent } from './content.js';
-import { runSlidesOperation } from './operations.js';
-
-interface SlideEditContext {
-  settings: LiveSettings;
-  actorId: string;
-  signal: AbortSignal;
-  actorName(): Promise<string>;
-  mintTicket(): Promise<string>;
-}
+import { prepareSlidesOperations } from './operations.js';
 
 export function createSlidesAdapter(options: {
   repositories: LiveRepositories;
   runAgentSession(input: YjsAgentSessionInput): Promise<import('@shelf/core').LiveEditOperation>;
   origin: string;
   loopbackUrl(): string;
-}) {
+}): LiveContentAdapter {
   return {
-    read(settings: LiveSettings, format: NonNullable<LiveContentQuery['format']>) {
+    read(settings, format) {
       return readSlidesContent(options.repositories, settings, format);
     },
-    async edit(context: SlideEditContext, request: LiveEditRequest) {
+    async edit(context, request) {
       if (request.liveType !== 'slides' || request.idempotencyKey === undefined)
         throw new ShelfCoreError('INVALID_REQUEST', 'Slide edits require an idempotency key.', {
           retryable: false,
@@ -36,36 +29,61 @@ export function createSlidesAdapter(options: {
           return Array.isArray(content) ? slideChartSlots(content) : [];
         }),
       );
-      const fields = new Map<string, Set<string>>();
-      for (const slotName of slots) {
-        const slot = await options.repositories.getSlot({ artifactId, slotName });
-        if (slot)
-          fields.set(slotName, new Set(Object.keys(slideRecord(slot.schema.properties) ?? {})));
-      }
-      const { committedProgress } = await runSlidesOperation(
-        options.runAgentSession,
-        {
-          artifactId,
-          epoch,
-          actorId: context.actorId,
-          idempotencyKey: request.idempotencyKey,
-          name: await context.actorName(),
-          status: request.status ?? 'Editing the deck',
-          origin: options.origin,
-          loopbackUrl: options.loopbackUrl(),
-          mintTicket: context.mintTicket,
-          signal: context.signal,
-        },
-        request.operations,
-        (slot) => fields.get(slot),
+      const operations = prepareSlidesOperations(request.operations, request.status);
+      const input = {
+        artifactId,
+        epoch,
+        actorId: context.actorId,
+        idempotencyKey: request.idempotencyKey,
+        requestHash: operations.requestHash,
+      };
+      const previous = await options.repositories.transaction(artifactId, (transaction) =>
+        transaction.beginOperation({
+          ...input,
+          async preparePlan() {
+            const fields = new Map<string, Set<string>>();
+            for (const slotName of slots) {
+              const slot = await transaction.getSlot({ artifactId, slotName });
+              if (slot)
+                fields.set(
+                  slotName,
+                  new Set(Object.keys(slideRecord(slot.schema.properties) ?? {})),
+                );
+            }
+            return withCommittedDocument(transaction, artifactId, (document) =>
+              operations.plan(document, (slot) => fields.get(slot)),
+            );
+          },
+        }),
       );
-      const committed = await options.repositories.readState(artifactId);
+      if (previous.status === 'conflict' || (previous.status === 'pending' && !previous.plan))
+        throw new ShelfCoreError(
+          'LIVE_EDIT_CONFLICT',
+          'The target slide changed during the edit.',
+          {
+            retryable: false,
+            committedProgress: previous.committedProgress,
+          },
+        );
+      const operation =
+        previous.status === 'complete'
+          ? previous
+          : await options.runAgentSession({
+              ...input,
+              steps: operations.steps(previous.plan ?? []),
+              name: await context.actorName(),
+              status: request.status ?? 'Editing the deck',
+              origin: options.origin,
+              loopbackUrl: options.loopbackUrl(),
+              mintTicket: context.mintTicket,
+              signal: context.signal,
+            });
       return {
         apiVersion: 'v1' as const,
         artifactId,
         epoch,
-        committedProgress,
-        committedSequence: committed?.state.epoch === epoch ? committed.state.committedSequence : 0,
+        committedProgress: operation.committedProgress,
+        committedSequence: operation.committedSequence ?? 0,
       };
     },
   };

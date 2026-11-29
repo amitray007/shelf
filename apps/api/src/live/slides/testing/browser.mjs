@@ -8,6 +8,8 @@ import {
 import { Doc, XmlElement, XmlText, encodeStateAsUpdate } from 'yjs';
 
 import { liveSlidesField } from '@shelf/core/live/slides';
+import { registerLiveArtifactRoutes } from '../../../../dist/live/artifacts.js';
+import { createLiveContentRegistry } from '../../../../dist/live/content/registry.js';
 import { createSlidesAdapter } from '../../../../dist/live/slides/adapter.js';
 import { createLiveEngineRegistry } from '../../../../dist/live/engines.js';
 import { createYjsEngine } from '../../../../dist/live/engines/yjs/index.js';
@@ -88,42 +90,52 @@ const engine = createYjsEngine({
 });
 engine.register(engines);
 registerErrorHandler(app);
-await registerLiveRoutes(
-  app,
-  {
-    authenticator: {
-      async authenticateLive(request) {
-        const actorId = request.headers['x-fixture-actor'];
-        if (typeof actorId !== 'string') return undefined;
-        return {
-          actorId,
-          id: actorId,
-          kind: actorId === 'Release bot' ? 'access-credential' : 'human-session',
-          installationId,
-          isActive: async () => true,
-        };
-      },
+const dependencies = {
+  authenticator: {
+    async authenticateLive(request) {
+      const actorId = request.headers['x-fixture-actor'];
+      if (typeof actorId !== 'string') return undefined;
+      return {
+        actorId,
+        id: actorId,
+        kind: actorId === 'Release bot' ? 'access-credential' : 'human-session',
+        installationId,
+        isActive: async () => true,
+      };
     },
-    authorizer: { authorize: async () => undefined },
-    shareRepository: {
-      async findShareByPublicCode(code) {
-        return code === selector ? share : undefined;
-      },
-    },
-  },
-  {
-    engines,
-    origin,
-    artifacts: {
-      async findActiveLiveArtifact(id) {
-        if (id !== artifactId) return undefined;
-        const settings = await repos.getSettings(id);
-        return settings && { ...settings, artifactId, installationId, workspaceId, engine: 'yjs' };
-      },
-      mayEdit: async () => true,
+    async authenticate(request) {
+      const authority = await this.authenticateLive(request);
+      if (!authority) return undefined;
+      return {
+        actorId: authority.actorId,
+        installationId,
+        authenticationMethod: authority.kind,
+      };
     },
   },
-);
+  authorizer: { authorize: async () => undefined },
+  revisionRepository: {
+    findArtifactIdentity: async (id) =>
+      id === artifactId ? { artifactId, installationId, workspaceId } : undefined,
+  },
+  shareRepository: {
+    async findShareByPublicCode(code) {
+      return code === selector ? share : undefined;
+    },
+  },
+};
+const liveRoutes = await registerLiveRoutes(app, dependencies, {
+  engines,
+  origin,
+  artifacts: {
+    async findActiveLiveArtifact(id) {
+      if (id !== artifactId) return undefined;
+      const settings = await repos.getSettings(id);
+      return settings && { ...settings, artifactId, installationId, workspaceId, engine: 'yjs' };
+    },
+    mayEdit: async () => true,
+  },
+});
 app.get('/health', async () => ({ ready: true }));
 app.get('/api/v1/dashboard/session', async () => ({
   apiVersion: 'v1',
@@ -149,45 +161,26 @@ async function restore(request) {
   return { epoch };
 }
 app.route({ method: 'POST', url: '/test/restore', handler: restore });
-const slides = createSlidesAdapter({
-  repositories: repos,
-  runAgentSession: engine.runAgentSession,
-  origin,
-  loopbackUrl: () => `${origin.replace('http:', 'ws:')}/api/v1/live/connect`,
-});
-
-app.route({
-  url: '/test/content',
-  method: 'GET',
-  async handler(request) {
-    return slides.read(await repos.getSettings(artifactId), request.query.format ?? 'json');
+const content = createLiveContentRegistry();
+content.register(
+  'slides',
+  createSlidesAdapter({
+    repositories: repos,
+    runAgentSession: engine.runAgentSession,
+    origin,
+    loopbackUrl: () => `${origin.replace('http:', 'ws:')}/api/v1/live/connect`,
+  }),
+);
+registerLiveArtifactRoutes(
+  app,
+  dependencies,
+  {
+    persistence: { repositories: repos },
+    content,
   },
-});
-
-app.route({
-  url: '/test/edit',
-  method: 'POST',
-  async handler(request) {
-    return slides.edit(
-      {
-        settings: await repos.getSettings(artifactId),
-        actorId: 'Release bot',
-        signal: new AbortController().signal,
-        actorName: async () => 'Release bot',
-        async mintTicket() {
-          const reply = await app.inject({
-            method: 'POST',
-            url: '/api/v1/live/tickets',
-            headers: { 'x-fixture-actor': 'Release bot' },
-            payload: { artifactId, engine: 'yjs', permission: 'edit' },
-          });
-          return reply.json().ticket;
-        },
-      },
-      request.body,
-    );
-  },
-});
+  false,
+  liveRoutes.mint,
+);
 
 const webRoot = join(import.meta.dirname, '../../../../../web/dist');
 await registerWebApp(app, { root: webRoot });

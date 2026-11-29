@@ -2,11 +2,15 @@ import { randomUUID } from 'node:crypto';
 import { readFile } from 'node:fs/promises';
 import { expect, test, type APIRequestContext } from '@playwright/test';
 
-const path = '/app/w/workspace/artifacts/art_0000000000000000000000/live';
+const artifactId = 'art_0000000000000000000000';
+const path = `/app/w/workspace/artifacts/${artifactId}/live`;
+const live = `/api/v1/live/artifacts/${artifactId}`;
+const agent = { 'x-fixture-actor': 'Release bot' };
 const visitorPath = '/test/share/SLIDEVISIT01';
 
 async function edit(request: APIRequestContext, idempotencyKey: string, operations: unknown) {
-  return request.post('/test/edit', {
+  return request.post(`${live}/edits`, {
+    headers: agent,
     data: { liveType: 'slides', idempotencyKey, operations, status: 'Preparing the deck' },
   });
 }
@@ -34,13 +38,15 @@ test('round-trips slide operations through the durable engine', async ({ request
   const replay = await edit(request, key, operations);
   expect(await replay.json()).toEqual(await first.json());
   const markdown = async () =>
-    (await (await request.get('/test/content?format=markdown')).json()).content;
+    (await (await request.get(`${live}/content?format=markdown`, { headers: agent })).json())
+      .content;
   expect(await markdown()).toBe('# Roadmap\n\n---\n\n# Overview');
-  const json = await (await request.get('/test/content')).json();
+  const json = await (await request.get(`${live}/content`, { headers: agent })).json();
   expect(json.content.content[1].attrs).toMatchObject({ slideId: 'summary', layout: 'title' });
   const removed = await edit(request, randomUUID(), [{ op: 'deleteSlide', slideId: 'b' }]);
   expect(removed.ok()).toBe(true);
   expect(await markdown()).toBe('# Overview');
+  expect(await (await edit(request, key, operations)).json()).toEqual(await first.json());
 });
 
 test('syncs two owners and a visitor with agent presence, reordering, and presentation', async ({

@@ -219,6 +219,7 @@ function Deck({
   const [exportError, setExportError] = useState(false);
   const pane = useRef<HTMLDialogElement>(null);
   const present = useRef<HTMLButtonElement>(null);
+  const exit = useRef<HTMLButtonElement>(null);
   const [toolbarHeight, setToolbarHeight] = useState(0);
   const selected = slides.find((slide) => slide.id === selection) ?? slides[0];
   const selectedId = selected?.id;
@@ -241,6 +242,7 @@ function Deck({
     if (!dialog || !selected) return;
     setPresenting(true);
     dialog.showModal();
+    exit.current?.focus();
     if (dialog.requestFullscreen) void dialog.requestFullscreen().catch(() => undefined);
   }
 
@@ -349,16 +351,20 @@ function Deck({
           </div>
         )}
         <div className="slides-present-controls">
-          <button type="button" onClick={() => advance(-1)} disabled={selected === slides[0]}>
+          <button type="button" onClick={() => advance(-1)} aria-disabled={selected === slides[0]}>
             Previous
           </button>
           <output>
             {slides.findIndex((slide) => slide.id === selectedId) + 1} / {slides.length}
           </output>
-          <button type="button" onClick={() => advance(1)} disabled={selected === slides.at(-1)}>
+          <button
+            type="button"
+            onClick={() => advance(1)}
+            aria-disabled={selected === slides.at(-1)}
+          >
             Next
           </button>
-          <button type="button" onClick={() => pane.current?.close()}>
+          <button type="button" ref={exit} onClick={() => pane.current?.close()}>
             Exit presentation
           </button>
         </div>

@@ -23,12 +23,12 @@
 }
 
 .slides-actions button:hover:not(:disabled),
-.slides-present-controls button:hover:not(:disabled) {
+.slides-present-controls button:hover:not([aria-disabled='true']) {
   border-color: var(--action-ink);
 }
 
 .slides-actions button:disabled,
-.slides-present-controls button:disabled {
+.slides-present-controls button[aria-disabled='true'] {
   color: var(--text-muted);
   opacity: 0.65;
 }
