@@ -13,6 +13,7 @@ import { Collaboration, isChangeOrigin } from '@tiptap/extension-collaboration';
 import { CollaborationCaret } from '@tiptap/extension-collaboration-caret';
 import type { Node as ProseMirrorNode } from '@tiptap/pm/model';
 import { Plugin, PluginKey, Selection } from '@tiptap/pm/state';
+import { Decoration, DecorationSet } from '@tiptap/pm/view';
 import { EditorContent, useEditor, useEditorState } from '@tiptap/react';
 import { useEffect, useEffectEvent, useLayoutEffect, useRef, useState } from 'react';
 import { createRoot } from 'react-dom/client';
@@ -70,6 +71,22 @@ const protectOtherSlides = Extension.create({
               | { id: string | undefined }
               | undefined;
             return selected === undefined ? previous : selected.id;
+          },
+        },
+        props: {
+          decorations(state) {
+            const slides = readSlides(state.doc);
+            const selected = activeSlide.getState(state) ?? slides[0]?.id;
+            return DecorationSet.create(
+              state.doc,
+              slides
+                .filter((slide) => slide.id !== selected)
+                .map((slide) =>
+                  Decoration.node(slide.position, slide.position + slide.node.nodeSize, {
+                    hidden: 'hidden',
+                  }),
+                ),
+            );
           },
         },
         filterTransaction(transaction, state) {
@@ -191,14 +208,17 @@ function Deck({
   editable: boolean;
   author: boolean;
 }) {
-  const doc = useEditorState({ editor, selector: ({ editor: current }) => current.state.doc });
+  const doc = useEditorState({
+    editor,
+    selector: ({ editor: current }) => current.state.doc,
+    equalityFn: Object.is,
+  });
   const slides = readSlides(doc);
   const [selection, setSelection] = useState<string>();
   const [presenting, setPresenting] = useState(false);
   const [exportError, setExportError] = useState(false);
   const pane = useRef<HTMLDialogElement>(null);
   const present = useRef<HTMLButtonElement>(null);
-  const canvas = useRef<HTMLDivElement>(null);
   const [toolbarHeight, setToolbarHeight] = useState(0);
   const selected = slides.find((slide) => slide.id === selection) ?? slides[0];
   const selectedId = selected?.id;
@@ -207,20 +227,6 @@ function Deck({
     editor.setEditable(editable && !presenting, false);
     if (author) editor.view.dom.setAttribute('aria-readonly', String(!editable || presenting));
   }, [author, editable, editor, presenting]);
-
-  useLayoutEffect(() => {
-    const surface = canvas.current;
-    if (!surface) return;
-    const showSelected = () => {
-      for (const slide of surface.querySelectorAll<HTMLElement>('.ProseMirror > .shelf-slide')) {
-        slide.hidden = slide.dataset.slideId !== selectedId;
-      }
-    };
-    showSelected();
-    const observer = new MutationObserver(showSelected);
-    observer.observe(surface, { childList: true, subtree: true });
-    return () => observer.disconnect();
-  }, [selectedId]);
 
   useLayoutEffect(() => {
     const transaction = editor.state.tr.setMeta(activeSlide, { id: selectedId });
@@ -321,7 +327,7 @@ function Deck({
           {editable && selected && <DocToolbar editor={editor} measure={setToolbarHeight} />}
           {!editable && author && <div aria-hidden style={{ blockSize: toolbarHeight }} />}
           {!selected && <p className="slides-empty">No slides yet.</p>}
-          <div ref={canvas} className="slides-canvas" hidden={!selected}>
+          <div className="slides-canvas" hidden={!selected}>
             <EditorContent editor={editor} />
           </div>
         </div>
