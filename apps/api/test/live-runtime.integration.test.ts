@@ -84,7 +84,7 @@ async function fetchStreamingRows(url: string, rows: object[]) {
     .spyOn(LocalContentStorage.prototype, 'read')
     .mockImplementation(async function (this: LocalContentStorage, content, options) {
       const bytes = await read.call(this, content, options);
-      if (content.byteCount !== byteCount) return bytes;
+      if (content.byteCount !== byteCount || options.signal === undefined) return bytes;
       return (async function* () {
         for await (const chunk of bytes) {
           paused = true;
