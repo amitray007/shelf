@@ -7,7 +7,7 @@ import {
 } from '@tldraw/sync-core';
 import { isShape, type TLRecord, type TLShape } from '@tldraw/tlschema';
 
-import { boardConflict, createShapeOrder, shapeId, stageOperations } from './operations.js';
+import { boardConflict, createBoardIndex, shapeId, stageOperations } from './operations.js';
 import { canonicalJson } from './snapshot.js';
 
 type Transaction = TLSyncStorageTransaction<TLRecord>;
@@ -55,7 +55,7 @@ export function boardStepOperation(
 function stageBoardAgentStep(
   tx: Transaction,
   step: BoardAgentStep,
-  order: ReturnType<typeof createShapeOrder>,
+  index: ReturnType<typeof createBoardIndex>,
   plannedIndex?: TLShape['index'],
 ) {
   const operation = 'operation' in step ? step.operation : undefined;
@@ -99,7 +99,7 @@ function stageBoardAgentStep(
       values: tx.values.bind(tx),
     },
     boardStepOperation(tx, step),
-    { order, ...(plannedIndex === undefined ? {} : { plannedIndex }) },
+    { index, ...(plannedIndex === undefined ? {} : { plannedIndex }) },
   );
   if ('deleteShape' in step) observe(shapeId(step.deleteShape));
   const hash = createHash('sha256')
@@ -111,9 +111,9 @@ function stageBoardAgentStep(
 export function planBoardAgentSteps(snapshot: RoomSnapshot, steps: readonly BoardAgentStep[]) {
   const staging = new InMemorySyncStorage<TLRecord>({ snapshot });
   return staging.transaction((tx) => {
-    const order = createShapeOrder(tx);
+    const index = createBoardIndex(tx);
     return steps.map((step) => {
-      const { hash, allocatedIndex } = stageBoardAgentStep(tx, step, order);
+      const { hash, allocatedIndex } = stageBoardAgentStep(tx, step, index);
       // Preserve the planned allocation when still free so a later reorder can compare it.
       return allocatedIndex === undefined ? hash : `${hash}:${allocatedIndex}`;
     });
@@ -126,13 +126,13 @@ export function stageBoardAgentBatch(
   plan: readonly string[] | undefined,
 ) {
   return storage.transaction((tx) => {
-    const order = createShapeOrder(tx);
-    const replays = steps.map((step, index) => {
-      const [expected, indexHint] = plan?.[index]?.split(':') ?? [];
+    const index = createBoardIndex(tx);
+    const replays = steps.map((step, stepIndex) => {
+      const [expected, indexHint] = plan?.[stepIndex]?.split(':') ?? [];
       const { hash, replay } = stageBoardAgentStep(
         tx,
         step,
-        order,
+        index,
         indexHint as TLShape['index'] | undefined,
       );
       if (hash !== expected) throw boardConflict('The board target changed during the edit.');

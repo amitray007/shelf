@@ -12,6 +12,7 @@ import {
   isShape,
   toRichText,
   type TLArrowShape,
+  type TLBindingId,
   type TLPageId,
   type TLRecord,
   type TLShape,
@@ -80,20 +81,44 @@ function requireShape(tx: Transaction, id: TLShapeId): TLShape {
   return shape;
 }
 
-export function createShapeOrder(tx: Pick<Transaction, 'values'>) {
+function indexRecord<Key, Id>(index: Map<Key, Set<Id>>, key: Key, id: Id, add: boolean) {
+  let ids = index.get(key);
+  if (add) {
+    if (ids === undefined) {
+      ids = new Set();
+      index.set(key, ids);
+    }
+    ids.add(id);
+  } else if (ids?.delete(id) && ids.size === 0) {
+    index.delete(key);
+  }
+}
+
+export function createBoardIndex(tx: Pick<Transaction, 'get' | 'values'>) {
   const tails = new Map<TLShape['parentId'], TLShape['index']>();
+  const children = new Map<TLShape['parentId'], Set<TLShapeId>>();
+  const bindings = new Map<TLShapeId, Set<TLBindingId>>();
   let page: TLPageId | undefined;
   let scanned = false;
-  function track({ parentId, index }: TLShape) {
-    const tail = tails.get(parentId);
-    if (tail === undefined || index > tail) tails.set(parentId, index);
+  function track(record: TLRecord | undefined, add: boolean) {
+    if (isShape(record)) {
+      const { parentId, index, id } = record;
+      indexRecord(children, parentId, id, add);
+      if (add) {
+        const tail = tails.get(parentId);
+        if (tail === undefined || index > tail) tails.set(parentId, index);
+      }
+    } else if (isBinding(record)) {
+      indexRecord(bindings, record.fromId, record.id, add);
+      indexRecord(bindings, record.toId, record.id, add);
+    }
   }
   function scan() {
     if (scanned) return;
     scanned = true;
     for (const record of tx.values()) {
       if (record.typeName === 'page') page ??= record.id;
-      if (isShape(record)) track(record);
+      track(record, true);
     }
   }
   return {
@@ -101,8 +126,18 @@ export function createShapeOrder(tx: Pick<Transaction, 'values'>) {
       scan();
       return page;
     },
-    track(shape: TLShape) {
-      if (scanned) track(shape);
+    replace(id: string, record?: TLRecord) {
+      if (!scanned) return;
+      track(tx.get(id), false);
+      track(record, true);
+    },
+    children(id: TLShapeId) {
+      scan();
+      return children.get(id) ?? [];
+    },
+    bindings(id: TLShapeId) {
+      scan();
+      return bindings.get(id) ?? [];
     },
     // Keep indexes allocated during this transaction when an earlier sibling moves away.
     nextIndex(parentId: TLShape['parentId'], plannedIndex?: TLShape['index']) {
@@ -143,12 +178,12 @@ function putShape(tx: Transaction, shape: TLShape): void {
 function createShape(
   tx: Transaction,
   { shapeId: id, shape }: ShapeInput,
-  order: ReturnType<typeof createShapeOrder>,
+  index: ReturnType<typeof createBoardIndex>,
   plannedIndex?: TLShape['index'],
 ): void {
   const key = shapeId(id);
   if (tx.get(key) !== undefined) throw boardConflict('The shape already exists.');
-  const parentId = shape.parentId ?? order.page;
+  const parentId = shape.parentId ?? index.page;
   if (typeof parentId !== 'string') throw invalidShape();
   putShape(tx, {
     x: 0,
@@ -157,7 +192,7 @@ function createShape(
     opacity: 1,
     isLocked: false,
     meta: {},
-    index: order.nextIndex(parentId as TLShape['parentId'], plannedIndex),
+    index: index.nextIndex(parentId as TLShape['parentId'], plannedIndex),
     ...shape,
     id: key,
     typeName: 'shape',
@@ -183,28 +218,23 @@ function updateShape(tx: Transaction, { shapeId: id, shape }: ShapeInput): void 
   } as TLShape);
 }
 
-function deleteShapes(tx: Transaction, ids: readonly string[]): void {
+function deleteShapes(
+  tx: Transaction,
+  ids: readonly string[],
+  index: ReturnType<typeof createBoardIndex>,
+): void {
   const deleted = new Set(ids.map((id) => requireShape(tx, shapeId(id)).id));
-  const records = [...tx.values()];
-  const children = new Map<string, TLShapeId[]>();
-  for (const shape of records.filter(isShape)) {
-    const siblings = children.get(shape.parentId) ?? [];
-    siblings.push(shape.id);
-    children.set(shape.parentId, siblings);
-  }
   for (const id of deleted) {
-    for (const child of children.get(id) ?? []) deleted.add(child);
+    for (const child of index.children(id)) deleted.add(child);
     tx.delete(id);
-  }
-  for (const record of records.filter(isBinding)) {
-    if (deleted.has(record.fromId) || deleted.has(record.toId)) tx.delete(record.id);
+    for (const binding of index.bindings(id)) tx.delete(binding);
   }
 }
 
 function connect(
   tx: Transaction,
   operation: Extract<LiveBoardOperation, { op: 'connect' }>,
-  order: ReturnType<typeof createShapeOrder>,
+  index: ReturnType<typeof createBoardIndex>,
   plannedIndex?: TLShape['index'],
 ): void {
   const from = requireShape(tx, shapeId(operation.fromShapeId));
@@ -239,7 +269,7 @@ function connect(
       shapeId: key,
       shape: { type: 'arrow', parentId: start.pageId, x: start.x, y: start.y, props },
     },
-    order,
+    index,
     plannedIndex,
   );
   for (const [terminal, target] of [
@@ -271,14 +301,14 @@ function connect(
 function applyOperations(
   tx: Transaction,
   operations: readonly LiveBoardOperation[],
-  order: ReturnType<typeof createShapeOrder>,
+  index: ReturnType<typeof createBoardIndex>,
   move?: (position: ReturnType<typeof pagePosition>) => void,
   plannedIndex?: TLShape['index'],
 ): void {
   for (const operation of operations) {
     switch (operation.op) {
       case 'createShapes':
-        for (const shape of operation.shapes) createShape(tx, shape, order, plannedIndex);
+        for (const shape of operation.shapes) createShape(tx, shape, index, plannedIndex);
         break;
       case 'updateShapes':
         for (const shape of operation.shapes) updateShape(tx, shape);
@@ -288,10 +318,10 @@ function applyOperations(
           for (const id of operation.shapeIds)
             move(pagePosition(tx, requireShape(tx, shapeId(id))));
         }
-        deleteShapes(tx, operation.shapeIds);
+        deleteShapes(tx, operation.shapeIds, index);
         break;
       case 'connect':
-        connect(tx, operation, order, plannedIndex);
+        connect(tx, operation, index, plannedIndex);
         break;
       // no default
     }
@@ -303,11 +333,11 @@ export function stageOperations(
   operations: readonly LiveBoardOperation[],
   {
     move,
-    order = createShapeOrder(tx),
+    index = createBoardIndex(tx),
     plannedIndex,
   }: {
     move?: (position: ReturnType<typeof pagePosition>) => void;
-    order?: ReturnType<typeof createShapeOrder>;
+    index?: ReturnType<typeof createBoardIndex>;
     plannedIndex?: TLShape['index'];
   } = {},
 ): (target: Transaction) => void {
@@ -317,20 +347,19 @@ export function stageOperations(
       get: tx.get.bind(tx),
       values: tx.values.bind(tx),
       set(id, record) {
+        index.replace(id, record);
         tx.set(id, record);
-        if (isShape(record)) {
-          order.track(record);
-          move?.(pagePosition(tx, record));
-        }
+        if (isShape(record)) move?.(pagePosition(tx, record));
         mutations.push((target) => target.set(id, record));
       },
       delete(id) {
+        index.replace(id);
         tx.delete(id);
         mutations.push((target) => target.delete(id));
       },
     },
     operations,
-    order,
+    index,
     move,
     plannedIndex,
   );

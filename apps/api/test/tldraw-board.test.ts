@@ -106,6 +106,58 @@ it('scans siblings once when planning and staging a 500-shape agent edit', () =>
   expect(new Set(indexes).size).toBe(500);
 });
 
+it('indexes children and bindings once per transaction for a multi-target agent delete', () => {
+  const snapshot = decodeBoardSnapshot(emptyBoardSnapshot());
+  const storage = new InMemorySyncStorage<TLRecord>({ snapshot });
+  const parents = Array.from({ length: 100 }, (_, index) => `parent-${index}`);
+  const create = boardAgentSteps([
+    {
+      op: 'createShapes',
+      shapes: [...parents, 'keep', 'moved'].map((shapeId) => ({
+        shapeId,
+        shape: { type: 'group', props: {} },
+      })),
+    },
+    {
+      op: 'createShapes',
+      shapes: [
+        { shapeId: 'child', shape: { type: 'group', props: {}, parentId: 'shape:parent-0' } },
+      ],
+    },
+    { op: 'connect', connectorId: 'arrow', fromShapeId: 'child', toShapeId: 'keep' },
+  ]);
+  stageBoardAgentBatch(storage, create, planBoardAgentSteps(snapshot, create));
+
+  const steps = boardAgentSteps([
+    { op: 'deleteShapes', shapeIds: ['parent-99'] },
+    {
+      op: 'updateShapes',
+      shapes: [{ shapeId: 'moved', shape: { parentId: 'shape:parent-0' } }],
+    },
+    { op: 'deleteShapes', shapeIds: [...parents.slice(0, -1), 'child'] },
+  ]);
+  const transactionPrototype = storage.transaction((tx) => Object.getPrototypeOf(tx)).result;
+  const scans = vi.spyOn(transactionPrototype, 'values');
+  try {
+    const plan = planBoardAgentSteps(storage.getSnapshot(), steps);
+    expect(scans).toHaveBeenCalledTimes(1);
+    stageBoardAgentBatch(storage, steps, plan);
+    expect(scans).toHaveBeenCalledTimes(2);
+  } finally {
+    scans.mockRestore();
+  }
+  const records = storage.getSnapshot().documents.map(({ state }) => state);
+  expect(
+    records
+      .filter((record) => record.typeName === 'shape')
+      .map(({ id }) => id)
+      .sort(),
+  ).toEqual(['shape:arrow', 'shape:keep']);
+  expect(records.filter((record) => record.typeName === 'binding')).toEqual([
+    expect.objectContaining({ fromId: 'shape:arrow', toId: 'shape:keep' }),
+  ]);
+});
+
 it('rejects a planned layer reorder after the owner changes the same index', () => {
   const snapshot = decodeBoardSnapshot(emptyBoardSnapshot());
   const storage = new InMemorySyncStorage<TLRecord>({ snapshot });
