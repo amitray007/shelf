@@ -208,6 +208,7 @@ export function createLiveGroupingService(
   async function armNext(artifactId: string): Promise<void> {
     if (closed || running.has(artifactId)) return;
     const frozen = await repositories.getFrozenGroup(artifactId);
+    if (closed || running.has(artifactId)) return;
     const group = frozen ?? (await repositories.getOpenGroup(artifactId));
     if (closed || running.has(artifactId)) return;
     if (group === undefined) {

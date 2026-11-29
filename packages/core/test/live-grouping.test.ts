@@ -70,7 +70,7 @@ function fixture() {
       sequence: 1,
       at: new Date(),
     });
-  return { grouping, seal, onError, setGroup, notify };
+  return { grouping, repositories, seal, onError, setGroup, notify };
 }
 
 afterEach(() => vi.useRealTimers());
@@ -135,5 +135,19 @@ describe('live grouping timers', () => {
     grouping.close();
     await vi.advanceTimersByTimeAsync(5000);
     expect(seal).not.toHaveBeenCalled();
+  });
+
+  it('does not start another database read when closing during commit follow-up', async () => {
+    const { grouping, repositories, notify } = fixture();
+    const frozen = Promise.withResolvers<LiveGroup | undefined>();
+    vi.spyOn(repositories, 'getFrozenGroup').mockReturnValueOnce(frozen.promise);
+    const readOpenGroup = vi.spyOn(repositories, 'getOpenGroup');
+
+    const followUp = notify();
+    grouping.close();
+    frozen.resolve(undefined);
+
+    await followUp;
+    expect(readOpenGroup).not.toHaveBeenCalled();
   });
 });
