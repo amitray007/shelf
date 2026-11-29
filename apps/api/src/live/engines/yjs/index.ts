@@ -2,7 +2,7 @@ import { type Document, Hocuspocus, MessageType } from '@hocuspocus/server';
 import type {
   LiveEpoch,
   LiveGroupingService,
-  LiveStateRepository,
+  LiveRepositories,
   LiveTicketClaims,
 } from '@shelf/core';
 import type { WebSocket } from 'ws';
@@ -160,9 +160,9 @@ export function createYjsEngine(options: YjsEngineOptions) {
       const room = rooms.get(document);
       if (room === undefined || !active?.delete(context) || active.size !== 0) return;
       await track(
-        withYjsRoom(room, async () => {
-          if (active.size === 0) await options.lastEditorDisconnected?.(room);
-        }),
+        withYjsRoom(room, async () => active.size === 0).then((last) =>
+          last ? options.lastEditorDisconnected?.(room) : undefined,
+        ),
       ).catch(options.reportError ?? (() => undefined));
     },
     async beforeUnloadDocument({ document }) {
@@ -333,7 +333,10 @@ export function createYjsEngine(options: YjsEngineOptions) {
       const room = document === undefined ? undefined : rooms.get(document);
       if (room !== undefined) room.settings = undefined;
     },
-    compact(key: LiveEpoch, transaction?: Pick<LiveStateRepository, 'readState' | 'compact'>) {
+    compact(
+      key: LiveEpoch,
+      transaction?: Pick<LiveRepositories, 'readState' | 'compact' | 'getFrozenGroup'>,
+    ) {
       return track(
         transaction === undefined
           ? options.repositories.transaction(key.artifactId, (repository) =>

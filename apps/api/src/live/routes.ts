@@ -45,6 +45,7 @@ export interface LiveRoutesOptions {
   drain?: () => Promise<void>;
   engines: LiveEngine;
   artifacts: LiveArtifactAccessReader;
+  assertWritable?: (artifactId: string) => void;
   preAuthConnectionLimit?: number;
   visitorTicketsPerMinute?: number;
   boardAssetMaxBytes?: number;
@@ -119,6 +120,7 @@ export async function registerLiveRoutes(
       throw new AuthorizationDeniedError();
     }
     const { artifactId, engine, permission } = input;
+    if (permission === 'edit') options.assertWritable?.(artifactId);
     const result = tickets.mint(
       { artifactId, engine, permission, ...access, authority },
       authority.kind === 'public' ? liveVisitorBucket(request) : undefined,
@@ -315,6 +317,7 @@ export async function registerLiveRoutes(
     if (authority.kind !== 'access-credential') return undefined;
     const access = await policy.authorize(input, authority);
     if (access?.epoch !== epoch) return undefined;
+    options.assertWritable?.(artifactId);
     return tickets.mint({
       ...input,
       ...access,

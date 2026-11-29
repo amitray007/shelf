@@ -99,7 +99,7 @@ export function liveState(database: ShelfPostgresDatabase): LiveStateRepository 
         return Number(requireRow(result.rows[0]).sequence);
       });
     },
-    readState(artifactId) {
+    readState(artifactId, throughSequence) {
       return inTransaction(database, async (transaction) => {
         // The same parent lock covers reads, appends, compaction, and epoch changes.
         const locked = await sql`
@@ -124,6 +124,7 @@ export function liveState(database: ShelfPostgresDatabase): LiveStateRepository 
           select sequence, actor_id as "actorId", "update", created_at as "createdAt"
           from shelf_live_updates where artifact_id = ${artifactId} and epoch = ${row.epoch}
             and sequence > ${row.compactedThroughSequence}
+            ${throughSequence === undefined ? sql`` : sql`and sequence <= ${throughSequence}`}
           order by sequence
         `.execute(transaction);
         return {
@@ -161,8 +162,16 @@ export function liveState(database: ShelfPostgresDatabase): LiveStateRepository 
       });
     },
     commitSnapshot(input) {
-      const { artifactId, expectedSequence, state } = input;
+      const { artifactId, epoch, expectedSequence, state } = input;
       return writeLive(database, input, async (transaction) => {
+        // Preserve the old board bytes only when an edit would overwrite a frozen boundary.
+        await sql`
+          update shelf_live_groups g set frozen_board_state = s.state
+          from shelf_live_state s where s.artifact_id = ${artifactId} and s.epoch = ${epoch}
+            and s.committed_sequence = ${expectedSequence} and g.artifact_id = s.artifact_id
+            and g.epoch = s.epoch and g.through_sequence = s.committed_sequence
+            and g.frozen and g.sealed_at is null and g.frozen_board_state is null
+        `.execute(transaction);
         const {
           rows: [row],
         } = await sql<{ sequence: string }>`

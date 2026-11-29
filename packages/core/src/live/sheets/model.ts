@@ -1,4 +1,9 @@
-import { LIVE_SLOT_NAME_PATTERN, LIVE_SNAPSHOT_PAYLOAD_FILE_LIMIT } from '@shelf/contracts';
+import {
+  LIVE_PROJECTION_BYTES,
+  LIVE_SLOT_NAME_PATTERN,
+  LIVE_SNAPSHOT_PAYLOAD_FILE_LIMIT,
+  type LiveSlotRow,
+} from '@shelf/contracts';
 import type * as Y from 'yjs';
 import {
   bindFormula,
@@ -30,6 +35,55 @@ export interface SheetBinding {
   rows: string[];
   columns: string[];
   fields: string[];
+}
+
+function sheetProjectionBudget() {
+  const encoder = new TextEncoder();
+  let remaining = LIVE_PROJECTION_BYTES;
+  return {
+    add(json: string) {
+      if (json.length <= remaining) {
+        remaining -= encoder.encode(json).byteLength;
+        if (remaining >= 0) return;
+      }
+      throw new SheetModelError('LIVE_STATE_TOO_LARGE', 'The sheet projection exceeds 32 MiB.');
+    },
+  };
+}
+
+export async function projectSheetBindings(
+  bindings: readonly [string, SheetBinding][],
+  read: (slot: string) => Promise<readonly LiveSlotRow[]>,
+): Promise<Map<string, SheetInput>> {
+  const bySlot = new Map<string, SheetBinding[]>();
+  for (const [, binding] of bindings) {
+    const entries = bySlot.get(binding.slot) ?? [];
+    entries.push(binding);
+    bySlot.set(binding.slot, entries);
+  }
+  const budget = sheetProjectionBudget();
+  const inputs = new Map<string, SheetInput>();
+  for (const [slot, ranges] of bySlot) {
+    const records = await read(slot);
+    for (const { rows, columns, fields } of ranges) {
+      for (const [index, row] of rows.entries()) {
+        const record = records[index];
+        if (!record) break;
+        for (const [offset, column] of columns.entries()) {
+          const field = fields[offset];
+          if (field === undefined || !Object.hasOwn(record, field)) continue;
+          const value = record[field];
+          if (value === null || value === undefined || value === '') continue;
+          // Slot text stays literal even when it starts with a formula marker.
+          const input = { input: typeof value === 'string' ? `'${value}` : String(value) };
+          const id = sheetCellId(row, column);
+          budget.add(`${JSON.stringify([id, input])},`);
+          inputs.set(id, input);
+        }
+      }
+    }
+  }
+  return inputs;
 }
 
 export class SheetModelError extends Error {
@@ -255,7 +309,7 @@ function bindingSlots(
   return slots;
 }
 
-export function validateSheetTransition(previous: Y.Doc, candidate: Y.Doc, human: boolean) {
+export function validateSheetTransition(previous: Y.Doc, candidate: Y.Doc, rawUpdate: boolean) {
   const old = sheetModel(previous);
   const next = sheetModel(candidate);
   const axes = { rows: new Set(next.rows.toArray()), columns: new Set(next.columns.toArray()) };
@@ -280,8 +334,8 @@ export function validateSheetTransition(previous: Y.Doc, candidate: Y.Doc, human
   for (const [id, marker] of next.inserted)
     if (marker !== true || (!axes.rows.has(id) && !axes.columns.has(id)))
       invalid('The sheet contains an invalid insertion marker.');
-  if (human && JSON.stringify(old.bindings.toJSON()) !== JSON.stringify(next.bindings.toJSON()))
-    invalid('Only an agent operation can change a bound range.');
+  if (rawUpdate && JSON.stringify(old.bindings.toJSON()) !== JSON.stringify(next.bindings.toJSON()))
+    invalid('Use typed sheet operations to change a bound range.');
   const slots = bindingSlots(next, axes);
   assertSheetSlotBudget(
     slots,

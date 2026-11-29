@@ -9,6 +9,7 @@ import {
   boundCells,
   columnName,
   insertSheetAxis,
+  projectSheetBindings,
   setSheetCells,
   sheetCellId,
   sheetInputs,
@@ -38,6 +39,7 @@ import type {
   LiveSyncSource,
 } from '../../editor-module.js';
 import './sheet.css';
+import { readSealedSlotRows, useSealedSlotSource } from '../data/slot-data.js';
 
 interface Position {
   row: number;
@@ -747,16 +749,72 @@ interface SheetSnapshot {
   widths: [string, number][];
   bindings: [string, SheetBinding][];
   cells: EngineCell[];
+  bindingValues?: 'slots';
+}
+
+function useSealedSheetInputs(
+  snapshot: SheetSnapshot,
+  source: LiveEditorProps['sealedSource'],
+): { cells: EngineCell[]; error?: string } | undefined {
+  const { rows, columns, bindings, cells, bindingValues } = snapshot;
+  const slotSource = useSealedSlotSource(
+    bindingValues === 'slots' && bindings.length ? source : undefined,
+  );
+  const paths =
+    slotSource === undefined
+      ? undefined
+      : JSON.stringify(
+          slotSource.slots.map(({ slotName, path }) => [slotName, slotSource.entryUrl(path)]),
+        );
+  const [result, setResult] = useState<{
+    paths: string;
+    bindings: SheetSnapshot['bindings'];
+    cells: EngineCell[];
+    error?: string;
+  }>();
+  useEffect(() => {
+    if (paths === undefined) return;
+    const controller = new AbortController();
+    const { signal } = controller;
+    const urls = new Map(JSON.parse(paths) as [string, string][]);
+    void projectSheetBindings(bindings, (slot) => {
+      signal.throwIfAborted();
+      const url = urls.get(slot);
+      return url === undefined ? Promise.resolve([]) : readSealedSlotRows(url, signal);
+    })
+      .then((inputs) => {
+        if (!signal.aborted)
+          setResult({ paths, bindings, cells: [...cells, ...sheetInputs(rows, columns, inputs)] });
+        return undefined;
+      })
+      .catch((error: unknown) => {
+        if (!signal.aborted)
+          setResult({
+            paths,
+            bindings,
+            cells,
+            error: error instanceof Error ? error.message : 'Could not load the sealed sheet data.',
+          });
+      });
+    return () => controller.abort();
+  }, [paths, rows, columns, bindings, cells]);
+  if (bindingValues !== 'slots' || bindings.length === 0) return { cells };
+  return result?.paths === paths && result?.bindings === bindings ? result : undefined;
 }
 
 function SealedSheet({
   artifactId,
   snapshot,
+  sealedSource,
 }: {
   artifactId: string;
   snapshot: Readonly<Record<string, unknown>>;
+  sealedSource: LiveEditorProps['sealedSource'];
 }) {
-  const { rows, columns, widths, bindings, cells } = snapshot as unknown as SheetSnapshot;
+  const sealed = snapshot as unknown as SheetSnapshot;
+  const { rows, columns, widths, bindings } = sealed;
+  const result = useSealedSheetInputs(sealed, sealedSource);
+  const cells = result?.cells ?? sealed.cells;
   const projection = useMemo(
     () => ({
       rows,
@@ -775,7 +833,14 @@ function SealedSheet({
     [rows, columns, widths, bindings, cells],
   );
 
-  return <Grid artifactId={artifactId} projection={projection} editable={false} />;
+  if (result === undefined && sealedSource !== undefined)
+    return <output>Loading sheet data…</output>;
+  return (
+    <>
+      {result?.error && <p role="alert">{result.error}</p>}
+      <Grid artifactId={artifactId} projection={projection} editable={false} />
+    </>
+  );
 }
 
 function SheetEditor(props: LiveEditorProps) {
@@ -827,7 +892,11 @@ export const editor: LiveEditorModule = {
         props.snapshot === undefined ? (
           <SheetEditor {...props} />
         ) : (
-          <SealedSheet artifactId={props.artifactId} snapshot={props.snapshot} />
+          <SealedSheet
+            artifactId={props.artifactId}
+            snapshot={props.snapshot}
+            sealedSource={props.sealedSource}
+          />
         ),
       );
     update(initial);

@@ -1,12 +1,16 @@
-import { ErrorEnvelopeSchema, LiveArtifactParamsSchema } from '@shelf/contracts';
-import { ArtifactNotFoundError, type LiveRepositories } from '@shelf/core';
+import {
+  ErrorEnvelopeSchema,
+  LIVE_PROJECTION_BYTES,
+  LiveArtifactParamsSchema,
+} from '@shelf/contracts';
+import { ArtifactNotFoundError, type LiveRepositories, ShelfCoreError } from '@shelf/core';
 import { type JSONContent, slideChartSlots } from '@shelf/core/live/slides';
 import { slotFields } from '@shelf/core/live/data';
 import type { FastifyInstance, FastifyReply, FastifyRequest } from 'fastify';
 import { Type } from 'typebox';
 
 import type { ShelfAppDependencies } from '../../app.js';
-import { readSlotRows } from '../slots.js';
+import { readSlotRows, slotPayloadBytes } from '../slots.js';
 import { readSlidesContent } from './content.js';
 import type { SlideExportSlot } from './pptx.js';
 
@@ -56,11 +60,22 @@ export function registerSlidesExportRoute(
         const content = await readSlidesContent(repository, state, 'json');
         const deck = content.content as JSONContent;
         const slots = new Map<string, SlideExportSlot>();
+        let bytes = 0;
         for (const slotName of new Set(slideChartSlots(deck.content ?? []))) {
           const key = { artifactId, slotName };
           const declaration = await repository.getSlot(key);
           if (!declaration) continue;
           const version = await repository.readSlotVersion(key);
+          if (version !== undefined) bytes += slotPayloadBytes(version.payload);
+          if (bytes > LIVE_PROJECTION_BYTES) {
+            throw new ShelfCoreError(
+              'LIVE_STATE_TOO_LARGE',
+              'Slides export slot data exceeds 32 MiB.',
+              {
+                retryable: false,
+              },
+            );
+          }
           slots.set(slotName, {
             fields: slotFields(declaration.schema),
             rows: version ? await readSlotRows(version, dependencies, signal) : [],

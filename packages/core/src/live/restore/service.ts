@@ -121,6 +121,13 @@ export function createLiveRestoreService(
           });
         }
         const state = await readState(contentReader, stateFile.content);
+        for (
+          let frozen = await transaction.getFrozenGroup(artifactId);
+          frozen;
+          frozen = await transaction.getFrozenGroup(artifactId)
+        ) {
+          await sealer.seal(transaction, frozen, now());
+        }
         const group = await transaction.getOpenGroup(artifactId);
         if (group !== undefined) await sealer.seal(transaction, group, now());
         // Restore copies the chosen revision under D4. The live slot tables keep current data.

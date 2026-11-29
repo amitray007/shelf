@@ -28,6 +28,7 @@ import { liveCleanupMigration } from './migrations/0022_live_cleanup.js';
 import { liveEditPlansMigration } from './migrations/0023_live_edit_plans.js';
 import { liveRestoresMigration } from './migrations/0021_live_restores.js';
 import { liveRetentionMigration } from './migrations/0024_live_retention.js';
+import { liveFrozenGroupsMigration } from './migrations/0025_live_frozen_groups.js';
 
 const migrations = Object.freeze<Record<string, Migration>>({
   '0001_initial': initialMigration,
@@ -54,6 +55,7 @@ const migrations = Object.freeze<Record<string, Migration>>({
   '0022_live_cleanup': liveCleanupMigration,
   '0023_live_edit_plans': liveEditPlansMigration,
   '0024_live_retention': liveRetentionMigration,
+  '0025_live_frozen_groups': liveFrozenGroupsMigration,
 });
 
 const provider: MigrationProvider = {

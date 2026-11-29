@@ -2,7 +2,7 @@ import type { LiveGroup, LiveGroupRepository, LiveStep } from '@shelf/core';
 import { sql } from 'kysely';
 
 import type { ShelfPostgresDatabase } from '../database.js';
-import { liveConflict, writeLive } from './transaction.js';
+import { activeArtifactPredicate, liveConflict, writeLive } from './transaction.js';
 
 type GroupRow = Omit<LiveGroup, 'throughSequence'> & { throughSequence: number | null };
 type StepRow = Omit<LiveStep, 'firstSequence'> & { firstSequence: number | null };
@@ -31,7 +31,7 @@ export function liveGroups(database: ShelfPostgresDatabase): LiveGroupRepository
         } = await sql<GroupRow>`
           insert into shelf_live_groups (artifact_id, epoch, group_id, opened_at, last_edit_at)
           values (${artifactId}, ${epoch}, ${groupId}, ${openedAt}, ${openedAt})
-          on conflict (artifact_id) where sealed_at is null do nothing
+          on conflict (artifact_id) where sealed_at is null and not frozen do nothing
           returning ${groupColumns}
         `.execute(transaction);
         if (row === undefined) throw liveConflict('The live artifact already has an open group.');
@@ -45,7 +45,7 @@ export function liveGroups(database: ShelfPostgresDatabase): LiveGroupRepository
           select artifact_id from shelf_artifacts where installation_id = ${installationId}
             ${options?.includeTrashed === true ? sql`` : sql`and deleted_at is null`}
         )
-        order by opened_at, artifact_id
+        order by opened_at, artifact_id, through_sequence nulls first
       `.execute(database);
       return result.rows.map(group);
     },
@@ -60,10 +60,48 @@ export function liveGroups(database: ShelfPostgresDatabase): LiveGroupRepository
     async getOpenGroup(artifactId) {
       const result = await sql<GroupRow>`
         select ${groupColumns} from shelf_live_groups
-        where artifact_id = ${artifactId} and sealed_at is null
+        where artifact_id = ${artifactId} and sealed_at is null and not frozen
+          and artifact_id in (
+            select artifact_id from shelf_artifacts where artifact_id = ${artifactId}
+              ${activeArtifactPredicate(database, artifactId)}
+          )
       `.execute(database);
       const row = result.rows[0];
       return row === undefined ? undefined : group(row);
+    },
+    async getFrozenGroup(artifactId) {
+      const result = await sql<GroupRow>`
+        select ${groupColumns} from shelf_live_groups
+        where artifact_id = ${artifactId} and sealed_at is null and frozen
+          and artifact_id in (
+            select artifact_id from shelf_artifacts where artifact_id = ${artifactId}
+              ${activeArtifactPredicate(database, artifactId)}
+          )
+        order by through_sequence nulls first, group_id
+        limit 1
+      `.execute(database);
+      const row = result.rows[0];
+      return row === undefined ? undefined : group(row);
+    },
+    freezeGroup(input) {
+      const { artifactId, epoch, groupId } = input;
+      return writeLive(database, input, async (transaction) => {
+        const result = await sql`
+          update shelf_live_groups set frozen = true
+          where artifact_id = ${artifactId} and epoch = ${epoch} and group_id = ${groupId}
+            and sealed_at is null and not frozen
+          returning group_id
+        `.execute(transaction);
+        if (result.rows.length === 0) throw liveConflict('The live group boundary changed.');
+      });
+    },
+    async readFrozenBoardState({ artifactId, epoch, groupId }) {
+      const result = await sql<{ state: Buffer | null }>`
+        select frozen_board_state as state from shelf_live_groups
+        where artifact_id = ${artifactId} and epoch = ${epoch} and group_id = ${groupId}
+          and sealed_at is null and frozen
+      `.execute(database);
+      return result.rows[0]?.state ?? undefined;
     },
     extendGroup(input) {
       const { artifactId, epoch, groupId, lastEditAt, throughSequence } = input;
@@ -74,7 +112,7 @@ export function liveGroups(database: ShelfPostgresDatabase): LiveGroupRepository
           update shelf_live_groups set last_edit_at = greatest(last_edit_at, ${lastEditAt}),
             through_sequence = greatest(through_sequence, ${throughSequence ?? null}::bigint)
           where artifact_id = ${artifactId} and epoch = ${epoch} and group_id = ${groupId}
-            and sealed_at is null
+            and sealed_at is null and not frozen
           returning ${groupColumns}
         `.execute(transaction);
         if (row === undefined) throw liveConflict('The live group is no longer open.');
@@ -87,7 +125,8 @@ export function liveGroups(database: ShelfPostgresDatabase): LiveGroupRepository
         const {
           rows: [row],
         } = await sql<GroupRow>`
-          update shelf_live_groups set sealed_at = ${sealedAt}, sealed_revision_id = ${revisionId}
+          update shelf_live_groups set sealed_at = ${sealedAt}, sealed_revision_id = ${revisionId},
+            frozen_board_state = null
           where artifact_id = ${artifactId} and epoch = ${epoch} and group_id = ${groupId}
             and sealed_at is null and last_edit_at <= ${sealedAt}
             and (${revisionId}::text is null or exists (
@@ -110,7 +149,7 @@ export function liveGroups(database: ShelfPostgresDatabase): LiveGroupRepository
           select ${stepId}, group_id, ${actorId}, ${startedAt}, ${endedAt}, ${firstSequence ?? null}
           from shelf_live_groups
           where group_id = ${groupId} and artifact_id = ${artifactId} and epoch = ${epoch}
-            and sealed_at is null and opened_at <= ${startedAt}
+            and sealed_at is null and not frozen and opened_at <= ${startedAt}
           on conflict (step_id) do update set ended_at = greatest(shelf_live_steps.ended_at, excluded.ended_at)
           where shelf_live_steps.group_id = excluded.group_id
             and shelf_live_steps.actor_id = excluded.actor_id

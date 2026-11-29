@@ -179,6 +179,12 @@ async function interruptedEdit(
     throw new YjsCommitTimeoutError(persisted?.committedProgress ?? 0);
   if (persisted?.status === 'complete') return persisted;
   if (persisted?.status === 'conflict') throw operationConflict(persisted);
+  if (
+    persisted === undefined &&
+    error instanceof ShelfCoreError &&
+    error.code === 'SERVICE_UNAVAILABLE'
+  )
+    throw error;
   const cancelled = input.signal?.aborted === true;
   throw new ShelfCoreError(
     cancelled ? 'REQUEST_CANCELLED' : 'SERVICE_UNAVAILABLE',

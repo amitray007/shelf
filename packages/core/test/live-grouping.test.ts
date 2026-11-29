@@ -7,6 +7,7 @@ function fixture() {
   vi.setSystemTime(1000);
   const epoch = { artifactId: 'artifact', epoch: 1 };
   let current: LiveGroup | undefined;
+  let frozen = false;
   const repositories = {
     async transaction<Result>(
       _artifactId: string,
@@ -18,7 +19,13 @@ function fixture() {
       return current === undefined ? [] : [current];
     },
     async getOpenGroup() {
-      return current;
+      return frozen ? undefined : current;
+    },
+    async getFrozenGroup() {
+      return frozen ? current : undefined;
+    },
+    async freezeGroup() {
+      frozen = true;
     },
     async getSettings() {
       return epoch;
@@ -29,6 +36,7 @@ function fixture() {
   } as unknown as LiveRepositories;
   const seal = vi.fn(async () => {
     current = undefined;
+    frozen = false;
     return 'revision';
   });
   const onError = vi.fn();
@@ -44,6 +52,7 @@ function fixture() {
     options: { idleMs: 2000, maxWindowMs: 5000 },
   });
   function setGroup(openedAt: number, lastEditAt: number) {
+    frozen = false;
     current = {
       ...epoch,
       groupId: 'group',

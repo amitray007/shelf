@@ -90,6 +90,7 @@ export interface LiveStateRepository {
   append(input: LiveUpdate): Promise<number>;
   readState(
     artifactId: string,
+    throughSequence?: number,
   ): Promise<{ state: LiveState; tail: LiveJournalEntry[] } | undefined>;
   compact(input: LiveEpoch & { state: Uint8Array; throughSequence: number }): Promise<void>;
   commitSnapshot(
@@ -116,6 +117,9 @@ export interface LiveGroupRepository {
   ): Promise<LiveGroup[]>;
   lastGroupedSequence(input: LiveEpoch): Promise<number>;
   getOpenGroup(artifactId: string): Promise<LiveGroup | undefined>;
+  getFrozenGroup(artifactId: string): Promise<LiveGroup | undefined>;
+  freezeGroup(group: LiveGroup): Promise<void>;
+  readFrozenBoardState(group: LiveGroup): Promise<Uint8Array | undefined>;
   extendGroup(
     input: LiveEpoch & { groupId: string; lastEditAt: Date; throughSequence?: number },
   ): Promise<LiveGroup>;
@@ -153,6 +157,6 @@ export interface LiveRepositories
   transaction<Result>(
     artifactId: string,
     work: (repositories: LiveRepositories) => Promise<Result>,
-    options?: { offlineSeal?: boolean; savepoint?: boolean },
+    options?: { offlineSeal?: boolean },
   ): Promise<Result>;
 }

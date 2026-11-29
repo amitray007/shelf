@@ -8,11 +8,78 @@ import {
   validateSheetTransition,
   type SheetInput,
 } from '@shelf/core/live/sheets';
-import { describe, expect, it } from 'vitest';
+import { describe, expect, it, vi } from 'vitest';
 import * as Y from 'yjs';
 import { evaluateSheet } from '../dist/live/sheets/evaluation.js';
+import { createSheetSnapshotSource, projectSheet } from '../src/live/sheets/content.js';
 
 describe('sheet state', () => {
+  it('uses one slot read for repeated bindings and applies the aggregate projection limit', async () => {
+    const doc = new Y.Doc();
+    try {
+      const model = initializeSheet(doc, 5, 1);
+      const field = `=A1${'a'.repeat(8 * 1024 * 1024 - 4096)}`;
+      const readSlotVersion = vi.fn(async () => ({
+        artifactId: 'sheet',
+        slotName: 'orders',
+        actorId: 'owner',
+        idempotencyKey: 'slot-version',
+        requestHash: 'hash',
+        rowCount: 1,
+        createdAt: new Date(0),
+        version: 1,
+        payload: { inlineRows: [{ field }] },
+      }));
+      const repository = { readSlotVersion };
+      const read = vi.fn();
+      const options = { repositories: repository, contentReader: { read } };
+      const column = model.columns.get(0);
+      const bind = (index: number) => {
+        const row = model.rows.get(index);
+        model.bindings.set(sheetCellId(row, column), {
+          slot: 'orders',
+          rows: [row],
+          columns: [column],
+          fields: ['field'],
+        });
+      };
+      for (let index = 0; index < 4; index++) bind(index);
+      const projected = await projectSheet(doc, 'sheet', options);
+      expect(projected.cells).toHaveLength(4);
+      expect(projected.cells[3]?.input.slice(0, 4)).toBe("'=A1");
+      expect(readSlotVersion).toHaveBeenCalledOnce();
+      bind(4);
+      await expect(projectSheet(doc, 'sheet', options)).rejects.toMatchObject({
+        code: 'LIVE_STATE_TOO_LARGE',
+        message: expect.stringContaining('32 MiB'),
+      });
+      const snapshot = await createSheetSnapshotSource(options).snapshot({
+        settings: {
+          artifactId: 'sheet',
+          liveType: 'sheet',
+          epoch: 1,
+          editMode: 'open',
+          engineVersion: 'test',
+        },
+        state: {
+          artifactId: 'sheet',
+          epoch: 1,
+          state: Y.encodeStateAsUpdate(doc),
+          updatedAt: new Date(0),
+          committedSequence: 0,
+          compactedThroughSequence: 0,
+        },
+        sequence: 0,
+        tail: [],
+      });
+      expect(snapshot.content.byteLength).toBeLessThan(4096);
+      expect(snapshot.slots).toEqual([{ slotName: 'orders', version: 1 }]);
+      expect(read).not.toHaveBeenCalled();
+    } finally {
+      doc.destroy();
+    }
+  });
+
   it('limits distinct bound slots and lets a legacy sheet remove bindings', () => {
     const previous = new Y.Doc();
     const candidate = new Y.Doc();
@@ -203,6 +270,23 @@ describe('sheet state', () => {
 });
 
 describe('sheet worker', () => {
+  it('serves concurrent reads in FIFO order and rejects a full queue', async () => {
+    const completed: number[] = [];
+    const read = (index: number) =>
+      evaluateSheet({
+        kind: 'evaluate',
+        inputs: [{ row: 1, column: 1, input: String(index) }],
+      }).then((value) => {
+        completed.push(index);
+        return value;
+      });
+    const jobs = [read(1), read(2), read(3)];
+    await expect(read(4)).rejects.toMatchObject({ code: 'SERVICE_UNAVAILABLE', retryable: true });
+    await expect(Promise.all(jobs)).resolves.toEqual([['1'], ['2'], ['3']]);
+    expect(completed).toEqual([1, 2, 3]);
+    await expect(read(5)).resolves.toEqual(['5']);
+  });
+
   it('rejects a ZIP entry advertising an oversized expansion before import', async () => {
     const file = Buffer.from(
       await evaluateSheet<Uint8Array>({

@@ -28,7 +28,12 @@ export {
 export const LIVE_SNAPSHOT_MEDIA_TYPE = 'application/vnd.shelf.live-snapshot+json';
 
 export interface LiveSealer {
-  seal(repositories: LiveRepositories, group: LiveGroup, at: Date): Promise<string | null>;
+  seal(
+    repositories: LiveRepositories,
+    group: LiveGroup,
+    at: Date,
+    options?: { background?: boolean },
+  ): Promise<string | null>;
 }
 
 export interface LiveSealerDependencies {
@@ -117,9 +122,25 @@ async function snapshotSlot(
   const path = normalizePortableFolderPath(`slots/${safeName}.json`);
   const { payload } = version;
   if ('inlineRows' in payload) {
+    const bytes = encode(sortedJson(payload.inlineRows));
+    const descriptor = { contentHash: digest(bytes), byteCount: bytes.byteLength };
     return {
-      ...jsonFile(dependencies.contentStore, path, encode(sortedJson(payload.inlineRows))),
+      kind: 'file',
+      path,
+      mediaType: 'application/json',
+      content: { contentId: '', ...descriptor },
       createdAt: version.createdAt.toISOString(),
+      async write() {
+        // Keep descriptors across the hash check, then materialize one inline payload at a time.
+        const current = await repositories.readSlotVersion({ artifactId, ...reference });
+        if (current === undefined || !('inlineRows' in current.payload))
+          throw unavailable('A referenced live slot version is unavailable.');
+        return sealObject(
+          dependencies.contentStore,
+          chunks(encode(sortedJson(current.payload.inlineRows))),
+          descriptor,
+        );
+      },
     };
   }
   return {
@@ -300,22 +321,35 @@ export function createLiveInitialSeal(
 export function createLiveSealer(dependencies: LiveSealerDependencies): LiveSealer {
   const { source } = dependencies;
   return {
-    async seal(repositories, group, at) {
-      const close = (revisionId: string | null) =>
-        repositories.sealGroup({
+    async seal(repositories, group, at, options) {
+      const { artifactId, epoch, throughSequence = 0 } = group;
+      const publish = async (commit: (transaction: LiveRepositories) => Promise<string | null>) => {
+        if (options?.background !== true) return commit(repositories);
+        return repositories.transaction(artifactId, async (transaction) => {
+          const oldest = await transaction.getFrozenGroup(artifactId);
+          // A restore can finish this group while the background seal is writing storage.
+          return oldest?.groupId === group.groupId ? commit(transaction) : null;
+        });
+      };
+      const close = (transaction: LiveRepositories, revisionId: string | null) =>
+        transaction.sealGroup({
           ...group,
           sealedAt: new Date(Math.max(at.getTime(), group.lastEditAt.getTime())),
           revisionId,
         });
-      const { artifactId, epoch, throughSequence = 0 } = group;
       const steps = await repositories.listSteps(group.groupId);
       const firstStep = steps[0];
       if (firstStep === undefined && throughSequence === 0) {
-        await close(null);
-        return null;
+        return publish(async (transaction) => {
+          await close(transaction, null);
+          return null;
+        });
       }
-      const settings = await repositories.getSettings(artifactId);
-      const committed = await repositories.readState(artifactId);
+      const read = (transaction: LiveRepositories) => readGroupState(transaction, group);
+      const { settings, committed } =
+        options?.background === true
+          ? await repositories.transaction(artifactId, read)
+          : await read(repositories);
       if (
         firstStep === undefined ||
         settings?.epoch !== epoch ||
@@ -339,18 +373,43 @@ export function createLiveSealer(dependencies: LiveSealerDependencies): LiveSeal
         snapshot,
         await repositories.latestSnapshotHash(artifactId),
       );
-      if (sealed !== undefined) {
-        await repositories.insertLiveSnapshot({
-          ...sealed,
-          actorId: firstStep.actorId,
-          contributors: [...new Set(steps.map(({ actorId }) => actorId))],
-        });
-      }
-      // When bytes match the prior revision, the closed group retains its own contributor steps.
-      const revisionId = sealed?.revisionId ?? null;
-      await repositories.compact({ artifactId, epoch, state: snapshot.state, throughSequence });
-      await close(revisionId);
-      return revisionId;
+      return publish(async (transaction) => {
+        if (sealed !== undefined) {
+          await transaction.insertLiveSnapshot({
+            ...sealed,
+            actorId: firstStep.actorId,
+            contributors: [...new Set(steps.map(({ actorId }) => actorId))],
+          });
+        }
+        // The current board state may already cover later groups.
+        if (settings.liveType !== 'board')
+          await transaction.compact({ artifactId, epoch, state: snapshot.state, throughSequence });
+        const revisionId = sealed?.revisionId ?? null;
+        await close(transaction, revisionId);
+        return revisionId;
+      });
     },
   };
+}
+
+async function readGroupState(repositories: LiveRepositories, group: LiveGroup) {
+  const { artifactId, epoch, throughSequence = 0 } = group;
+  const settings = await repositories.getSettings(artifactId);
+  const board =
+    settings?.liveType === 'board' ? await repositories.readFrozenBoardState(group) : undefined;
+  const committed =
+    board === undefined
+      ? await repositories.readState(artifactId, throughSequence)
+      : {
+          state: {
+            artifactId,
+            epoch,
+            state: board,
+            committedSequence: throughSequence,
+            compactedThroughSequence: throughSequence,
+            updatedAt: group.lastEditAt,
+          },
+          tail: [],
+        };
+  return { settings, committed };
 }

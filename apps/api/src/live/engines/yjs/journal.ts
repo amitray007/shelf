@@ -1,11 +1,5 @@
 import type { Document } from '@hocuspocus/server';
-import type {
-  LiveEpoch,
-  LiveGroupingService,
-  LiveRepositories,
-  LiveStateRepository,
-  LiveSettings,
-} from '@shelf/core';
+import type { LiveEpoch, LiveGroupingService, LiveRepositories, LiveSettings } from '@shelf/core';
 import { ShelfCoreError } from '@shelf/core';
 import { validateSheetTransition } from '@shelf/core/live/sheets';
 import { assertDeclaredSheetSlots, sheetError } from '../../sheets/operations.js';
@@ -40,7 +34,7 @@ export interface JournalOptions {
 export interface YjsRoom extends LiveEpoch {
   document: Document;
   sequence: number;
-  compacted: number;
+  lastCompactCheck: number;
   queue: Promise<unknown>;
   settings?: Promise<LiveSettings | undefined> | undefined;
   awarenessOwners: Map<number, PresencePeer>;
@@ -59,7 +53,7 @@ export async function loadRoom(
     artifactId,
     epoch: stored.state.epoch,
     sequence: stored.state.committedSequence,
-    compacted: stored.state.compactedThroughSequence,
+    lastCompactCheck: stored.state.compactedThroughSequence,
     queue: Promise.resolve(),
     awarenessOwners: new Map(),
   };
@@ -73,19 +67,22 @@ export function withYjsRoom<T>(room: YjsRoom, work: () => Promise<T>): Promise<T
 
 export async function compactYjsState(
   key: LiveEpoch,
-  repository: Pick<LiveStateRepository, 'readState' | 'compact'>,
+  repository: Pick<LiveRepositories, 'readState' | 'compact' | 'getFrozenGroup'>,
 ): Promise<void> {
-  const stored = await repository.readState(key.artifactId);
+  const boundary = (await repository.getFrozenGroup(key.artifactId))?.throughSequence;
+  const stored = await repository.readState(key.artifactId, boundary);
   if (stored === undefined || stored.state.epoch !== key.epoch) {
     throw new Error('The live artifact epoch changed.');
   }
-  if (stored.state.committedSequence === stored.state.compactedThroughSequence) return;
+  // Keep the journal needed to reconstruct the oldest frozen group.
+  const throughSequence = boundary ?? stored.state.committedSequence;
+  if (throughSequence <= stored.state.compactedThroughSequence) return;
   const document = new Y.Doc();
   try {
     replayYjsState(document, stored);
     await repository.compact({
       ...key,
-      throughSequence: stored.state.committedSequence,
+      throughSequence,
       state: Y.encodeStateAsUpdate(document),
     });
   } finally {
@@ -204,7 +201,7 @@ export async function commitYjsUpdate(
     settings.liveType === 'sheet'
       ? (candidate: Y.Doc) => {
           try {
-            sheetSlots = validateSheetTransition(document, candidate, human);
+            sheetSlots = validateSheetTransition(document, candidate, agent === undefined);
           } catch (error) {
             sheetError(error);
           }
@@ -275,10 +272,10 @@ export async function commitYjsUpdate(
   if (agent !== undefined && committed.operation !== undefined)
     agent.done.resolve(committed.operation);
 
-  if (room.sequence - room.compacted >= COMPACT_INTERVAL) {
+  if (room.sequence - room.lastCompactCheck >= COMPACT_INTERVAL) {
     try {
       await roomTransaction(room, options, (repository) => compactYjsState(key, repository));
-      room.compacted = room.sequence;
+      room.lastCompactCheck = room.sequence;
     } catch (error) {
       options.reportError?.(error);
       throw error;

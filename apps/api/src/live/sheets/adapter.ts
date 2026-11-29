@@ -27,7 +27,7 @@ export function createSheetAdapter(options: {
       const doc = new Y.Doc();
       try {
         replayYjsState(doc, committed);
-        const { overrides: _overrides, ...sheet } = await projectSheet(doc, artifactId, options);
+        const sheet = await projectSheet(doc, artifactId, options);
         if (format === 'xlsx') {
           const bytes = await evaluateSheet<Uint8Array>({ kind: 'export', inputs: sheet.cells });
           return {

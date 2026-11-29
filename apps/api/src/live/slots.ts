@@ -4,6 +4,7 @@ import {
   ShelfCoreError,
   type ContentStore,
   type ContentReader,
+  type LiveSlotPayload,
   type LiveSlotVersion,
   type SealedContent,
 } from '@shelf/core';
@@ -145,6 +146,12 @@ export function readSlotRows(
   return 'inlineRows' in version.payload
     ? Promise.resolve(version.payload.inlineRows)
     : readLiveJson(dependencies.contentReader, version.payload, signal);
+}
+
+export function slotPayloadBytes(payload: LiveSlotPayload): number {
+  return 'inlineRows' in payload
+    ? Buffer.byteLength(JSON.stringify(payload.inlineRows))
+    : payload.byteCount;
 }
 
 export async function storeSlotPayload(

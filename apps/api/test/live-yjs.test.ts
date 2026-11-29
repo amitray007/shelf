@@ -232,38 +232,44 @@ describePostgres('Yjs gateway with committed PostgreSQL state', () => {
     });
   });
 
-  it.each(['undeclared slot', 'unknown row', 'missing field'] as const)(
-    'rejects a sheet binding with an %s before committing it',
-    async (kind) => {
-      const artifactId = await artifact('sheet');
-      await repos.declareSlot({
-        artifactId,
-        slotName: 'known',
-        mode: 'replace',
-        schema: { type: 'object' },
+  it.each([
+    'undeclared slot',
+    'unknown row',
+    'missing field',
+    'valid range',
+    'reversed range',
+  ] as const)('rejects a sheet binding with an %s before committing it', async (kind) => {
+    const artifactId = await artifact('sheet');
+    await repos.declareSlot({
+      artifactId,
+      slotName: 'known',
+      mode: 'replace',
+      schema: { type: 'object' },
+    });
+    const server = await open();
+    const client = await connect(server, { artifactId, agent: true });
+    const candidate = new Y.Doc();
+    try {
+      Y.applyUpdate(candidate, Y.encodeStateAsUpdate(client.document));
+      const model = sheetModel(candidate);
+      const row = model.rows.get(kind === 'reversed range' ? 1 : 0);
+      const column = model.columns.get(0);
+      model.bindings.set(sheetCellId(row, column), {
+        slot: kind === 'undeclared slot' ? 'missing' : 'known',
+        rows:
+          kind === 'reversed range'
+            ? [row, model.rows.get(0)]
+            : [kind === 'unknown row' ? crypto.randomUUID() : row],
+        columns: [column],
+        fields: kind === 'missing field' ? [] : ['amount'],
       });
-      const server = await open();
-      const client = await connect(server, { artifactId, agent: true });
-      const candidate = new Y.Doc();
-      try {
-        Y.applyUpdate(candidate, Y.encodeStateAsUpdate(client.document));
-        const model = sheetModel(candidate);
-        const row = model.rows.get(0);
-        const column = model.columns.get(0);
-        model.bindings.set(sheetCellId(row, column), {
-          slot: kind === 'undeclared slot' ? 'missing' : 'known',
-          rows: [kind === 'unknown row' ? crypto.randomUUID() : row],
-          columns: [column],
-          fields: kind === 'missing field' ? [] : ['amount'],
-        });
-        const update = Y.encodeStateAsUpdate(candidate, Y.encodeStateVector(client.document));
-        expect(await sendRawWrite(client, messageYjsUpdate, update)).toBe(-1);
-        expect((await repos.readState(artifactId))?.state.committedSequence).toBe(0);
-      } finally {
-        candidate.destroy();
-      }
-    },
-  );
+      const update = Y.encodeStateAsUpdate(candidate, Y.encodeStateVector(client.document));
+      expect(await sendRawWrite(client, messageYjsUpdate, update)).toBe(-1);
+      expect((await repos.readState(artifactId))?.state.committedSequence).toBe(0);
+    } finally {
+      candidate.destroy();
+    }
+  });
 
   it.each(['view', 'anonymous edit'] as const)(
     'rejects raw write frames from a %s peer',

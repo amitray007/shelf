@@ -11,6 +11,9 @@ export const LIVE_SNAPSHOT_FILES = {
 export const LIVE_SNAPSHOT_PAYLOAD_FILE_LIMIT =
   FOLDER_LIMITS.maxFiles - Object.keys(LIVE_SNAPSHOT_FILES).length;
 
+/** Maximum aggregate JSON bytes materialized for sheet bindings or slides export slots. */
+export const LIVE_PROJECTION_BYTES = 32 * 1024 * 1024;
+
 export const LIVE_EDIT_OPERATION = 'live.edit' as const;
 export const LIVE_PUSH_OPERATION = 'live.push' as const;
 

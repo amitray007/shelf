@@ -1,4 +1,5 @@
 import { createHash, randomBytes } from 'node:crypto';
+import { setTimeout as sleep } from 'node:timers/promises';
 
 import {
   createFolderEntryContentService,
@@ -19,6 +20,7 @@ import { Pool } from 'pg';
 import { afterAll, beforeAll, describe, expect, it } from 'vitest';
 
 import { sealAllLiveGroups } from '../../../apps/api/src/operator/live.js';
+import { withDeadline } from '../../../apps/api/src/live/engines/yjs/journal.js';
 import {
   cleanupLiveHistory,
   createPostgresDatabase,
@@ -67,6 +69,7 @@ describePostgres('live repositories', () => {
     `.execute(database);
     await expect(migratePostgresToLatest(database)).resolves.toEqual([
       { migrationName: '0024_live_retention', status: 'Success' },
+      { migrationName: '0025_live_frozen_groups', status: 'Success' },
     ]);
   });
 
@@ -119,6 +122,7 @@ describePostgres('live repositories', () => {
       assets?: string[];
       exportText?: string;
       onError?: (error: unknown) => void;
+      beforeSnapshot?: () => Promise<void>;
     } = {},
   ) {
     const stored = new Map<string, Buffer>();
@@ -152,6 +156,7 @@ describePostgres('live repositories', () => {
     };
     const source: LiveSnapshotSource = {
       async snapshot({ state, tail, sequence }) {
+        await options.beforeSnapshot?.();
         expect(tail.every((entry) => entry.sequence <= sequence)).toBe(true);
         const bytes = tail.at(-1)?.update ?? state.state;
         return {
@@ -187,8 +192,11 @@ describePostgres('live repositories', () => {
     });
     async function advance(seconds: number) {
       const targetTime = seconds * 1000;
-      for (const [job, time] of [...jobs].toSorted((a, b) => a[1] - b[1])) {
-        if (time > targetTime || !jobs.delete(job)) continue;
+      for (;;) {
+        const next = [...jobs].toSorted((a, b) => a[1] - b[1])[0];
+        if (next === undefined || next[1] > targetTime) break;
+        const [job, time] = next;
+        jobs.delete(job);
         clock = time;
         await job();
       }
@@ -200,22 +208,29 @@ describePostgres('live repositories', () => {
       actorId: string,
       value: string,
       board = false,
+      timeoutMs?: number,
     ) {
       await advance(atSeconds);
       const update = { ...key, actorId, at: now() };
-      const sequence = await repos.transaction(key.artifactId, async (transaction) => {
-        await grouping.prepareUpdate(transaction, update);
-        const prior = await transaction.lastGroupedSequence(key);
-        const committed = board
-          ? await transaction.commitSnapshot({
-              ...key,
-              expectedSequence: prior,
-              state: Buffer.from(value),
-            })
-          : await transaction.append({ ...update, update: Buffer.from(value) });
-        await grouping.recordUpdate(transaction, { ...update, sequence: committed });
-        return committed;
-      });
+      const commit = (signal?: AbortSignal) =>
+        repos.transaction(key.artifactId, async (transaction) => {
+          if (board) await grouping.prepareUpdate(transaction, update);
+          const prior = await transaction.lastGroupedSequence(key);
+          const committed = board
+            ? await transaction.commitSnapshot({
+                ...key,
+                expectedSequence: prior,
+                state: Buffer.from(value),
+              })
+            : await transaction.append({ ...update, update: Buffer.from(value) });
+          await grouping.recordUpdate(transaction, { ...update, sequence: committed });
+          signal?.throwIfAborted();
+          return committed;
+        });
+      const sequence =
+        timeoutMs === undefined
+          ? await commit()
+          : await withDeadline(timeoutMs, new Error('Edit deadline expired.'), commit);
       await grouping.onCommittedUpdate({ ...update, sequence });
       return sequence;
     }
@@ -251,6 +266,7 @@ describePostgres('live repositories', () => {
     await live.append(key, 230, 'owner', 'abcd', true);
     await live.append(key, 238, 'agent', 'abcde', true);
     await live.append(key, 253, 'owner', 'abcdef', true);
+    await live.advance(253);
     const revisions = await history(key.artifactId);
     expect(revisions.map(({ contributor_ids }) => JSON.parse(contributor_ids))).toEqual([
       ['owner'],
@@ -264,26 +280,92 @@ describePostgres('live repositories', () => {
     expect(await history(key.artifactId)).toHaveLength(3);
   });
 
-  it('commits an edit when inline sealing fails after changing PostgreSQL state', async () => {
+  it.each(['doc', 'board'] as const)(
+    'commits a %s edit while an automatic seal exceeds its write deadline',
+    async (type) => {
+      const key = await initialize(`slow-seal-${type}`, type);
+      const board = type === 'board';
+      const queued = Promise.withResolvers<undefined>();
+      const live = lifecycle({
+        async beforeSnapshot() {
+          queued.resolve(undefined);
+          await sleep(950);
+        },
+      });
+      await live.append(key, 0, 'first', 'before', board);
+      await expect(live.append(key, 15, 'second', 'after', board, 800)).resolves.toBe(2);
+      const sealing = live.advance(15);
+      try {
+        await queued.promise;
+        await expect(live.append(key, 15, 'second', 'while sealing', board, 800)).resolves.toBe(3);
+        expect(await history(key.artifactId)).toEqual([]);
+      } finally {
+        await sealing;
+      }
+      const revisions = await history(key.artifactId);
+      expect(revisions).toHaveLength(1);
+      const sealed = await repos.readLiveSnapshot(key.artifactId, revisions[0]?.revision_id ?? '');
+      const state = sealed?.entries.find(({ path }) => path === 'state.bin');
+      expect(live.stored.get(state?.content.contentId ?? '')?.toString()).toBe('before');
+      await live.grouping.checkpoint(key);
+      expect(await history(key.artifactId)).toHaveLength(2);
+    },
+  );
+
+  it('keeps edits in separate revisions when a background seal fails', async () => {
     const key = await initialize('inline-seal-rollback', 'board');
     const errors: unknown[] = [];
-    const live = lifecycle({ onError: (error) => errors.push(error) });
-    const seal = live.sealer.seal;
-    const failure = new Error('Seal failed after writing its revision.');
-    live.sealer.seal = async (...args) => {
-      await seal(...args);
-      throw failure;
-    };
+    const failure = new Error('Storage failed during seal.');
+    let fail = true;
+    const live = lifecycle({
+      onError: (error) => errors.push(error),
+      async beforeSnapshot() {
+        if (fail) throw failure;
+      },
+    });
 
     await live.append(key, 0, 'first', 'before', true);
     await expect(live.append(key, 15, 'second', 'after', true)).resolves.toBe(2);
+    await live.advance(15);
     expect(errors).toEqual([failure]);
     expect(await history(key.artifactId)).toEqual([]);
     expect(await repos.getOpenGroup(key.artifactId)).toMatchObject({ throughSequence: 2 });
     expect((await repos.readState(key.artifactId))?.state.state.toString()).toBe('after');
-    live.sealer.seal = seal;
+    fail = false;
     await expect(live.grouping.checkpoint(key)).resolves.toEqual(expect.any(String));
-    expect(await history(key.artifactId)).toHaveLength(1);
+    expect(await history(key.artifactId)).toHaveLength(2);
+  });
+
+  it('holds only the artifact with a failed startup orphan seal until its retry', async () => {
+    const key = await initialize('failed-startup-orphan');
+    const other = await initialize('healthy-startup-artifact');
+    const prior = lifecycle();
+    await prior.append(key, 0, 'before-restart', 'orphan');
+    prior.grouping.close();
+    let fail = true;
+    const errors: unknown[] = [];
+    const live = lifecycle({
+      onError: (error) => errors.push(error),
+      async beforeSnapshot() {
+        if (fail) throw new Error('Storage unavailable during startup.');
+      },
+    });
+    await expect(live.grouping.sweepOrphans('installation')).resolves.toEqual([]);
+    expect(errors).toHaveLength(1);
+    await expect(live.append(key, 0, 'after-restart', 'new')).rejects.toMatchObject({
+      code: 'SERVICE_UNAVAILABLE',
+      retryable: true,
+    });
+    await expect(live.append(other, 0, 'writer', 'unaffected')).resolves.toBe(1);
+    expect((await repos.readState(key.artifactId))?.state.committedSequence).toBe(1);
+    fail = false;
+    await live.advance(1);
+    await expect(live.append(key, 1, 'after-restart', 'new')).resolves.toBe(2);
+    await live.grouping.checkpoint(key);
+    expect(
+      (await history(key.artifactId)).map(({ contributor_ids }) => JSON.parse(contributor_ids)),
+    ).toEqual([['before-restart'], ['after-restart']]);
+    await live.grouping.checkpoint(other);
   });
 
   it('counts unpopulated slot declarations toward the snapshot file budget', async () => {

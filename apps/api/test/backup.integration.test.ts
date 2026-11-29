@@ -11,6 +11,7 @@ import {
   type LiveSnapshotSource,
   type StoredPublish,
 } from '@shelf/core';
+import { initializeSheet, sheetCellId } from '@shelf/core/live/sheets';
 import {
   createPostgresDatabase,
   createPostgresLiveRepositories,
@@ -20,7 +21,9 @@ import {
 import { LocalContentStorage } from '@shelf/storage';
 import { Pool } from 'pg';
 import { afterAll, beforeAll, describe, expect, it } from 'vitest';
+import * as Y from 'yjs';
 
+import { storeSlotPayload } from '../src/live/slots.js';
 import { runShelfAdmin } from '../src/operator/cli.js';
 
 const adminConnectionString = process.env.SHELF_TEST_POSTGRES_URL;
@@ -313,6 +316,122 @@ describePostgres('offline Local File backup and restore', () => {
     });
     await restoredDatabase.destroy();
   });
+
+  it('backs up one large slot payload shared by 80 sheet bindings with --seal-all', async () => {
+    const sourceDatabase = createPostgresDatabase({ connectionString: sourceUrl });
+    const live = createPostgresLiveRepositories(sourceDatabase);
+    const contentRoot = join(root, 'source-content');
+    const storage = new LocalContentStorage({ root: contentRoot });
+    const key = { artifactId: 'repeated-sheet-bindings', epoch: 1 };
+    const actorId = 'actor-agent';
+    const doc = new Y.Doc();
+    try {
+      await sourceDatabase
+        .insertInto('shelf_artifacts')
+        .values({
+          artifact_id: key.artifactId,
+          installation_id: 'installation-main',
+          workspace_id: 'workspace-main',
+          kind: 'live',
+          name: 'Repeated sheet bindings',
+        })
+        .execute();
+      const model = initializeSheet(doc, 80, 1);
+      await live.initialize({
+        ...key,
+        editMode: 'open',
+        liveType: 'sheet',
+        engineVersion: '1',
+        state: Y.encodeStateAsUpdate(doc),
+      });
+      const before = Y.encodeStateVector(doc);
+      const slot = { ...key, slotName: 'orders' };
+      await live.declareSlot({ ...slot, mode: 'replace', schema: { type: 'object' } });
+      const rows = [{ amount: 'x'.repeat(8 * 1024 * 1024) }];
+      const payload = await storeSlotPayload(storage, rows, new AbortController().signal);
+      await live.pushSlotVersion({
+        ...slot,
+        actorId,
+        payload,
+        rowCount: 1,
+        idempotencyKey: 'large-orders',
+        requestHash: 'orders',
+      });
+      const column = model.columns.get(0);
+      for (const row of model.rows.toArray()) {
+        const id = sheetCellId(row, column);
+        model.bindings.set(id, {
+          slot: slot.slotName,
+          rows: [row],
+          columns: [column],
+          fields: ['amount'],
+        });
+      }
+      await live.transaction(key.artifactId, async (tx) => {
+        const at = new Date();
+        const groupId = 'repeated-bindings-group';
+        const sequence = await tx.append({
+          ...key,
+          actorId,
+          update: Y.encodeStateAsUpdate(doc, before),
+        });
+        await tx.openGroup({ ...key, groupId, openedAt: at });
+        await tx.recordStep({
+          ...key,
+          groupId,
+          actorId,
+          stepId: 'bind-amount',
+          startedAt: at,
+          endedAt: at,
+          firstSequence: sequence,
+        });
+        await tx.extendGroup({ ...key, groupId, throughSequence: sequence, lastEditAt: at });
+      });
+      const backup = await command(environment(sourceUrl, contentRoot), [
+        'backup',
+        'create',
+        '--output',
+        join(root, 'sheet-backup'),
+        '--confirm-offline',
+        'installation-main',
+        '--seal-all',
+      ]);
+      expect(backup.code, backup.stderr).toBe(0);
+      expect(JSON.parse(backup.stdout)).toMatchObject({
+        status: 'created',
+        backupId: 'sheet-backup',
+      });
+      const artifact = await sourceDatabase
+        .selectFrom('shelf_artifacts')
+        .select('latest_revision_id')
+        .where('artifact_id', '=', key.artifactId)
+        .executeTakeFirstOrThrow();
+      const snapshot = await live.readLiveSnapshot(
+        key.artifactId,
+        artifact.latest_revision_id ?? '',
+      );
+      const content = snapshot?.entries.find(({ path }) => path === 'content.json');
+      if (content?.kind !== 'file') throw new Error('Missing sealed sheet content.');
+      expect(content.content.byteCount).toBeLessThan(32 * 1024);
+      const exported = JSON.parse(await collect(await storage.read(content.content, {})));
+      expect(exported).toMatchObject({ bindingValues: 'slots', cells: [] });
+      expect(exported.bindings).toHaveLength(80);
+      if ('inlineRows' in payload) throw new Error('Expected an external slot payload.');
+      expect(
+        snapshot?.entries.filter(({ kind, path }) => kind === 'file' && path.startsWith('slots/')),
+      ).toMatchObject([
+        {
+          kind: 'file',
+          path: 'slots/orders.json',
+          mediaType: 'application/json',
+          content: { byteCount: payload.byteCount, contentHash: payload.contentHash },
+        },
+      ]);
+    } finally {
+      doc.destroy();
+      await sourceDatabase.destroy();
+    }
+  }, 20_000);
 });
 
 function environment(databaseUrlValue: string, contentRoot: string) {

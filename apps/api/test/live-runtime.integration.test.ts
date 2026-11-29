@@ -357,8 +357,8 @@ it.skipIf(adminUrl === undefined)(
         kind: 'live',
         liveType: 'doc',
       });
-      const mintTicket = async (id: string, engine: string) => {
-        const response = await fetch(`${baseUrl}/api/v1/live/tickets`, {
+      const requestEditTicket = (id: string, engine: string) =>
+        fetch(`${baseUrl}/api/v1/live/tickets`, {
           method: 'POST',
           headers: {
             'content-type': 'application/json',
@@ -366,6 +366,8 @@ it.skipIf(adminUrl === undefined)(
           },
           body: JSON.stringify({ artifactId: id, engine, permission: 'edit' }),
         });
+      const mintTicket = async (id: string, engine: string) => {
+        const response = await requestEditTicket(id, engine);
         expect(response.status).toBe(200);
         const { ticket } = (await response.json()) as { ticket: string };
         return ticket;
@@ -734,6 +736,12 @@ it.skipIf(adminUrl === undefined)(
         expect.any(String),
       );
       startupErrors.mockRestore();
+      const unavailable = await requestEditTicket(boardId, 'tldraw');
+      expect(unavailable.status).toBe(503);
+      await expect(unavailable.json()).resolves.toMatchObject({
+        error: { code: 'SERVICE_UNAVAILABLE', retryable: true },
+      });
+      expect((await requestEditTicket(artifact, 'yjs')).status).toBe(200);
       expect(await history()).toHaveLength(4);
       expect(await history(boardId)).toHaveLength(3);
       await databasePool.query('update shelf_live_state set state = $2 where artifact_id = $1', [
@@ -743,6 +751,9 @@ it.skipIf(adminUrl === undefined)(
       await vi.waitFor(async () => expect(await history(boardId)).toHaveLength(4), {
         timeout: 3_000,
       });
+      await vi.waitFor(async () =>
+        expect((await requestEditTicket(boardId, 'tldraw')).status).toBe(200),
+      );
       await recoveredServer.close();
 
       const sheetServer = await createBuiltServer(config, { grouping: { idleMs: 15_000 } });
@@ -832,7 +843,11 @@ it.skipIf(adminUrl === undefined)(
       };
       const content = await readSnapshotFile(online, 'content.json');
       expect(JSON.parse(content)).toMatchObject({
-        cells: [expect.objectContaining({ input: '123' })],
+        cells: [],
+        bindingValues: 'slots',
+        bindings: [
+          [expect.any(String), expect.objectContaining({ slot: 'revenue', fields: ['cents'] })],
+        ],
       });
       expect(await readSnapshotFile(sealed, 'content.json')).toBe(content);
       const slotIndex = await readSnapshotFile(online, 'slots.json');
