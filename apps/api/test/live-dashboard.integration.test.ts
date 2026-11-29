@@ -11,8 +11,7 @@ import { chromium, webkit } from '@playwright/test';
 import { Pool } from 'pg';
 import { it } from 'vitest';
 
-import { createShelfServer } from '../src/server.js';
-import { loadShelfServerConfig } from '../src/server-config.js';
+import type { createShelfServer } from '../src/server.js';
 
 const cwd = resolve(import.meta.dirname, '../../..');
 const exec = promisify(execFile);
@@ -47,6 +46,8 @@ it.skipIf(Boolean(skipReason)).each(['dashboard', 'data'])(
   `%s browser proof in Chromium and WebKit${skipReason ? ` (skipped: ${skipReason})` : ''}`,
   async (suite) => {
     const charts = suite === 'data';
+    const { createShelfServer: createBuiltServer } = await import('../dist/server.js');
+    const { loadShelfServerConfig } = await import('../dist/server-config.js');
     const directory = await mkdtemp(join(tmpdir(), 'shelf-live-dashboard-'));
     const database = `shelf_u12_${randomBytes(8).toString('hex')}`;
     const url = new URL(adminUrl as string);
@@ -98,7 +99,7 @@ it.skipIf(Boolean(skipReason)).each(['dashboard', 'data'])(
         '--grant',
         'workspace-main:revision.read',
       ]);
-      server = await createShelfServer(
+      server = await createBuiltServer(
         { ...(await loadShelfServerConfig(env)), port },
         {
           grouping: { idleMs: 1_500 },
