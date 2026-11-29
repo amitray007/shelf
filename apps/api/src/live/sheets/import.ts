@@ -13,6 +13,7 @@ import * as Y from 'yjs';
 
 import { evaluateSheet } from './evaluation.js';
 import { invalidSheet, sheetError } from './operations.js';
+import { xlsxUploadLimit } from './xlsx-archive.js';
 
 function csvInputs(source: string): EngineCell[] {
   const input = source.replace(/^\uFEFF/u, '');
@@ -51,8 +52,11 @@ function csvInputs(source: string): EngineCell[] {
 export async function importSheet(format: 'csv' | 'xlsx', content: string): Promise<Uint8Array> {
   const doc = new Y.Doc();
   try {
-    if (format === 'xlsx' && !/^[A-Za-z0-9+/]+={0,2}$/u.test(content))
-      invalidSheet('Supply the XLSX file as base64.');
+    if (format === 'xlsx') {
+      if (Buffer.byteLength(content, 'base64') > xlsxUploadLimit)
+        invalidSheet('The compressed XLSX workbook exceeds 10 MiB.');
+      if (!/^[A-Za-z0-9+/]+={0,2}$/u.test(content)) invalidSheet('Supply the XLSX file as base64.');
+    }
     const inputs =
       format === 'csv'
         ? csvInputs(content)

@@ -2,9 +2,12 @@
 import { parentPort, workerData } from 'node:worker_threads';
 import type { SheetWork } from '@shelf/core/live/sheets/engine';
 import { runNodeSheetWork } from '@shelf/core/live/sheets/node';
+import { validateXlsxArchive } from './xlsx-archive.js';
 
 try {
-  parentPort?.postMessage({ result: await runNodeSheetWork(workerData as SheetWork) });
+  const work = workerData as SheetWork;
+  if (work.kind === 'import') await validateXlsxArchive(work.bytes);
+  parentPort?.postMessage({ result: await runNodeSheetWork(work) });
 } catch (error) {
   parentPort?.postMessage({
     error: error instanceof Error ? error.message : 'The sheet engine failed.',

@@ -163,6 +163,33 @@ describe('sheet state', () => {
 });
 
 describe('sheet worker', () => {
+  it('rejects a ZIP entry advertising an oversized expansion before import', async () => {
+    const file = Buffer.from(
+      await evaluateSheet<Uint8Array>({
+        kind: 'export',
+        inputs: [{ row: 1, column: 1, input: '1' }],
+      }),
+    );
+    const centralDirectory = file.readUInt32LE(file.length - 6);
+    expect(file.readUInt32LE(centralDirectory)).toBe(0x02014b50);
+    file.writeUInt32LE(60 * 1024 * 1024, centralDirectory + 24);
+    await expect(evaluateSheet({ kind: 'import', bytes: file })).rejects.toMatchObject({
+      code: 'INVALID_REQUEST',
+      message: expect.stringContaining('exceeds 16 MiB expanded'),
+    });
+  });
+
+  it('rejects workbook data beyond the sheet dimensions', async () => {
+    const bytes = await evaluateSheet<Uint8Array>({
+      kind: 'export',
+      inputs: [{ row: 100_001, column: 1, input: '1' }],
+    });
+    await expect(evaluateSheet({ kind: 'import', bytes })).rejects.toMatchObject({
+      code: 'INVALID_REQUEST',
+      message: expect.stringContaining('exceeds the sheet dimensions'),
+    });
+  });
+
   it('computes a diamond with a shared dependency, then round-trips XLSX', async () => {
     const inputs = ['7', '=A1*3', '=A1-4', '=B1+C1'].map((input, index) => ({
       row: 1,

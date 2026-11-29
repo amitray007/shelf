@@ -109,7 +109,7 @@ test('sheets recalculate across peers, show agent presence and project slot push
     await shelf(['push', '--artifact', artifact, '--slot', 'metrics', '--file', data]);
     for (const page of [left, right, visitor]) {
       const bound = page.getByRole('gridcell', { name: 'B2, slot metrics' });
-      await expect(bound).toHaveText('91', { timeout: 12_000 });
+      await expect(bound.locator('.sheet-value')).toHaveText('91', { timeout: 12_000 });
       await expect(bound).toHaveAttribute('data-readonly', 'true');
     }
     const deletion = await edit(request, [{ op: 'deleteRows', before: 'A1', count: 1 }]);
