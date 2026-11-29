@@ -313,7 +313,7 @@ test('document chart updates in Latest and survives eviction in a pin', async ({
   await doc.push('North', 18);
   await signIn(page);
   await page.goto(doc.editor);
-  const agent = await browser.newPage({ baseURL: origin });
+  const agent = await browser.newPage({ baseURL: new URL(page.url()).origin });
   try {
     await signIn(agent);
     await agent.route('**/api/v1/live/tickets', (route) =>
