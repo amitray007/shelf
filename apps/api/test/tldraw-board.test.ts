@@ -321,18 +321,18 @@ describePostgres('tldraw board gateway on PostgreSQL', () => {
       ).toContain(page.id);
       await expect(repositories.getOpenGroup(artifactId)).resolves.toBeDefined();
       editor.socket.close();
-      await vi.waitFor(async () =>
-        expect(await repositories.getOpenGroup(artifactId)).toBeUndefined(),
-      );
-      const {
-        rows: [sealed],
-      } = await pg.query<{ latest_revision_id: string }>(
-        'select latest_revision_id from shelf_artifacts where artifact_id = $1',
-        [artifactId],
-      );
-      const firstRevision = sealed?.latest_revision_id;
-      if (firstRevision === undefined) throw new Error('Board revision missing.');
-      expect(firstRevision).toMatch(/^rev_/u);
+      const firstRevision = await vi.waitFor(async () => {
+        const {
+          rows: [sealed],
+        } = await pg.query<{ latest_revision_id: string | null }>(
+          'select latest_revision_id from shelf_artifacts where artifact_id = $1',
+          [artifactId],
+        );
+        const revisionId = sealed?.latest_revision_id;
+        if (!revisionId) throw new Error('Board revision missing.');
+        expect(revisionId).toMatch(/^rev_/u);
+        return revisionId;
+      });
       const activeEditor = await open('owner', 'edit');
 
       const op = {

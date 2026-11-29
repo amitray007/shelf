@@ -301,7 +301,7 @@ export async function createShelfServer(
           : { boardAssetMaxBytes: config.boardAssetMaxBytes }),
         admissions,
         async drain() {
-          await Promise.all([yjs.drain(), board?.close()]);
+          await Promise.all([yjs.drain(), board?.close(), grouping.drain()]);
         },
         origin,
         engines,
@@ -386,7 +386,6 @@ export async function createShelfServer(
       ...(config.webRoot === undefined ? {} : { webRoot: config.webRoot }),
     });
     app = shelfApp;
-    shelfApp.addHook('onClose', () => grouping.drain());
     const abuseCleanup = createCommentAbuseCleanupScheduler(
       persistence.commentRepository,
       shelfApp.log,
