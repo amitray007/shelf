@@ -38,6 +38,8 @@ import {
   updateArtifactCommentThread,
 } from './api.js';
 import { liveArtifactPath, liveArtifactTypes } from './live-artifact-types.js';
+import { LiveArtifactPreview } from './live-artifact-preview.js';
+import { LiveRevisionGroup } from './live-revision-group.js';
 import { LiveEditModeControl } from './live-edit-mode.js';
 import { ArtifactShareDialog } from './artifact-share-dialog.js';
 import { DeleteArtifactDialog } from './delete-artifact-dialog.js';
@@ -682,11 +684,13 @@ export function ArtifactPage() {
               </span>
               <div className="managed-stage-actions">
                 <span>
-                  {viewingLatest
-                    ? `${ordinal(viewedRevision.revisionNumber)} Revision`
-                    : `Viewing ${ordinal(viewedRevision.revisionNumber)} Revision`}
+                  {live
+                    ? `${ordinal(latest.revisionNumber)} Revision · Sealed`
+                    : viewingLatest
+                      ? `${ordinal(viewedRevision.revisionNumber)} Revision`
+                      : `Viewing ${ordinal(viewedRevision.revisionNumber)} Revision`}
                 </span>
-                {viewingLatest ? null : (
+                {live || viewingLatest ? null : (
                   <Button
                     onClick={() => viewRevision(latest)}
                     size="sm"
@@ -709,14 +713,22 @@ export function ArtifactPage() {
                 />
               </div>
             </header>
-            {live ? (
-              payload.editMode === undefined ? null : (
-                <LiveEditModeControl
+            {live && artifact.liveType !== undefined ? (
+              <>
+                <LiveArtifactPreview
                   artifactId={artifact.artifactId}
-                  initialMode={payload.editMode}
-                  key={`${artifact.artifactId}:${payload.editMode}`}
+                  key={latest.revisionId}
+                  liveType={artifact.liveType}
+                  revisionId={latest.revisionId}
                 />
-              )
+                {payload.editMode !== undefined && (
+                  <LiveEditModeControl
+                    artifactId={artifact.artifactId}
+                    initialMode={payload.editMode}
+                    key={`${artifact.artifactId}:${payload.editMode}`}
+                  />
+                )}
+              </>
             ) : (
               <ManagedArtifactContent
                 bytes={payload.bytes}
@@ -882,23 +894,7 @@ export function ArtifactPage() {
                                   <p className="revision-source">{revisionSourceName(revision)}</p>
                                 )
                               ) : (
-                                <details className="live-revision-group">
-                                  <summary>
-                                    {liveGroup.steps.length}{' '}
-                                    {liveGroup.steps.length === 1 ? 'edit step' : 'edit steps'}
-                                  </summary>
-                                  <p>Contributors: {liveGroup.contributors.join(', ')}</p>
-                                  <ol>
-                                    {liveGroup.steps.map((step) => (
-                                      <li key={step.stepId}>
-                                        {step.actorId} ·{' '}
-                                        <time dateTime={step.startedAt}>
-                                          {dateTime(step.startedAt)}
-                                        </time>
-                                      </li>
-                                    ))}
-                                  </ol>
-                                </details>
+                                <LiveRevisionGroup group={liveGroup} />
                               )}
                               {restoreSourceId === undefined ? null : (
                                 <div className="revision-lineage">

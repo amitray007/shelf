@@ -22026,6 +22026,33 @@
                               "type": "string"
                             }
                           },
+                          "contributorDetails": {
+                            "type": "array",
+                            "items": {
+                              "type": "object",
+                              "required": ["actorId"],
+                              "properties": {
+                                "actorId": {
+                                  "type": "string"
+                                },
+                                "displayName": {
+                                  "type": "string"
+                                },
+                                "kind": {
+                                  "anyOf": [
+                                    {
+                                      "type": "string",
+                                      "enum": ["human"]
+                                    },
+                                    {
+                                      "type": "string",
+                                      "enum": ["agent"]
+                                    }
+                                  ]
+                                }
+                              }
+                            }
+                          },
                           "steps": {
                             "type": "array",
                             "items": {
@@ -22037,6 +22064,21 @@
                                 },
                                 "actorId": {
                                   "type": "string"
+                                },
+                                "displayName": {
+                                  "type": "string"
+                                },
+                                "kind": {
+                                  "anyOf": [
+                                    {
+                                      "type": "string",
+                                      "enum": ["human"]
+                                    },
+                                    {
+                                      "type": "string",
+                                      "enum": ["agent"]
+                                    }
+                                  ]
                                 },
                                 "startedAt": {
                                   "type": "string",
