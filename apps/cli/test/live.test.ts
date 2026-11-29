@@ -1,4 +1,5 @@
 import {
+  mkdir,
   mkdtemp,
   readFile,
   readdir,
@@ -639,6 +640,32 @@ it('serves all five live types and the added tools over MCP stdio', async () => 
     expect(requests).toHaveLength(requestsBeforeRejection);
     expect(await readFile(outsideFile, 'utf8')).toBe('keep');
     exportReadable = true;
+    const privateFile = join(directory, '.private.csv');
+    await writeFile(privateFile, 'keep');
+    const privateDir = join(directory, '.private');
+    await mkdir(privateDir);
+    await symlink(privateDir, join(directory, 'alias'), 'junction');
+    await symlink(output, join(directory, 'linked.csv'), 'file');
+    const requestsBeforeOverwrite = requests.length;
+    for (const rejectedPath of [
+      '.private.csv',
+      '.private/report.csv',
+      'alias/report.csv',
+      'linked.csv',
+    ]) {
+      expect(
+        await client.callTool({
+          name: 'live_export',
+          arguments: { ...exportCsv, output: rejectedPath, overwrite: true },
+        }),
+      ).toMatchObject({
+        isError: true,
+        structuredContent: { error: { code: 'INVALID_REQUEST' } },
+      });
+    }
+    expect(requests).toHaveLength(requestsBeforeOverwrite);
+    expect(await readFile(privateFile, 'utf8')).toBe('keep');
+    expect(await realpath(join(directory, 'linked.csv'))).toBe(output);
     await writeFile(output, 'old content');
     await call('live_export', { ...exportCsv, overwrite: true });
     expect(await readFile(output, 'utf8')).toBe('revenue\n');

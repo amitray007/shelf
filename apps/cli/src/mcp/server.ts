@@ -1,4 +1,4 @@
-import { realpath } from 'node:fs/promises';
+import { lstat, realpath } from 'node:fs/promises';
 import { basename, dirname, isAbsolute, relative, resolve, sep } from 'node:path';
 import { Server } from '@modelcontextprotocol/sdk/server/index.js';
 import { StdioServerTransport } from '@modelcontextprotocol/sdk/server/stdio.js';
@@ -74,17 +74,33 @@ function isOutside(root: string, path: string): boolean {
   return local === '..' || local.startsWith(`..${sep}`) || isAbsolute(local);
 }
 
+function hasDotSegment(path: string): boolean {
+  return path.split(sep).some((segment) => segment.startsWith('.'));
+}
+
 async function exportPath(root: string, output: string): Promise<string> {
   const path = resolve(root, output);
   const error = () =>
     failure('INVALID_REQUEST', 'Export to a file inside the MCP working directory.');
-  if (path === root || isOutside(root, path)) throw error();
+  const segments = output.split(process.platform === 'win32' ? /[\\/]/u : '/');
+  if (
+    path === root ||
+    isOutside(root, path) ||
+    hasDotSegment(relative(root, path)) ||
+    segments.includes('.') ||
+    segments.includes('..')
+  )
+    throw error();
   const parent = await realpath(dirname(path)).catch(() => {
     throw error();
   });
-  if (isOutside(root, parent)) throw error();
-  // The download creates a new inode and atomically replaces the final entry without following it.
-  return resolve(parent, basename(path));
+  if (isOutside(root, parent) || hasDotSegment(relative(root, parent))) throw error();
+  const destination = resolve(parent, basename(path));
+  const existing = await lstat(destination).catch((cause: NodeJS.ErrnoException) => {
+    if (cause.code !== 'ENOENT') throw error();
+  });
+  if (existing !== undefined && !existing.isFile()) throw error();
+  return destination;
 }
 
 function liveTools(
