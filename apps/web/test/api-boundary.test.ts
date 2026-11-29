@@ -1079,7 +1079,7 @@ describe('viewer content boundary', () => {
     });
     vi.stubGlobal(
       'fetch',
-      // oxlint-disable-next-line unicorn/no-useless-promise-resolve-reject -- The fixture preserves the existing rejected fetch promise timing.
+      // oxlint-disable-next-line unicorn/no-useless-promise-resolve-reject -- The async fetch mock adopts the rejected promise, which defers the offline failure compared with throwing directly.
       vi.fn<typeof globalThis.fetch>(async () => Promise.reject(new Error('offline'))),
     );
 

@@ -377,7 +377,7 @@ export function ViewerPage() {
         );
       } catch {
         // A failed background check must not replace content that is already open.
-        // oxlint-disable-next-line react/todo -- Keep the cleanup and error propagation of this try/finally block.
+        // oxlint-disable-next-line react/todo -- React Compiler skips functions with a finally clause.
       } finally {
         if (updateCheck.current === controller) {
           updateCheck.current = null;

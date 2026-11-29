@@ -50,7 +50,7 @@ export function PermanentlyDeleteArtifactDialog({
           ? caught.message
           : 'Permanent artifact deletion failed.',
       );
-      // oxlint-disable-next-line react/todo -- Keep the cleanup and error propagation of this try/finally block.
+      // oxlint-disable-next-line react/todo -- React Compiler skips functions with a finally clause.
     } finally {
       setBusy(false);
     }
@@ -136,7 +136,7 @@ export function EmptyTrashDialog({
       onEmptied(result.purgedArtifactCount);
     } catch (caught) {
       setError(caught instanceof DashboardApiError ? caught.message : 'Empty Trash failed.');
-      // oxlint-disable-next-line react/todo -- Keep the cleanup and error propagation of this try/finally block.
+      // oxlint-disable-next-line react/todo -- React Compiler skips functions with a finally clause.
     } finally {
       setBusy(false);
     }

@@ -46,7 +46,7 @@ export function HtmlPreviewSettingsPage() {
           ? caught.message
           : 'Shelf could not save trusted asset sources. Try again.',
       );
-      // oxlint-disable-next-line react/todo -- Keep the cleanup and error propagation of this try/finally block.
+      // oxlint-disable-next-line react/todo -- React Compiler skips functions with a finally clause.
     } finally {
       setPending(false);
     }

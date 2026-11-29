@@ -34,15 +34,15 @@ export function DashboardLayout() {
   // navigation resolves from cache instead of the network.
   useEffect(() => {
     const prefetch = () => {
-      // oxlint-disable-next-line react/todo -- This lazy route keeps its module outside the initial dashboard bundle.
+      // oxlint-disable-next-line react/todo -- React Compiler cannot compile dynamic import() inside this idle prefetch callback.
       void import('./artifacts-page.js');
-      // oxlint-disable-next-line react/todo -- This lazy route keeps its module outside the initial dashboard bundle.
+      // oxlint-disable-next-line react/todo -- React Compiler cannot compile dynamic import() inside this idle prefetch callback.
       void import('./artifact-page.js');
-      // oxlint-disable-next-line react/todo -- This lazy route keeps its module outside the initial dashboard bundle.
+      // oxlint-disable-next-line react/todo -- React Compiler cannot compile dynamic import() inside this idle prefetch callback.
       void import('./trash-page.js');
-      // oxlint-disable-next-line react/todo -- This lazy route keeps its module outside the initial dashboard bundle.
+      // oxlint-disable-next-line react/todo -- React Compiler cannot compile dynamic import() inside this idle prefetch callback.
       void import('./access-page.js');
-      // oxlint-disable-next-line react/todo -- This lazy route keeps its module outside the initial dashboard bundle.
+      // oxlint-disable-next-line react/todo -- React Compiler cannot compile dynamic import() inside this idle prefetch callback.
       void import('./html-preview-settings-page.js');
     };
     if (typeof window.requestIdleCallback === 'function') {

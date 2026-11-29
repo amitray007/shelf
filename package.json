@@ -24,6 +24,7 @@
     "dev:web": "pnpm --filter @shelf/web dev",
     "format": "oxfmt '**/*.{js,jsx,ts,tsx,mjs,cjs,json,jsonc,css}'",
     "format:check": "oxfmt --check '**/*.{js,jsx,ts,tsx,mjs,cjs,json,jsonc,css}'",
+    "licenses": "node scripts/check-licenses.mjs",
     "lint": "oxlint .",
     "renderer:dev": "node --env-file=.env.dev apps/api/dist/renderer-cli.js",
     "renderer:start": "node apps/api/dist/renderer-cli.js",
@@ -43,6 +44,7 @@
     "knip": "6.49.0",
     "oxfmt": "^0.80.0",
     "oxlint": "^1.95.0",
+    "spdx-expression-parse": "5.0.0",
     "typescript": "7.0.2",
     "ultracite": "8.3.1",
     "vitest": "4.1.11"

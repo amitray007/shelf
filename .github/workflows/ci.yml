@@ -30,6 +30,8 @@ jobs:
         run: pnpm lint
       - run: pnpm typecheck
       - run: pnpm build
+      - name: Check dependency licenses
+        run: pnpm run licenses
 
   test:
     name: unit + integration (PostgreSQL)

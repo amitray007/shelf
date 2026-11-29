@@ -304,7 +304,7 @@ export function PdfViewer({
         : clampZoom(zoom);
       const viewport = page.getViewport({ scale: nextZoom });
       const context = canvas.getContext('2d');
-      // oxlint-disable-next-line react/todo -- The existing throw routes canvas initialization failure through the PDF error handler.
+      // oxlint-disable-next-line react/todo -- React Compiler cannot compile this throw inside try/catch.
       if (context === null) throw new Error('The browser could not create a PDF canvas.');
 
       canvas.width = Math.ceil(viewport.width * pixelRatio);
@@ -325,7 +325,7 @@ export function PdfViewer({
           error instanceof Error ? error.message : 'The PDF page could not be rendered.',
         );
       }
-      // oxlint-disable-next-line react/todo -- Keep the cleanup and error propagation of this try/finally block.
+      // oxlint-disable-next-line react/todo -- React Compiler skips functions with a finally clause.
     } finally {
       if (renderVersion === renderVersionRef.current) setRendering(false);
     }

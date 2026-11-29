@@ -45,7 +45,7 @@ export function DeleteWorkspaceDialog({
       onDeleted(workspaceId);
     } catch (caught) {
       setError(caught instanceof DashboardApiError ? caught.message : 'Workspace deletion failed.');
-      // oxlint-disable-next-line react/todo -- Keep the cleanup and error propagation of this try/finally block.
+      // oxlint-disable-next-line react/todo -- React Compiler skips functions with a finally clause.
     } finally {
       setBusy(false);
     }

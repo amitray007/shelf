@@ -189,7 +189,7 @@ export function ShareDialog({
       void revalidator.revalidate();
     } catch (caught) {
       failCreate(caught instanceof DashboardApiError ? caught.message : 'Share creation failed.');
-      // oxlint-disable-next-line react/todo -- Keep the cleanup and error propagation of this try/finally block.
+      // oxlint-disable-next-line react/todo -- React Compiler skips functions with a finally clause.
     } finally {
       busyRef.current = false;
       setBusy(false);

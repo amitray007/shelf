@@ -48,7 +48,7 @@ export function InlineSourceThread({
         message: cause instanceof Error ? cause.message : 'Could not save this comment.',
         postId,
       });
-      // oxlint-disable-next-line react/todo -- Keep the cleanup and error propagation of this try/finally block.
+      // oxlint-disable-next-line react/todo -- React Compiler skips functions with a finally clause.
     } finally {
       setPostActionPending(false);
     }
@@ -64,7 +64,7 @@ export function InlineSourceThread({
     } catch (cause) {
       const message = cause instanceof Error ? cause.message : 'Could not delete this comment.';
       setPostActionError({ message, postId });
-      // oxlint-disable-next-line react/todo -- Keep the cleanup and error propagation of this try/finally block.
+      // oxlint-disable-next-line react/todo -- React Compiler skips functions with a finally clause.
     } finally {
       setPostActionPending(false);
     }
