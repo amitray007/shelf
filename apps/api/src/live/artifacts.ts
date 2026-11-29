@@ -382,7 +382,7 @@ export function registerLiveArtifactRoutes(
       },
     },
     async (request, reply) => {
-      const { actor } = await authorize(request, reply, LIVE_EDIT_OPERATION);
+      const { actor, signal } = await authorize(request, reply, LIVE_EDIT_OPERATION);
       const artifactId = request.params.id;
       const current = await settings(artifactId, persistence().repositories);
       if (options?.restore === undefined) throw unavailable('Live restore is unavailable.');
@@ -394,6 +394,7 @@ export function registerLiveArtifactRoutes(
           actorId: actor.actorId,
           ...request.body,
           requireOpen: actor.authenticationMethod === 'human-session',
+          signal,
         })),
       };
     },

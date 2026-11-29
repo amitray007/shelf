@@ -48,7 +48,11 @@ function fixture() {
   const onError = vi.fn();
   const grouping = createLiveGroupingService({
     repositories,
-    sealer: { seal, freeze: (repos, group) => repos.freezeGroup(group, []) },
+    sealer: {
+      seal,
+      freeze: (repos, group) => repos.freezeGroup(group, []),
+      discardWritten: vi.fn(),
+    },
     onError,
     now: () => new Date(),
     schedule(delay, run) {

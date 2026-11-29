@@ -101,6 +101,37 @@ describe('shelf live', () => {
     );
   });
 
+  it.each([
+    [true, 6],
+    [false, 5],
+  ] as const)(
+    'maps a live restore conflict with retryable=%s to exit %s',
+    async (retryable, code) => {
+      const result = {
+        error: {
+          code: 'LIVE_EDIT_CONFLICT',
+          message: 'Restore conflicted with another edit.',
+          retryable,
+          requestId: 'test',
+        },
+      };
+      const fetch = vi
+        .fn<typeof globalThis.fetch>()
+        .mockResolvedValue(Response.json(result, { status: 409 }));
+      expect(
+        await run(fetch, [
+          'restore',
+          '--artifact',
+          artifactId,
+          '--revision',
+          'rev_0123456789abcdefghijkl',
+          '--idempotency-key',
+          'retry-restore',
+        ]),
+      ).toEqual({ code, stdout: '', stderr: `${JSON.stringify(result)}\n` });
+    },
+  );
+
   it('puts slot declarations and passes through the validation envelope', async () => {
     const schema = { type: 'object' };
     const path = join(await temporaryDir(), 'schema.json');

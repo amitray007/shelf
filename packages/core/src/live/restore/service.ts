@@ -8,6 +8,8 @@ import { createOpaqueId } from '../../publishing/publish.js';
 import type { LiveEpoch, LiveRepositories } from '../model.js';
 import type { LiveSealer } from '../sealing/service.js';
 
+const MAX_RESTORE_SEALS = 3;
+
 export interface LiveEpochChanged extends LiveEpoch {
   previousEpoch: number;
   revisionId: string;
@@ -46,11 +48,25 @@ export interface LiveRestoreService {
       actorId: string;
       idempotencyKey?: string;
       requireOpen?: boolean;
+      signal?: AbortSignal;
     },
   ): Promise<LiveEpochChanged & { replayed: boolean }>;
 }
 
-async function readState(reader: ContentReader, descriptor: SealedContent): Promise<Uint8Array> {
+function assertRestoreActive(signal?: AbortSignal): void {
+  if (signal?.aborted) {
+    throw new ShelfCoreError('REQUEST_CANCELLED', 'The live restore was cancelled.', {
+      retryable: true,
+      cause: signal.reason,
+    });
+  }
+}
+
+async function readState(
+  reader: ContentReader,
+  descriptor: SealedContent,
+  signal?: AbortSignal,
+): Promise<Uint8Array> {
   if (descriptor.byteCount > LIVE_LIMITS.stateBytes) {
     throw new ShelfCoreError('LIVE_STATE_TOO_LARGE', 'The restored live state exceeds its limit.', {
       retryable: false,
@@ -59,7 +75,8 @@ async function readState(reader: ContentReader, descriptor: SealedContent): Prom
   const result = new Uint8Array(descriptor.byteCount);
   const hash = createHash('sha256');
   let offset = 0;
-  for await (const bytes of await reader.read(descriptor, {})) {
+  for await (const bytes of await reader.read(descriptor, signal === undefined ? {} : { signal })) {
+    assertRestoreActive(signal);
     if (offset + bytes.byteLength > result.byteLength) {
       throw new ShelfCoreError(
         'CONTENT_UNAVAILABLE',
@@ -100,7 +117,9 @@ export function createLiveRestoreService(
       actorId,
       idempotencyKey,
       requireOpen,
+      signal,
     }) {
+      assertRestoreActive(signal);
       const key =
         idempotencyKey === undefined ? undefined : { artifactId, actorId, idempotencyKey };
       async function replay(records: LiveRestoreRecords) {
@@ -134,6 +153,7 @@ export function createLiveRestoreService(
       }
 
       const plan = await repositories.transaction(artifactId, async (transaction) => {
+        assertRestoreActive(signal);
         const existing = await replay(transaction);
         if (existing !== undefined) return { existing };
         await assertWritable(transaction);
@@ -148,17 +168,34 @@ export function createLiveRestoreService(
       });
       if (plan.existing !== undefined) return plan.existing;
       const { source } = plan;
-      const state = await readState(contentReader, plan.stateContent);
+      const state = await readState(contentReader, plan.stateContent, signal).catch((error) => {
+        assertRestoreActive(signal);
+        throw error;
+      });
 
-      for (;;) {
+      for (let sealed = 0; ; sealed += 1) {
+        assertRestoreActive(signal);
         const next = await repositories.transaction(artifactId, async (transaction) => {
+          assertRestoreActive(signal);
           const prior = await replay(transaction);
           if (prior !== undefined) return { result: prior };
           await assertWritable(transaction);
           const frozen = await transaction.getFrozenGroup(artifactId);
-          if (frozen !== undefined) return { group: frozen };
-          const open = await transaction.getOpenGroup(artifactId);
-          if (open !== undefined) return { group: await sealer.freeze(transaction, open) };
+          const pending = frozen ?? (await transaction.getOpenGroup(artifactId));
+          assertRestoreActive(signal);
+          if (pending !== undefined) {
+            // Keep storage I/O outside the lock and leave remaining edits for a retry.
+            if (sealed >= MAX_RESTORE_SEALS) {
+              throw new ShelfCoreError(
+                'LIVE_EDIT_CONFLICT',
+                'Live edits are still arriving. Retry the restore.',
+                { retryable: true },
+              );
+            }
+            const group = frozen ?? (await sealer.freeze(transaction, pending));
+            assertRestoreActive(signal);
+            return { group };
+          }
           // Restore reuses the immutable revision objects. Live slot versions keep their current data.
           const nextEpoch = await transaction.bumpEpoch({ artifactId, epoch, state });
           const revisionId = generateRevisionId();
@@ -171,6 +208,7 @@ export function createLiveRestoreService(
           });
           const result = { artifactId, epoch: nextEpoch, previousEpoch: epoch, revisionId };
           if (key !== undefined) await transaction.recordRestore(key, sourceRevisionId, result);
+          assertRestoreActive(signal);
           return { result: { ...result, replayed: false } };
         });
         if (next.result !== undefined) {
@@ -178,7 +216,15 @@ export function createLiveRestoreService(
           if (!replayed) onEpochChanged(event);
           return next.result;
         }
-        await sealer.seal(repositories, next.group, now(), { background: true });
+        await sealer
+          .seal(repositories, next.group, now(), {
+            background: true,
+            ...(signal === undefined ? {} : { signal }),
+          })
+          .catch((error) => {
+            assertRestoreActive(signal);
+            throw error;
+          });
       }
     },
   };

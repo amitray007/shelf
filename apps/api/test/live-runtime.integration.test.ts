@@ -385,6 +385,14 @@ it.skipIf(adminUrl === undefined)(
         await vi.waitFor(() => expect(peer.provider.synced).toBe(true), { timeout: 4_000 });
         return peer;
       };
+      const recoveredWriter = await attach(trashId);
+      addParagraph(recoveredWriter.document, 'Edit after recovery');
+      await vi.waitFor(() => expect(recoveredWriter.saved).toContain('saved: 1'));
+      expect(await cli(recover)).toMatchObject({ artifact: recovered.artifact });
+      expect(await history(trashId)).toHaveLength(1);
+      await cli(['live', 'checkpoint', '--artifact', trashId]);
+      expect(await history(trashId)).toHaveLength(2);
+      recoveredWriter.dispose();
       const first = await attach();
       const second = await attach();
       addParagraph(first.document, 'Committed paragraph');
@@ -1054,5 +1062,5 @@ it.skipIf(adminUrl === undefined)(
       await rm(root, { recursive: true, force: true });
     }
   },
-  75_000,
+  180_000,
 );

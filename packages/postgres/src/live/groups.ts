@@ -107,24 +107,49 @@ export function liveGroups(database: ShelfPostgresDatabase): LiveGroupRepository
         return group(row);
       });
     },
-    reopenLatestGroup(input) {
-      const { artifactId, epoch, groupId } = input;
+    reopenGroupForRepair(input) {
+      const { artifactId, epoch, groupId, throughSequence = 0 } = input;
       return writeLive(database, input, async (transaction) => {
-        const result = await sql`
-          update shelf_live_groups as candidate
-          set frozen = false, frozen_board_state = null, frozen_slots = null
-          where candidate.artifact_id = ${artifactId} and candidate.epoch = ${epoch}
-            and candidate.group_id = ${groupId} and candidate.sealed_at is null and candidate.frozen
-            and not exists (
-              select 1 from shelf_live_groups as other
-              where other.artifact_id = candidate.artifact_id and other.epoch = candidate.epoch
-                and other.group_id <> candidate.group_id and
-                  (other.through_sequence > candidate.through_sequence or
-                    (other.sealed_at is null and not other.frozen))
-            )
-          returning candidate.group_id
+        const unsealed = sql`
+          from shelf_live_groups
+          where artifact_id = ${artifactId} and epoch = ${epoch} and sealed_at is null
+        `;
+        const later = sql`
+          select group_id ${unsealed} and group_id <> ${groupId}
+            and (through_sequence > ${throughSequence} or not frozen)
+        `;
+        const {
+          rows: [boundary],
+        } = await sql<{
+          lastEditAt: Date;
+          throughSequence: number;
+          hasLater: boolean;
+        }>`
+          select max(last_edit_at) as "lastEditAt", coalesce(max(through_sequence), 0)::float8 as "throughSequence",
+            count(*) > 1 as "hasLater"
+          ${unsealed}
+            and (group_id = ${groupId} or through_sequence > ${throughSequence} or not frozen)
+          having bool_or(group_id = ${groupId} and coalesce(through_sequence, 0) = ${throughSequence})
         `.execute(transaction);
-        return result.rows.length === 1;
+        if (boundary === undefined) return undefined;
+        // Invalid boundaries cannot produce revisions. Keep their acknowledged steps and journal.
+        if (boundary.hasLater) {
+          await sql`update shelf_live_steps set group_id = ${groupId} where group_id in (${later})`.execute(
+            transaction,
+          );
+          await sql`delete from shelf_live_groups where group_id in (${later})`.execute(
+            transaction,
+          );
+        }
+        const {
+          rows: [row],
+        } = await sql<GroupRow>`
+          update shelf_live_groups set frozen = false, frozen_board_state = null, frozen_slots = null,
+            through_sequence = ${boundary.throughSequence}, last_edit_at = ${boundary.lastEditAt}
+          where group_id = ${groupId} returning ${groupColumns}
+        `.execute(transaction);
+        if (row === undefined) throw liveConflict('The live group boundary changed.');
+        return group(row);
       });
     },
     async readFrozenBoardState({ artifactId, epoch, groupId }) {

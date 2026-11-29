@@ -35,8 +35,9 @@ export interface LiveSealer {
     repositories: LiveRepositories,
     group: LiveGroup,
     at: Date,
-    options?: { background?: boolean },
+    options?: { background?: boolean; written?: string[]; signal?: AbortSignal },
   ): Promise<string | null>;
+  discardWritten(contentIds: readonly string[]): Promise<void>;
 }
 
 export interface LiveSealerDependencies {
@@ -338,7 +339,11 @@ export function createLiveInitialSeal(
 
 export function createLiveSealer(dependencies: LiveSealerDependencies): LiveSealer {
   const { source, contentStore } = dependencies;
+  async function discardWritten(contentIds: readonly string[]): Promise<void> {
+    for (const id of contentIds) await contentStore.deleteSealed?.(id).catch(() => undefined);
+  }
   return {
+    discardWritten,
     async freeze(repositories, group) {
       const { artifactId, epoch, throughSequence = 0 } = group;
       const settings = await repositories.getSettings(artifactId);
@@ -360,12 +365,22 @@ export function createLiveSealer(dependencies: LiveSealerDependencies): LiveSeal
     },
     async seal(repositories, group, at, options) {
       const { artifactId, epoch, throughSequence = 0 } = group;
+      const signal = options?.signal;
+      signal?.throwIfAborted();
+      async function isCurrent(transaction: LiveRepositories): Promise<boolean> {
+        const oldest = await transaction.getFrozenGroup(artifactId);
+        return (
+          oldest?.groupId === group.groupId && oldest.throughSequence === group.throughSequence
+        );
+      }
       const publish = async (commit: (transaction: LiveRepositories) => Promise<string | null>) => {
+        signal?.throwIfAborted();
         if (options?.background !== true) return commit(repositories);
         return repositories.transaction(artifactId, async (transaction) => {
-          const oldest = await transaction.getFrozenGroup(artifactId);
-          // A restore can finish this group while the background seal is writing storage.
-          return oldest?.groupId === group.groupId ? commit(transaction) : null;
+          // Restore can finish the group and a corrective edit can move its boundary.
+          if (!(await isCurrent(transaction))) return null;
+          signal?.throwIfAborted();
+          return commit(transaction);
         });
       };
       const close = (transaction: LiveRepositories, revisionId: string | null) =>
@@ -379,6 +394,7 @@ export function createLiveSealer(dependencies: LiveSealerDependencies): LiveSeal
       if (firstStep === undefined && throughSequence === 0) {
         return publish(async (transaction) => {
           await close(transaction, null);
+          signal?.throwIfAborted();
           return null;
         });
       }
@@ -386,9 +402,7 @@ export function createLiveSealer(dependencies: LiveSealerDependencies): LiveSeal
       const input =
         options?.background === true
           ? await repositories.transaction(artifactId, async (transaction) =>
-              (await transaction.getFrozenGroup(artifactId))?.groupId === group.groupId
-                ? read(transaction)
-                : undefined,
+              (await isCurrent(transaction)) ? read(transaction) : undefined,
             )
           : await read(repositories);
       if (input === undefined) return null;
@@ -409,7 +423,8 @@ export function createLiveSealer(dependencies: LiveSealerDependencies): LiveSeal
         sequence: throughSequence,
         ...(group.frozenSlots === undefined ? { slots: repositories } : {}),
       });
-      const written: string[] = [];
+      signal?.throwIfAborted();
+      const written = options?.written ?? [];
       let mayHaveCommitted = false;
       try {
         const sealed = await writeSnapshot(
@@ -438,13 +453,12 @@ export function createLiveSealer(dependencies: LiveSealerDependencies): LiveSeal
             });
           const revisionId = sealed?.revisionId ?? null;
           await close(transaction, revisionId);
+          signal?.throwIfAborted();
           mayHaveCommitted = true;
           return revisionId;
         });
       } finally {
-        if (!mayHaveCommitted && options?.background === true) {
-          for (const id of written) await contentStore.deleteSealed?.(id).catch(() => undefined);
-        }
+        if (!mayHaveCommitted && options?.background === true) await discardWritten(written);
       }
     },
   };

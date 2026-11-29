@@ -79,16 +79,17 @@ export const CLI_EXIT_CODES = {
 
 export type CliExitCode = (typeof CLI_EXIT_CODES)[keyof typeof CLI_EXIT_CODES];
 
-export function exitCodeForError(code: ErrorCode): CliExitCode {
+export function exitCodeForError(code: ErrorCode, retryable = false): CliExitCode {
   switch (code) {
     case 'AUTHENTICATION_REQUIRED':
       return CLI_EXIT_CODES.authentication;
     case 'AUTHORIZATION_DENIED':
       return CLI_EXIT_CODES.authorization;
+    case 'LIVE_EDIT_CONFLICT':
+      return retryable ? CLI_EXIT_CODES.transient : CLI_EXIT_CODES.validation;
     case 'INVALID_REQUEST':
     case 'LIVE_ARTIFACT_LOCKED':
     case 'LIVE_TYPE_UNAVAILABLE':
-    case 'LIVE_EDIT_CONFLICT':
     case 'LIVE_STATE_TOO_LARGE':
     case 'IDEMPOTENCY_CONFLICT':
     case 'ARTIFACT_NOT_FOUND':

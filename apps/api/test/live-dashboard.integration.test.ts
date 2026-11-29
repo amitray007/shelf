@@ -115,7 +115,8 @@ it.skipIf(Boolean(skipReason)).each(Object.keys(suites) as (keyof typeof suites)
       server = await createBuiltServer(
         { ...(await loadShelfServerConfig(env)), port },
         {
-          grouping: { idleMs: 1_500 },
+          // The data fixture pins the revision returned by its explicit checkpoint.
+          grouping: { idleMs: suite === 'data' ? 120_000 : 1_500 },
         },
       );
       await server.start();

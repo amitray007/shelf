@@ -39,8 +39,8 @@ For live edit failures, optional `error.committedProgress` gives the number of o
 | 2 | usage | Bad flags, missing context, unconfigured profile, unreadable path. | No. Fix the command. |
 | 3 | authentication | `AUTHENTICATION_REQUIRED`. Token missing, expired, or rejected. | No. Fix the credential. |
 | 4 | authorization | `AUTHORIZATION_DENIED`. Token is valid but lacks authority here. | No. |
-| 5 | validation | `INVALID_REQUEST`, `LIVE_TYPE_UNAVAILABLE`, `LIVE_EDIT_CONFLICT`, `LIVE_STATE_TOO_LARGE`, `LIVE_ARTIFACT_LOCKED`, `IDEMPOTENCY_CONFLICT`, `ARTIFACT_NOT_FOUND`, `ARTIFACT_RECOVERY_EXPIRED`, `REVISION_NOT_FOUND`, `SHARE_NOT_FOUND`, `ACCESS_CREDENTIAL_NOT_FOUND`, `WORKSPACE_ALREADY_EXISTS`, `WORKSPACE_NOT_EMPTY`, `RANGE_NOT_SATISFIABLE`, `MULTI_RANGE_UNSUPPORTED`. | No. Change the request. |
-| 6 | transient | `REQUEST_CANCELLED`, `CONTENT_UNAVAILABLE`, `SERVICE_UNAVAILABLE`. | Yes. Retry is safe. |
+| 5 | validation | `INVALID_REQUEST`, `LIVE_TYPE_UNAVAILABLE`, non-retryable `LIVE_EDIT_CONFLICT`, `LIVE_STATE_TOO_LARGE`, `LIVE_ARTIFACT_LOCKED`, `IDEMPOTENCY_CONFLICT`, `ARTIFACT_NOT_FOUND`, `ARTIFACT_RECOVERY_EXPIRED`, `REVISION_NOT_FOUND`, `SHARE_NOT_FOUND`, `ACCESS_CREDENTIAL_NOT_FOUND`, `WORKSPACE_ALREADY_EXISTS`, `WORKSPACE_NOT_EMPTY`, `RANGE_NOT_SATISFIABLE`, `MULTI_RANGE_UNSUPPORTED`. | No. Change the request. |
+| 6 | transient | `REQUEST_CANCELLED`, `CONTENT_UNAVAILABLE`, `SERVICE_UNAVAILABLE`, retryable `LIVE_EDIT_CONFLICT`. | Yes. Retry is safe. |
 
 Branch on the exit code first. Exit `6` means the same command can be re-run as-is. For every other non-zero code, read `error.code` and decide.
 
@@ -415,6 +415,8 @@ A completed push clears the journal. A later invocation starts a new push.
 History uses `items` and `nextCursor`. Live pages also carry `liveGroups` by revision ID, with
 contributors and ordered steps. Restore loads the sealed state into a new live epoch.
 `shelf artifacts restore` dispatches live artifacts to live restore.
+If live groups remain after three seal passes, restore returns retryable `LIVE_EDIT_CONFLICT`.
+Committed edits stay in history or in pending groups. Retry with the same idempotency key.
 
 Create, edit, checkpoint, lock, unlock, restore, and slot declaration require `live.edit`.
 Push requires `live.push` or `live.edit`. Read, export, and history require `revision.read`.
@@ -424,7 +426,7 @@ A lock blocks new pushes from browser sessions. Agent credentials can still push
 | --- | --- |
 | `LIVE_TYPE_UNAVAILABLE` | The server has disabled the type or does not support the requested operation. |
 | `LIVE_ARTIFACT_LOCKED` | The artifact's edit mode blocks the requested write. |
-| `LIVE_EDIT_CONFLICT` | The operation no longer applies to the current state. Check committed progress. |
+| Non-retryable `LIVE_EDIT_CONFLICT` | The operation no longer applies to the current state. Check committed progress. |
 | `LIVE_STATE_TOO_LARGE` | The change would exceed the live state limit. |
 
 ### MCP server

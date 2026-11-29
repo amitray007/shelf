@@ -194,6 +194,8 @@ export async function commitYjsUpdate(
   const settings = await roomSettings(room, options);
   signal.throwIfAborted();
   if (settings?.epoch !== epoch) throw new Error('The live artifact no longer permits this edit.');
+  // An empty sync reply must let editors load legacy state before they can repair it.
+  if (agent === undefined && isEmptyYjsUpdate(bytes)) return undefined;
   const plan =
     agent === undefined
       ? { planned: true, update: bytes }
@@ -229,9 +231,7 @@ export async function commitYjsUpdate(
   };
   const update = conflicted ? undefined : validateYjsUpdate(document, plan.update, validate);
   const changed = update !== undefined;
-  if (!changed && agent === undefined) {
-    return isEmptyYjsUpdate(bytes) ? undefined : room.sequence;
-  }
+  if (!changed && agent === undefined) return room.sequence;
 
   const at = new Date();
   const committed = await roomTransaction(
