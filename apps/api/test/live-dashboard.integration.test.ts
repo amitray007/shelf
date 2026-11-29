@@ -97,6 +97,8 @@ it.skipIf(Boolean(skipReason)).each(['dashboard', 'data'])(
         'workspace-main:live.edit',
         '--grant',
         'workspace-main:revision.read',
+        '--grant',
+        'workspace-main:share.create',
       ]);
       server = await createShelfServer(
         { ...(await loadShelfServerConfig(env)), port },
