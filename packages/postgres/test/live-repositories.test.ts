@@ -55,13 +55,14 @@ describePostgres('live repositories', () => {
       { migrationName: '0020_live_snapshots', status: 'Success' },
       { migrationName: '0021_live_restores', status: 'Success' },
       { migrationName: '0022_live_cleanup', status: 'Success' },
+      { migrationName: '0023_live_edit_plans', status: 'Success' },
     ]);
   });
 
   afterAll(async () => {
     await database.destroy();
     try {
-      if (created) await admin.query(`drop database ${databaseName} with (force)`);
+      if (created) await admin.query(`drop database ${databaseName}`);
     } finally {
       await admin.end();
     }
@@ -776,9 +777,14 @@ describePostgres('live repositories', () => {
       requestHash: 'hash',
     };
     const pending = { ...operation, idempotencyKey: 'in-flight' };
-    await repos.beginOperation(operation);
+    await repos.beginOperation({ ...operation, preparePlan: async () => ['target'] });
     await repos.beginOperation(pending);
-    const complete = { ...operation, committedProgress: 2, status: 'complete' as const };
+    const complete = {
+      ...operation,
+      committedProgress: 2,
+      committedSequence: 1,
+      status: 'complete' as const,
+    };
     await repos.recordProgress(complete);
     await sql`update shelf_live_edit_operations set updated_at = now() - interval '31 days'
       where artifact_id = ${artifactId}`.execute(database);
@@ -787,7 +793,10 @@ describePostgres('live repositories', () => {
     const operations = await sql`select idempotency_key from shelf_live_edit_operations
       where artifact_id = ${artifactId}`.execute(database);
     expect(operations.rows).toEqual([{ idempotency_key: 'in-flight' }]);
-    await expect(repos.beginOperation(operation)).resolves.toMatchObject(complete);
+    await expect(repos.beginOperation(operation)).resolves.toMatchObject({
+      ...complete,
+      plan: ['target'],
+    });
     await expect(repos.recordProgress(complete)).resolves.toMatchObject(complete);
     await expect(
       repos.beginOperation({ ...operation, requestHash: 'different' }),

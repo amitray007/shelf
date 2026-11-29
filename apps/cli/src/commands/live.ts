@@ -3,6 +3,10 @@ import { openAsBlob } from 'node:fs';
 import { resolve } from 'node:path';
 import {
   LIVE_LIMITS,
+  LiveCheckpointResultSchema,
+  LiveContentResultSchema,
+  LiveEditRequestSchema,
+  LiveEditResultSchema,
   LiveCreateRequestSchema,
   LiveCreateResultSchema,
   type LiveEditMode,
@@ -21,6 +25,7 @@ import type { Command } from 'commander';
 import { Type } from 'typebox';
 import { Value } from 'typebox/value';
 
+import { downloadToPath } from '../download.js';
 import { requestLiveArtifact } from '../client.js';
 import {
   type RemoteContextOptions,
@@ -28,7 +33,7 @@ import {
   resolveWorkspaceContext,
 } from '../context.js';
 import { openPublishOperation } from '../operation-journal.js';
-import { CliFailure, usageFailure } from '../output.js';
+import { CliFailure, failure, usageFailure } from '../output.js';
 import type { CliRuntime } from '../runtime.js';
 
 interface ArtifactOptions extends RemoteContextOptions {
@@ -50,7 +55,7 @@ function withArtifact(command: Command): Command {
   return withContext(command).requiredOption('--artifact <id>', 'live artifact ID');
 }
 
-function artifactPath(value: string): string {
+export function artifactPath(value: string): string {
   if (!Value.Check(OpaqueArtifactIdSchema, value))
     throw usageFailure('The artifact ID is invalid.');
   return `/${value}`;
@@ -79,6 +84,21 @@ async function setEditMode(options: ArtifactOptions, editMode: LiveEditMode, run
     context,
     { path, method: 'POST', body: { editMode } },
     LiveEditModeResultSchema,
+    runtime.fetch,
+  );
+}
+
+async function readLive(
+  options: ArtifactOptions,
+  format: 'json' | 'markdown',
+  runtime: CliRuntime,
+) {
+  const path = `${artifactPath(options.artifact)}/content?format=${format}`;
+  const context = await resolveRemoteContext(options, runtime);
+  return requestLiveArtifact(
+    context,
+    { path, method: 'GET' },
+    LiveContentResultSchema,
     runtime.fetch,
   );
 }
@@ -120,6 +140,144 @@ export function registerLiveCommands(
             { path: '', method: 'POST', body, expectedStatus: 201 },
             LiveCreateResultSchema,
             runtime.fetch,
+          ),
+        );
+      },
+    );
+
+  withArtifact(live.command('read').description('Read working document content'))
+    .requiredOption('--format <format>', 'markdown or json')
+    .action(async (options: ArtifactOptions & { format: string }) => {
+      if (options.format !== 'json' && options.format !== 'markdown')
+        throw usageFailure('The read format must be json or markdown.');
+      finish(await readLive(options, options.format, runtime));
+    });
+
+  withArtifact(live.command('edit').description('Apply typed operations to a live document'))
+    .requiredOption('--ops <file>', 'JSON array of document operations')
+    .option('--status <text>', 'status displayed to viewers')
+    .option('--idempotency-key <key>', 'stable operation key for retries')
+    .action(
+      async (
+        options: ArtifactOptions & { ops: string; status?: string; idempotencyKey?: string },
+      ) => {
+        const path = `${artifactPath(options.artifact)}/edits`;
+        const operations = await readJson(options.ops);
+        const context = await resolveRemoteContext(options, runtime);
+        const request = {
+          liveType: 'doc',
+          operations,
+          ...(options.status === undefined ? {} : { status: options.status }),
+          ...(options.idempotencyKey === undefined
+            ? {}
+            : { idempotencyKey: options.idempotencyKey }),
+        };
+        if (!Value.Check(LiveEditRequestSchema, request))
+          throw usageFailure('The document operations are invalid.');
+        const fingerprint = createHash('sha256')
+          .update(
+            JSON.stringify([
+              'live.edit',
+              context.installationUrl,
+              options.profile,
+              path,
+              resolve(options.ops),
+              request,
+            ]),
+          )
+          .digest('hex');
+        const journal =
+          options.idempotencyKey === undefined
+            ? await openPublishOperation(runtime.env, fingerprint)
+            : undefined;
+        try {
+          finish(
+            await requestLiveArtifact(
+              context,
+              {
+                path,
+                method: 'POST',
+                body: {
+                  ...request,
+                  idempotencyKey: options.idempotencyKey ?? journal?.record.publishIdempotencyKey,
+                },
+              },
+              LiveEditResultSchema,
+              runtime.fetch,
+            ),
+            journal?.complete,
+          );
+        } catch (error) {
+          if (error instanceof CliFailure && !error.envelope.error.retryable)
+            await journal?.complete();
+          throw error;
+        }
+      },
+    );
+
+  withArtifact(live.command('checkpoint').description('Seal the open edit group')).action(
+    async (options: ArtifactOptions) => {
+      const path = `${artifactPath(options.artifact)}/checkpoint`;
+      const context = await resolveRemoteContext(options, runtime);
+      finish(
+        await requestLiveArtifact(
+          context,
+          { path, method: 'POST' },
+          LiveCheckpointResultSchema,
+          runtime.fetch,
+        ),
+      );
+    },
+  );
+
+  withArtifact(live.command('export').description('Export a live document'))
+    .requiredOption('--format <format>', 'markdown or docx')
+    .requiredOption('--output <path>', 'destination file')
+    .option('--overwrite', 'replace an existing output file')
+    .action(
+      async (
+        options: ArtifactOptions & { format: string; output: string; overwrite?: boolean },
+      ) => {
+        const { format, output, overwrite } = options;
+        if (format !== 'markdown' && format !== 'docx')
+          throw usageFailure('The export format must be markdown or docx.');
+        finish(
+          await downloadToPath(
+            {
+              outputPath: output,
+              ...(overwrite === undefined ? {} : { overwrite }),
+              failureMessage: 'Could not write the document export.',
+            },
+            async () => {
+              const result = await readLive(
+                options,
+                format === 'docx' ? 'json' : 'markdown',
+                runtime,
+              );
+              let bytes: Uint8Array;
+              if (format === 'docx' && result.format === 'json') {
+                const { exportDocx } = await import('./live-docx.js');
+                bytes = await exportDocx(result.content);
+              } else if (format === 'markdown' && result.format === 'markdown') {
+                bytes = Buffer.from(result.content, 'utf8');
+              } else {
+                throw failure('INTERNAL_ERROR', 'Shelf returned a different document format.');
+              }
+              return {
+                body: new ReadableStream({
+                  start(controller) {
+                    controller.enqueue(bytes);
+                    controller.close();
+                  },
+                }),
+                mediaType:
+                  format === 'docx'
+                    ? 'application/vnd.openxmlformats-officedocument.wordprocessingml.document'
+                    : 'text/markdown',
+                byteCount: bytes.byteLength,
+                entityTag: null,
+              };
+            },
           ),
         );
       },

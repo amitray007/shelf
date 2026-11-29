@@ -40,6 +40,8 @@ export interface LiveEditOperationKey extends LiveEpoch {
 export interface LiveEditOperation extends LiveEditOperationKey {
   requestHash: string;
   committedProgress: number;
+  committedSequence?: number;
+  plan?: readonly string[];
   status: 'pending' | 'complete' | 'conflict';
 }
 
@@ -97,7 +99,12 @@ export interface LiveStateRepository {
 }
 
 export interface LiveEditOperationRepository {
-  beginOperation(input: LiveEditOperationKey & { requestHash: string }): Promise<LiveEditOperation>;
+  beginOperation(
+    input: LiveEditOperationKey & {
+      requestHash: string;
+      preparePlan?: () => Promise<readonly string[]>;
+    },
+  ): Promise<LiveEditOperation>;
   recordProgress(input: LiveEditOperation): Promise<LiveEditOperation>;
 }
 

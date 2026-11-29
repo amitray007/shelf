@@ -1,4 +1,5 @@
 import { type Static, Type } from 'typebox';
+import { LiveTypeSchema } from './live/model.js';
 import { Check } from 'typebox/value';
 
 import { FolderTreePageSchema } from './folder-tree.js';
@@ -419,7 +420,11 @@ const FileRevisionSchema = Type.Object(
   { additionalProperties: false },
 );
 const FolderArtifactSchema = Type.Object(
-  { ...PublicArtifactFields, kind: Type.Literal('folder') },
+  {
+    ...PublicArtifactFields,
+    kind: Type.Literal('folder'),
+    liveType: Type.Optional(LiveTypeSchema),
+  },
   { additionalProperties: false },
 );
 const FolderRevisionSchema = Type.Object(

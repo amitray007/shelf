@@ -1,6 +1,7 @@
 import type { LiveSnapshotSource } from '@shelf/core';
 import { replayYjsState } from '@shelf/core/live/yjs';
 import * as Y from 'yjs';
+import { readDoc } from './content/doc.js';
 
 import { boardSnapshotSource } from './engines/tldraw/snapshot.js';
 
@@ -50,21 +51,23 @@ export const yjsSnapshotSource: LiveSnapshotSource = {
       replayYjsState(doc, { state, tail: tail.filter((entry) => entry.sequence <= sequence) });
       const type = settings.liveType;
       const content =
-        type === 'doc' || type === 'slides'
-          ? {
-              type: 'doc',
-              content: doc
-                .getXmlFragment('default')
-                .toArray()
-                .flatMap((node) =>
-                  node instanceof Y.XmlElement || node instanceof Y.XmlText
-                    ? prosemirror(node)
-                    : [],
-                ),
-            }
-          : type === 'data'
-            ? { spec: doc.getMap('spec').toJSON(), layout: doc.getMap('layout').toJSON() }
-            : doc.toJSON();
+        type === 'doc'
+          ? readDoc(doc).toJSON()
+          : type === 'slides'
+            ? {
+                type: 'doc',
+                content: doc
+                  .getXmlFragment('default')
+                  .toArray()
+                  .flatMap((node) =>
+                    node instanceof Y.XmlElement || node instanceof Y.XmlText
+                      ? prosemirror(node)
+                      : [],
+                  ),
+              }
+            : type === 'data'
+              ? { spec: doc.getMap('spec').toJSON(), layout: doc.getMap('layout').toJSON() }
+              : doc.toJSON();
       const slots =
         type === 'data'
           ? [...doc.getMap<number>('slots').entries()].map(([slotName, version]) => ({

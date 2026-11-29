@@ -24,10 +24,10 @@ export async function cleanupLiveHistory(
       where (op.artifact_id, op.actor_id, op.idempotency_key) =
         (due.artifact_id, due.actor_id, due.idempotency_key)
       returning op.artifact_id, op.epoch, op.actor_id, op.idempotency_key, op.request_hash,
-        op.committed_progress, op.status
+        op.committed_progress, op.status, op.plan, op.committed_sequence
     )
     insert into shelf_live_edit_operation_archive (
-      artifact_id, epoch, actor_id, idempotency_key, request_hash, committed_progress, status
+      artifact_id, epoch, actor_id, idempotency_key, request_hash, committed_progress, status, plan, committed_sequence
     )
     select * from archived
   `.execute(database);

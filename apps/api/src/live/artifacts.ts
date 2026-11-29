@@ -4,6 +4,7 @@ import {
   LIVE_PUSH_OPERATION,
   LiveArtifactParamsSchema,
   LiveCheckpointResultSchema,
+  type LiveContentQuery,
   LiveContentQuerySchema,
   LiveContentResultSchema,
   type LiveCreateRequest,
@@ -12,6 +13,7 @@ import {
   type LiveEditModeRequest,
   LiveEditModeRequestSchema,
   LiveEditModeResultSchema,
+  type LiveEditRequest,
   LiveEditRequestSchema,
   LiveEditResultSchema,
   type LiveRestoreRequest,
@@ -39,10 +41,14 @@ import {
   ShelfCoreError,
 } from '@shelf/core';
 import type { FastifyInstance, FastifyReply, FastifyRequest } from 'fastify';
+import type { TSchema } from 'typebox';
+import { Value } from 'typebox/value';
 
 import type { ShelfAppDependencies } from '../app.js';
 import { authenticate, type AuthenticationContext } from '../authenticate.js';
 import { requestCancellationSignal } from '../request-cancellation.js';
+import type { LiveContentRegistry } from './content/registry.js';
+import type { registerLiveRoutes } from './routes.js';
 import { liveRevocationsFor } from './revocations.js';
 import {
   invalidSlot,
@@ -62,6 +68,8 @@ export interface LiveArtifactHttpOptions {
   persistence: LiveArtifactPersistence;
   restore?: LiveRestoreService;
   onEditModeChanged?: (artifactId: string) => void;
+  content?: LiveContentRegistry;
+  agentName?: (installationId: string, credentialId: string) => Promise<string | undefined>;
   checkpoint?: (input: LiveEpoch) => Promise<string | null>;
   boardEnabled?: boolean;
   sheetsEnabled?: boolean;
@@ -80,6 +88,7 @@ export function registerLiveArtifactRoutes(
   dependencies: ShelfAppDependencies,
   options?: LiveArtifactHttpOptions,
   documentOnly = false,
+  mint?: Awaited<ReturnType<typeof registerLiveRoutes>>['mint'],
 ): void {
   const version = (artifactId: string) => ({ apiVersion: 'v1' as const, artifactId });
 
@@ -353,21 +362,72 @@ export function registerLiveArtifactRoutes(
       };
     },
   );
-  if (documentOnly || options?.checkpoint !== undefined)
-    registerEngineRouteSchemas(
-      app,
-      options?.checkpoint === undefined
-        ? undefined
-        : async (request, reply) => {
-            await authorize(request, reply, LIVE_EDIT_OPERATION);
-            const artifactId = request.params.id;
-            const current = await settings(artifactId, persistence().repositories);
-            return {
-              ...version(artifactId),
-              revisionId: (await options.checkpoint?.(current)) ?? null,
-            };
+  if (documentOnly || options !== undefined) {
+    const getSettings = async (
+      request: FastifyRequest<{ Params: { id: string } }>,
+      reply: FastifyReply,
+      action: typeof LIVE_EDIT_OPERATION | typeof READ_REVISION_OPERATION,
+    ) => {
+      const authorization = await authorize(request, reply, action);
+      const current = await settings(request.params.id, persistence().repositories);
+      return { ...authorization, current };
+    };
+
+    registerEngineRoutes(app, {
+      async read(request, reply) {
+        const { current } = await getSettings(request, reply, READ_REVISION_OPERATION);
+        if (options?.content === undefined) throw unavailable('Live content is unavailable.');
+        void reply.header('Cache-Control', 'no-store');
+        return options.content.get(current.liveType).read(current, request.query.format ?? 'json');
+      },
+      async edit(request, reply) {
+        const { current, actor, signal } = await getSettings(request, reply, LIVE_EDIT_OPERATION);
+        const authority = await dependencies.authenticator.authenticateLive?.(request);
+        if (authority?.kind !== 'access-credential' || authority.actorId !== actor.actorId)
+          throw new AuthorizationDeniedError();
+        if (request.body.liveType !== current.liveType)
+          throw new ShelfCoreError(
+            'INVALID_REQUEST',
+            'The operation type does not match the artifact.',
+            { retryable: false },
+          );
+        if (options?.content === undefined || mint === undefined)
+          throw unavailable('Live edits are unavailable.');
+        return options.content.get(current.liveType).edit(
+          {
+            settings: current,
+            actorId: actor.actorId,
+            signal,
+            async actorName() {
+              return (
+                (await options.agentName?.(authority.installationId, authority.id)) ?? actor.actorId
+              );
+            },
+            async mintTicket() {
+              const ticket = await mint(
+                {
+                  artifactId: current.artifactId,
+                  engine: current.liveType === 'board' ? 'tldraw' : 'yjs',
+                  permission: 'edit',
+                },
+                authority,
+                request,
+                reply,
+              );
+              return ticket.ticket;
+            },
           },
-    );
+          request.body,
+        );
+      },
+      async checkpoint(request, reply) {
+        const { current } = await getSettings(request, reply, LIVE_EDIT_OPERATION);
+        if (options?.checkpoint === undefined)
+          throw unavailable('Live checkpoints are unavailable.');
+        return { ...version(current.artifactId), revisionId: await options.checkpoint(current) };
+      },
+    });
+  }
 }
 
 async function readRows(
@@ -382,17 +442,21 @@ async function readRows(
   return JSON.parse(Buffer.concat(chunks).toString('utf8')) as LiveSlotRow[];
 }
 
-function registerEngineRouteSchemas(
+interface ArtifactRequest {
+  Params: { id: string };
+}
+type ContentRequest = ArtifactRequest & { Querystring: LiveContentQuery };
+type EditRequest = ArtifactRequest & { Body: LiveEditRequest };
+
+function registerEngineRoutes(
   app: FastifyInstance,
-  checkpoint?: (
-    request: FastifyRequest<{ Params: { id: string } }>,
-    reply: FastifyReply,
-  ) => Promise<unknown>,
+  handlers: {
+    read(request: FastifyRequest<ContentRequest>, reply: FastifyReply): Promise<unknown>;
+    edit(request: FastifyRequest<EditRequest>, reply: FastifyReply): Promise<unknown>;
+    checkpoint(request: FastifyRequest<ArtifactRequest>, reply: FastifyReply): Promise<unknown>;
+  },
 ): void {
-  function pending() {
-    throw unavailable('The live engine route is unavailable.');
-  }
-  app.get(
+  app.get<ContentRequest>(
     `${base}/:id/content`,
     {
       schema: {
@@ -403,11 +467,16 @@ function registerEngineRouteSchemas(
         security,
       },
     },
-    pending,
+    handlers.read,
   );
-  app.post(
+  app.post<EditRequest>(
     `${base}/:id/edits`,
     {
+      // Fastify's default AJV strips operation fields while trying earlier union branches.
+      validatorCompiler:
+        ({ schema }) =>
+        (value) =>
+          Value.Check(schema as TSchema, value),
       schema: {
         operationId: 'applyLiveEditsV1',
         params: LiveArtifactParamsSchema,
@@ -416,7 +485,7 @@ function registerEngineRouteSchemas(
         security,
       },
     },
-    pending,
+    handlers.edit,
   );
   app.post<{ Params: { id: string } }>(
     `${base}/:id/checkpoint`,
@@ -428,6 +497,6 @@ function registerEngineRouteSchemas(
         security,
       },
     },
-    checkpoint ?? pending,
+    handlers.checkpoint,
   );
 }
