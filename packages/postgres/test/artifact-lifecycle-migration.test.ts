@@ -97,6 +97,7 @@ describePostgres('artifact lifecycle migration', () => {
         { migrationName: '0017_html_preview_settings', status: 'Success' },
         { migrationName: '0018_share_comment_limit', status: 'Success' },
         { migrationName: '0019_live_artifacts', status: 'Success' },
+        { migrationName: '0020_live_snapshots', status: 'Success' },
       ]);
       await expect(
         new PostgresRevisionRepository(database).findArtifact('art_AAAAAAAAAAAAAAAAAAAAAA'),

@@ -7,6 +7,7 @@ import { basename, dirname, isAbsolute, relative, resolve, sep } from 'node:path
 import type {
   ContentInventory,
   ContentReader,
+  LiveGroupRepository,
   ReferencedContent,
   ReferencedContentInventory,
 } from '@shelf/core';
@@ -333,6 +334,7 @@ export async function createLocalBackup(options: {
   content: ContentReader;
   inventory: ContentInventory;
   now?: () => Date;
+  liveGroups?: Pick<LiveGroupRepository, 'listOpenGroups'>;
 }): Promise<{
   apiVersion: 'v1';
   status: 'created';
@@ -367,6 +369,13 @@ export async function createLocalBackup(options: {
     options.environment,
   );
   await assertExclusiveInstallation(options.installations, installationId);
+  async function assertLiveGroupsSealed(): Promise<void> {
+    const groups = await options.liveGroups?.listOpenGroups(installationId);
+    if (groups !== undefined && groups.length > 0) {
+      throw new Error('Stop live admissions, drain writes, and run live seal-all before backup.');
+    }
+  }
+  await assertLiveGroupsSealed();
   const snapshot = await createVerifiedBackupManifest({
     installationId,
     createdAt: options.now?.() ?? new Date(),
@@ -401,6 +410,7 @@ export async function createLocalBackup(options: {
       inventory: options.inventory,
     });
     await assertExclusiveInstallation(options.installations, installationId);
+    await assertLiveGroupsSealed();
     if (JSON.stringify(after.referencedContent) !== JSON.stringify(snapshot.referencedContent)) {
       throw new Error('Shelf metadata changed during backup.');
     }

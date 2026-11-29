@@ -1,0 +1,104 @@
+import { createHash } from 'node:crypto';
+
+import { LIVE_LIMITS } from '@shelf/contracts';
+
+import { ShelfCoreError } from '../../errors.js';
+import type { ContentReader, SealedContent } from '../../publishing/ports.js';
+import { createOpaqueId } from '../../publishing/publish.js';
+import type { LiveEpoch, LiveRepositories } from '../model.js';
+import type { LiveSealer } from '../sealing/service.js';
+
+export interface LiveEpochChanged extends LiveEpoch {
+  previousEpoch: number;
+  revisionId: string;
+}
+
+interface LiveRestoreDependencies {
+  repositories: LiveRepositories;
+  sealer: LiveSealer;
+  contentReader: ContentReader;
+  now: () => Date;
+  onEpochChanged: (event: LiveEpochChanged) => void;
+  generateRevisionId?: () => string;
+}
+
+export interface LiveRestoreService {
+  restore(input: LiveEpoch & { revisionId: string; actorId: string }): Promise<LiveEpochChanged>;
+}
+
+async function readState(reader: ContentReader, descriptor: SealedContent): Promise<Uint8Array> {
+  if (descriptor.byteCount > LIVE_LIMITS.stateBytes) {
+    throw new ShelfCoreError('LIVE_STATE_TOO_LARGE', 'The restored live state exceeds its limit.', {
+      retryable: false,
+    });
+  }
+  const result = new Uint8Array(descriptor.byteCount);
+  const hash = createHash('sha256');
+  let offset = 0;
+  for await (const bytes of await reader.read(descriptor, {})) {
+    if (offset + bytes.byteLength > result.byteLength) {
+      throw new ShelfCoreError(
+        'CONTENT_UNAVAILABLE',
+        'The restored state exceeds its recorded size.',
+        { retryable: true },
+      );
+    }
+    hash.update(bytes);
+    result.set(bytes, offset);
+    offset += bytes.byteLength;
+  }
+  if (offset !== result.byteLength || `sha256:${hash.digest('hex')}` !== descriptor.contentHash) {
+    throw new ShelfCoreError(
+      'CONTENT_UNAVAILABLE',
+      'The restored state failed content verification.',
+      { retryable: true },
+    );
+  }
+  return result;
+}
+
+export function createLiveRestoreService(
+  dependencies: LiveRestoreDependencies,
+): LiveRestoreService {
+  const {
+    repositories,
+    sealer,
+    contentReader,
+    now,
+    onEpochChanged,
+    generateRevisionId = () => createOpaqueId('rev'),
+  } = dependencies;
+  return {
+    async restore({ artifactId, epoch, revisionId: sourceRevisionId, actorId }) {
+      const event = await repositories.transaction(artifactId, async (transaction) => {
+        if ((await transaction.getSettings(artifactId))?.epoch !== epoch) {
+          throw new ShelfCoreError('LIVE_EDIT_CONFLICT', 'The live artifact epoch changed.', {
+            retryable: false,
+          });
+        }
+        const source = await transaction.readLiveSnapshot(artifactId, sourceRevisionId);
+        const stateFile = source?.entries.find(({ path }) => path === 'state.bin');
+        if (source === undefined || stateFile === undefined) {
+          throw new ShelfCoreError('REVISION_NOT_FOUND', 'The live revision was not found.', {
+            retryable: false,
+          });
+        }
+        const state = await readState(contentReader, stateFile.content);
+        const group = await transaction.getOpenGroup(artifactId);
+        if (group !== undefined) await sealer.seal(transaction, group, now());
+        const nextEpoch = await transaction.bumpEpoch({ artifactId, epoch, state });
+        const revisionId = generateRevisionId();
+        await transaction.insertLiveSnapshot({
+          ...source,
+          revisionId,
+          actorId,
+          sourceRevisionId,
+          contributors: [actorId],
+        });
+        return { artifactId, epoch: nextEpoch, previousEpoch: epoch, revisionId };
+      });
+      onEpochChanged(event);
+      return event;
+    },
+  };
+}

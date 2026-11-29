@@ -1,0 +1,50 @@
+import type { StoredFolderFileEntry } from '../../folders/snapshot.js';
+import type { SealedContent } from '../../publishing/ports.js';
+import type { LiveEpoch, LiveJournalEntry, LiveSettings, LiveState, LiveStep } from '../model.js';
+
+export interface LiveSnapshot {
+  state: Uint8Array;
+  /** Canonical JSON bytes for the viewer export. */
+  content: Uint8Array;
+  assets: readonly string[];
+  slots: readonly { slotName: string; version: number }[];
+}
+
+export interface LiveSnapshotSource {
+  /** Reconstruct exactly sequence from the supplied base and journal prefix. */
+  snapshot(input: {
+    settings: LiveSettings;
+    state: LiveState;
+    tail: readonly LiveJournalEntry[];
+    sequence: number;
+  }): Promise<LiveSnapshot>;
+}
+
+export interface StoredLiveSnapshot {
+  artifactId: string;
+  revisionId: string;
+  manifest: SealedContent;
+  contentHash: string;
+  entries: readonly StoredFolderFileEntry[];
+  contributors?: readonly string[];
+  steps?: readonly LiveStep[];
+}
+
+export interface LiveSnapshotRepository {
+  latestSnapshotHash(artifactId: string): Promise<string | undefined>;
+  readLiveSnapshot(artifactId: string, revisionId: string): Promise<StoredLiveSnapshot | undefined>;
+  /** Called inside the live artifact transaction. */
+  insertLiveSnapshot(
+    input: StoredLiveSnapshot & {
+      actorId: string;
+      workspaceId?: string;
+      title?: string;
+      description?: string;
+      sourceRevisionId?: string;
+    },
+  ): Promise<void>;
+  registerLiveAsset(
+    input: LiveEpoch & { path: string; mediaType: string; content: SealedContent },
+  ): Promise<void>;
+  readLiveAsset(artifactId: string, path: string): Promise<StoredFolderFileEntry | undefined>;
+}

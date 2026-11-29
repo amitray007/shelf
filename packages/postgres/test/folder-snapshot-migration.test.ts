@@ -78,6 +78,7 @@ describePostgres('folder snapshot migration', () => {
         { migrationName: '0017_html_preview_settings', status: 'Success' },
         { migrationName: '0018_share_comment_limit', status: 'Success' },
         { migrationName: '0019_live_artifacts', status: 'Success' },
+        { migrationName: '0020_live_snapshots', status: 'Success' },
       ]);
       const artifact = await sql<{ kind: string }>`
         select kind from shelf_artifacts where artifact_id = 'art_AAAAAAAAAAAAAAAAAAAAAA'

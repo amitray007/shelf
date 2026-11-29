@@ -1769,6 +1769,8 @@ export class PostgresRevisionRepository
             select content_id
             from shelf_live_slot_versions
             where artifact_id = ${artifact.artifact_id} and content_id is not null
+            union all
+            select content_id from shelf_live_assets where artifact_id = ${artifact.artifact_id}
           ) as content
         `.execute(transaction);
         for (const content of contents.rows) {
@@ -1917,6 +1919,10 @@ export class PostgresRevisionRepository
         select 1
         from shelf_live_slot_versions as version
         where version.content_id = queue.content_id
+        union all
+        select 1
+        from shelf_live_assets as asset
+        where asset.content_id = queue.content_id
       )
       order by queue.queued_at asc, queue.content_id asc
       limit ${limit}

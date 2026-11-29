@@ -8,4 +8,7 @@ export * from './installation-inventory.js';
 export * from './migrations.js';
 export * from './revision-repository.js';
 export * from './share-repository.js';
-export { createPostgresLiveRepositories } from './live/repositories.js';
+export {
+  createPostgresLiveInitialSeal,
+  createPostgresLiveRepositories,
+} from './live/repositories.js';

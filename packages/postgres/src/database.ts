@@ -25,7 +25,7 @@ export interface RevisionTable {
   installation_id: string;
   workspace_id: string;
   artifact_id: string;
-  kind: 'file' | 'folder';
+  kind: 'file' | 'folder' | 'live';
   revision_number: string;
   content_id: string;
   content_hash: string;

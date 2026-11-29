@@ -21,6 +21,7 @@ import { shareRevisionAccessMigration } from './migrations/0016_share_revision_a
 import { htmlPreviewSettingsMigration } from './migrations/0017_html_preview_settings.js';
 import { shareCommentLimitMigration } from './migrations/0018_share_comment_limit.js';
 
+import { liveSnapshotsMigration } from './migrations/0020_live_snapshots.js';
 import { liveArtifactsMigration } from './migrations/0019_live_artifacts.js';
 
 const migrations = Object.freeze<Record<string, Migration>>({
@@ -43,6 +44,7 @@ const migrations = Object.freeze<Record<string, Migration>>({
   '0017_html_preview_settings': htmlPreviewSettingsMigration,
   '0018_share_comment_limit': shareCommentLimitMigration,
   '0019_live_artifacts': liveArtifactsMigration,
+  '0020_live_snapshots': liveSnapshotsMigration,
 });
 
 const provider: MigrationProvider = {

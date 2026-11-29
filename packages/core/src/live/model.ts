@@ -1,3 +1,4 @@
+import type { LiveSnapshotRepository } from './sealing/ports.js';
 import type { LiveEditMode, LiveSlotDeclaration, LiveSlotRow, LiveType } from '@shelf/contracts';
 
 export interface LiveSettings {
@@ -45,6 +46,7 @@ export interface LiveGroup extends LiveEpoch {
   groupId: string;
   openedAt: Date;
   lastEditAt: Date;
+  throughSequence?: number;
   sealedAt: Date | null;
   sealedRevisionId: string | null;
 }
@@ -53,6 +55,7 @@ export interface LiveStep {
   stepId: string;
   groupId: string;
   actorId: string;
+  firstSequence?: number;
   startedAt: Date;
   endedAt: Date;
 }
@@ -99,8 +102,12 @@ export interface LiveEditOperationRepository {
 
 export interface LiveGroupRepository {
   openGroup(input: LiveEpoch & { groupId: string; openedAt: Date }): Promise<LiveGroup>;
+  listOpenGroups(installationId: string): Promise<LiveGroup[]>;
+  lastGroupedSequence(input: LiveEpoch): Promise<number>;
   getOpenGroup(artifactId: string): Promise<LiveGroup | undefined>;
-  extendGroup(input: LiveEpoch & { groupId: string; lastEditAt: Date }): Promise<LiveGroup>;
+  extendGroup(
+    input: LiveEpoch & { groupId: string; lastEditAt: Date; throughSequence?: number },
+  ): Promise<LiveGroup>;
   sealGroup(
     input: LiveEpoch & { groupId: string; sealedAt: Date; revisionId: string | null },
   ): Promise<LiveGroup>;
@@ -121,7 +128,8 @@ export interface LiveRepositories
     LiveStateRepository,
     LiveEditOperationRepository,
     LiveGroupRepository,
-    LiveSlotRepository {
+    LiveSlotRepository,
+    LiveSnapshotRepository {
   /** Use the supplied repositories for changes that must commit with the engine update. */
   transaction<Result>(
     artifactId: string,

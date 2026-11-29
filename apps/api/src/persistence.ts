@@ -1,6 +1,7 @@
 import {
   assertPostgresMigrationsCurrent,
   createPostgresDatabase,
+  createPostgresLiveRepositories,
   migratePostgresToLatest,
   PostgresAuthRepository,
   PostgresCommentRepository,
@@ -29,6 +30,7 @@ export interface ShelfPersistence {
   installationInventory: PostgresInstallationInventory;
   htmlPreviewSettingsRepository: PostgresHtmlPreviewSettingsRepository;
   revisionRepository: PostgresRevisionRepository;
+  liveRepositories: ReturnType<typeof createPostgresLiveRepositories>;
   artifactDeletionRepository: PostgresRevisionRepository;
   shareRepository: PostgresShareRepository;
   commentRepository: PostgresCommentRepository;
@@ -61,6 +63,7 @@ export function createShelfPersistence(config: ShelfPersistenceConfig): ShelfPer
     installationInventory: new PostgresInstallationInventory(database),
     htmlPreviewSettingsRepository: new PostgresHtmlPreviewSettingsRepository(database),
     revisionRepository,
+    liveRepositories: createPostgresLiveRepositories(database),
     artifactDeletionRepository: revisionRepository,
     shareRepository: new PostgresShareRepository(database),
     commentRepository: new PostgresCommentRepository(database),

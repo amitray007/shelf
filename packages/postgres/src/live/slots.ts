@@ -13,6 +13,7 @@ import {
   checkRequestHash,
   inTransaction,
   lockLive,
+  liveConflict,
   requireRow,
   touchArtifact,
 } from './transaction.js';
@@ -61,6 +62,30 @@ function invalidSlot(message: string): ShelfCoreError {
   return new ShelfCoreError('INVALID_REQUEST', message, { retryable: false });
 }
 
+async function pruneSlotVersions(database: ShelfPostgresDatabase, slot: LiveSlot): Promise<void> {
+  const { artifactId, slotName, retainVersions } = slot;
+  // Pinned revisions own independent sealed copies, so eviction never removes their payloads.
+  await sql`
+    with expired as (
+      delete from shelf_live_slot_versions
+      where artifact_id = ${artifactId} and slot_name = ${slotName}
+        and version < (
+          select version from shelf_live_slot_versions
+          where artifact_id = ${artifactId} and slot_name = ${slotName}
+          order by version desc offset ${retainVersions - 1} limit 1
+        )
+      returning artifact_id, slot_name, actor_id, idempotency_key, request_hash, content_id
+    ), recorded as (
+      insert into shelf_live_expired_slot_keys (artifact_id, slot_name, actor_id, idempotency_key, request_hash)
+      select artifact_id, slot_name, actor_id, idempotency_key, request_hash from expired
+    )
+    insert into shelf_content_purge_queue (content_id, artifact_id, queued_at, attempts)
+    select distinct content_id, artifact_id, transaction_timestamp(), 0
+    from expired where content_id is not null
+    on conflict (content_id) do nothing
+  `.execute(database);
+}
+
 export function liveSlots(database: ShelfPostgresDatabase): LiveSlotRepository {
   return {
     declareSlot(input) {
@@ -75,7 +100,9 @@ export function liveSlots(database: ShelfPostgresDatabase): LiveSlotRepository {
             retain_versions = excluded.retain_versions
           returning ${slotColumns}
         `.execute(transaction);
-        return requireRow(result.rows[0]);
+        const slot = requireRow(result.rows[0]);
+        await pruneSlotVersions(transaction, slot);
+        return slot;
       });
     },
     getSlot(input) {
@@ -96,6 +123,17 @@ export function liveSlots(database: ShelfPostgresDatabase): LiveSlotRepository {
         if (existing !== undefined) {
           checkRequestHash(existing.requestHash, requestHash);
           return { version: slotVersion(existing), replayed: true };
+        }
+        const {
+          rows: [expired],
+        } = await sql<{ request_hash: string }>`
+          select request_hash from shelf_live_expired_slot_keys
+          where artifact_id = ${artifactId} and slot_name = ${slotName}
+            and actor_id = ${actorId} and idempotency_key = ${idempotencyKey}
+        `.execute(transaction);
+        if (expired !== undefined) {
+          checkRequestHash(expired.request_hash, requestHash);
+          throw liveConflict('The original slot push succeeded, but its version expired.');
         }
         const slot = await getSlot(transaction, input);
         if (slot === undefined) throw invalidSlot('The slot has not been declared.');
@@ -126,6 +164,7 @@ export function liveSlots(database: ShelfPostgresDatabase): LiveSlotRepository {
           )
           returning ${versionColumns}
         `.execute(transaction);
+        await pruneSlotVersions(transaction, slot);
         await touchArtifact(transaction, artifactId);
         return { version: slotVersion(requireRow(result.rows[0])), replayed: false };
       });

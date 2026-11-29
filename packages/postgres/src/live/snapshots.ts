@@ -1,0 +1,216 @@
+import {
+  LIVE_SNAPSHOT_MEDIA_TYPE,
+  type LiveSnapshotRepository,
+  normalizePortableFolderPath,
+  type SealedContent,
+  ShelfCoreError,
+} from '@shelf/core';
+import { sql } from 'kysely';
+
+import type { ShelfPostgresDatabase } from '../database.js';
+import { liveGroups } from './groups.js';
+import { inTransaction, liveConflict, lockLive, touchArtifact, writeLive } from './transaction.js';
+
+interface ObjectRow {
+  content_id: string;
+  content_hash: string;
+  byte_count: string;
+}
+
+function descriptor(row: ObjectRow): SealedContent {
+  return {
+    contentId: row.content_id,
+    contentHash: row.content_hash,
+    byteCount: Number(row.byte_count),
+  };
+}
+
+export function liveSnapshots(database: ShelfPostgresDatabase): LiveSnapshotRepository {
+  return {
+    async latestSnapshotHash(artifactId) {
+      const {
+        rows: [row],
+      } = await sql<{ hash: string | null }>`
+        select revision.publisher_metadata ->> 'liveContentHash' as hash
+        from shelf_artifacts as artifact
+        join shelf_revisions as revision on revision.revision_id = artifact.latest_revision_id
+        where artifact.artifact_id = ${artifactId} and revision.kind = 'live'
+      `.execute(database);
+      return row?.hash ?? undefined;
+    },
+    async readLiveSnapshot(artifactId, revisionId) {
+      const {
+        rows: [revision],
+      } = await sql<
+        ObjectRow & { hash: string | null; contributors: string[]; group_id: string | null }
+      >`
+        select content_id, content_hash, byte_count, publisher_metadata ->> 'liveContentHash' as hash,
+          array(select jsonb_array_elements_text((publisher_metadata ->> 'liveContributors')::jsonb)) as contributors,
+          (select group_id from shelf_live_groups where sealed_revision_id = revision_id) as group_id
+        from shelf_revisions
+        where revision_id = ${revisionId} and artifact_id = ${artifactId} and kind = 'live'
+      `.execute(database);
+      if (revision === undefined || revision.hash === null) return undefined;
+      const { rows } = await sql<ObjectRow & { path: string; media_type: string }>`
+        select path, media_type, content_id, content_hash, byte_count from shelf_revision_entries
+        where revision_id = ${revisionId} and kind = 'file' order by path
+      `.execute(database);
+      return {
+        artifactId,
+        revisionId,
+        manifest: descriptor(revision),
+        contentHash: revision.hash,
+        contributors: revision.contributors,
+        steps:
+          revision.group_id === null ? [] : await liveGroups(database).listSteps(revision.group_id),
+        entries: rows.map((row) => ({
+          path: row.path,
+          kind: 'file',
+          mediaType: row.media_type,
+          content: descriptor(row),
+        })),
+      };
+    },
+    insertLiveSnapshot(input) {
+      return inTransaction(database, async (transaction) => {
+        const {
+          artifactId,
+          revisionId,
+          manifest,
+          contentHash,
+          entries,
+          sourceRevisionId,
+          actorId,
+          workspaceId,
+          title,
+          description,
+          contributors,
+        } = input;
+        await lockLive(transaction, artifactId);
+        const artifact = await transaction
+          .selectFrom('shelf_artifacts')
+          .select(['installation_id', 'workspace_id', 'name', 'latest_revision_id'])
+          .where('artifact_id', '=', artifactId)
+          .executeTakeFirstOrThrow();
+        if (workspaceId !== undefined && artifact.workspace_id !== workspaceId) {
+          throw new ShelfCoreError('ARTIFACT_NOT_FOUND', 'The live artifact was not found.', {
+            retryable: false,
+          });
+        }
+        const previous =
+          artifact.latest_revision_id === null
+            ? undefined
+            : await transaction
+                .selectFrom('shelf_revisions')
+                .select([
+                  sql<string | null>`publisher_metadata ->> 'title'`.as('title'),
+                  sql<string | null>`publisher_metadata ->> 'description'`.as('description'),
+                ])
+                .where('revision_id', '=', sourceRevisionId ?? artifact.latest_revision_id)
+                .executeTakeFirst();
+        const snapshotDescription = description ?? previous?.description;
+        const ordinal = await transaction
+          .selectFrom('shelf_revisions')
+          .select(sql<string>`coalesce(max(revision_number), 0) + 1`.as('next'))
+          .where('artifact_id', '=', artifactId)
+          .executeTakeFirstOrThrow();
+        const scope = {
+          installation_id: artifact.installation_id,
+          workspace_id: artifact.workspace_id,
+          artifact_id: artifactId,
+          revision_id: revisionId,
+        };
+        await transaction
+          .insertInto('shelf_revisions')
+          .values({
+            ...scope,
+            kind: 'live',
+            revision_number: ordinal.next,
+            content_id: manifest.contentId,
+            content_hash: manifest.contentHash,
+            byte_count: String(manifest.byteCount),
+            total_byte_count: String(
+              entries.reduce((total, entry) => total + entry.content.byteCount, 0),
+            ),
+            file_count: entries.length,
+            original_file_name: 'content.json',
+            media_type: LIVE_SNAPSHOT_MEDIA_TYPE,
+            provenance_classification:
+              sourceRevisionId === undefined ? 'direct-publish' : 'restore',
+            operation: sourceRevisionId === undefined ? 'file.publish' : 'revision.restore',
+            actor_id: actorId,
+            publisher_metadata: {
+              title: title ?? previous?.title ?? artifact.name,
+              ...(snapshotDescription === undefined || snapshotDescription === null
+                ? {}
+                : { description: snapshotDescription }),
+              liveContentHash: contentHash,
+              liveContributors: JSON.stringify(contributors ?? [actorId]),
+            },
+            source_revision_id: sourceRevisionId ?? null,
+            created_at: sql`transaction_timestamp()`,
+          })
+          .execute();
+        await transaction
+          .insertInto('shelf_revision_entries')
+          .values(
+            entries.map((entry) => ({
+              ...scope,
+              path: entry.path,
+              kind: 'file',
+              media_type: entry.mediaType,
+              content_id: entry.content.contentId,
+              content_hash: entry.content.contentHash,
+              byte_count: String(entry.content.byteCount),
+            })),
+          )
+          .execute();
+        await transaction
+          .updateTable('shelf_artifacts')
+          .set({ latest_revision_id: revisionId })
+          .where('artifact_id', '=', artifactId)
+          .execute();
+        if (sourceRevisionId !== undefined) await touchArtifact(transaction, artifactId);
+      });
+    },
+    registerLiveAsset(input) {
+      const { artifactId, mediaType, content } = input;
+      const path = normalizePortableFolderPath(input.path);
+      if (!path.startsWith('assets/')) {
+        throw new ShelfCoreError('INVALID_REQUEST', 'A live asset path must start with assets/.', {
+          retryable: false,
+        });
+      }
+      return writeLive(database, input, async (transaction) => {
+        const result = await sql`
+          insert into shelf_live_assets (artifact_id, path, media_type, content_id, content_hash, byte_count)
+          values (${artifactId}, ${path}, ${mediaType}, ${content.contentId}, ${content.contentHash}, ${content.byteCount})
+          on conflict (artifact_id, path) do update set path = excluded.path
+          where shelf_live_assets.media_type = excluded.media_type
+            and shelf_live_assets.content_id = excluded.content_id
+            and shelf_live_assets.content_hash = excluded.content_hash
+            and shelf_live_assets.byte_count = excluded.byte_count
+          returning path
+        `.execute(transaction);
+        if (result.rows.length === 0)
+          throw liveConflict('A different board asset already uses this path.');
+      });
+    },
+    async readLiveAsset(artifactId, path) {
+      const {
+        rows: [row],
+      } = await sql<ObjectRow & { path: string; media_type: string }>`
+        select path, media_type, content_id, content_hash, byte_count from shelf_live_assets
+        where artifact_id = ${artifactId} and path = ${normalizePortableFolderPath(path)}
+      `.execute(database);
+      return row === undefined
+        ? undefined
+        : {
+            path: row.path,
+            kind: 'file',
+            mediaType: row.media_type,
+            content: descriptor(row),
+          };
+    },
+  };
+}

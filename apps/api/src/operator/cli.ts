@@ -10,7 +10,7 @@ import {
   PUBLISH_OPERATION,
   READ_REVISION_OPERATION,
 } from '@shelf/contracts';
-import { createReconciliationService } from '@shelf/core';
+import { createReconciliationService, type LiveSnapshotSource } from '@shelf/core';
 import { createPostgresDatabase, migratePostgresToLatest } from '@shelf/postgres';
 import { Command } from 'commander';
 
@@ -19,10 +19,12 @@ import { createShelfPersistence } from '../persistence.js';
 import { shelfPersistenceConfigFromEnv } from '../persistence-env.js';
 import { loadShelfServerConfig, type ShelfServerEnvironment } from '../server-config.js';
 import { createLocalBackup, restoreLocalBackup, runBackupCommand } from './backup.js';
+import { sealAllLiveGroups } from './live.js';
 import { createOperatorService, type OperatorGrant } from './service.js';
 
 export interface ShelfAdminRuntime {
   env: ShelfServerEnvironment;
+  liveSnapshotSource?: LiveSnapshotSource;
   stdout: (chunk: string) => void;
   stderr: (chunk: string) => void;
   readStdin: (maxBytes: number) => Promise<string>;
@@ -242,6 +244,33 @@ export async function runShelfAdmin(
       result = await withOperator(runtime.env, (service) => service.revoke(options.credentialId));
     });
 
+  program
+    .command('live')
+    .command('seal-all')
+    .requiredOption('--confirm-offline <installation-id>')
+    .action(async (options: { confirmOffline: string }) => {
+      const installationId = installationIdFromEnvironment(runtime.env);
+      if (options.confirmOffline !== installationId) {
+        throw new Error('The offline confirmation does not match this installation.');
+      }
+      const persistence = createShelfPersistence(shelfPersistenceConfigFromEnv(runtime.env));
+      try {
+        await persistence.assertMetadataCurrent();
+        result = await sealAllLiveGroups({
+          installationId,
+          offlineConfirmation: options.confirmOffline,
+          repositories: persistence.liveRepositories,
+          contentStore: persistence.contentStore,
+          contentReader: persistence.contentReader,
+          ...(runtime.liveSnapshotSource === undefined
+            ? {}
+            : { source: runtime.liveSnapshotSource }),
+        });
+      } finally {
+        await persistence.close();
+      }
+    });
+
   const backup = program.command('backup');
   backup
     .command('create')
@@ -262,6 +291,7 @@ export async function runShelfAdmin(
           references: persistence.referencedContentInventory,
           content: persistence.contentReader,
           inventory: persistence.contentInventory,
+          liveGroups: persistence.liveRepositories,
           runCommand: runBackupCommand,
         });
       } finally {

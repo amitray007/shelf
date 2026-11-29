@@ -87,6 +87,7 @@ describePostgres('shares migration', () => {
         { migrationName: '0017_html_preview_settings', status: 'Success' },
         { migrationName: '0018_share_comment_limit', status: 'Success' },
         { migrationName: '0019_live_artifacts', status: 'Success' },
+        { migrationName: '0020_live_snapshots', status: 'Success' },
       ]);
       await sql`
         insert into shelf_actors (

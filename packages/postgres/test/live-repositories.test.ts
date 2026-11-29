@@ -1,11 +1,21 @@
-import { randomBytes } from 'node:crypto';
+import { createHash, randomBytes } from 'node:crypto';
 
+import {
+  createLiveGroupingService,
+  createLiveRestoreService,
+  createLiveSealer,
+  type ContentReader,
+  type ContentStore,
+  type LiveSnapshotSource,
+} from '@shelf/core';
 import { sql } from 'kysely';
 import { Pool } from 'pg';
 import { afterAll, beforeAll, describe, expect, it } from 'vitest';
 
+import { sealAllLiveGroups } from '../../../apps/api/src/operator/live.js';
 import {
   createPostgresDatabase,
+  createPostgresLiveInitialSeal,
   createPostgresLiveRepositories,
   createPostgresMigrator,
   migratePostgresToLatest,
@@ -33,6 +43,7 @@ describePostgres('live repositories', () => {
     await insertArtifact('preexisting', 'file');
     await expect(migratePostgresToLatest(database)).resolves.toEqual([
       { migrationName: '0019_live_artifacts', status: 'Success' },
+      { migrationName: '0020_live_snapshots', status: 'Success' },
     ]);
   });
 
@@ -63,6 +74,304 @@ describePostgres('live repositories', () => {
     });
     return { artifactId, epoch: 1 };
   }
+
+  function lifecycle(
+    options: { slots?: { slotName: string; version: number }[]; assets?: string[] } = {},
+  ) {
+    const stored = new Map<string, Buffer>();
+    const prefix = randomBytes(8).toString('hex');
+    const storage: ContentStore & ContentReader = {
+      async stage(content) {
+        const chunks: Uint8Array[] = [];
+        for await (const chunk of content) chunks.push(chunk);
+        const stageId = `sealed-${prefix}-${stored.size}`;
+        stored.set(stageId, Buffer.concat(chunks));
+        return { stageId };
+      },
+      async discard({ stageId }) {
+        stored.delete(stageId);
+      },
+      async seal({ stageId }, descriptor) {
+        const bytes = stored.get(stageId);
+        expect(bytes?.byteLength).toBe(descriptor.byteCount);
+        expect(
+          `sha256:${createHash('sha256')
+            .update(bytes ?? '')
+            .digest('hex')}`,
+        ).toBe(descriptor.contentHash);
+        return { ...descriptor, contentId: stageId };
+      },
+      async *read({ contentId }) {
+        const bytes = stored.get(contentId);
+        if (bytes === undefined) throw new Error('Content was not found.');
+        yield bytes;
+      },
+    };
+    const source: LiveSnapshotSource = {
+      async snapshot({ state, tail, sequence }) {
+        expect(tail.every((entry) => entry.sequence <= sequence)).toBe(true);
+        const bytes = tail.at(-1)?.update ?? state.state;
+        return {
+          state: bytes,
+          content: Buffer.from(JSON.stringify({ text: Buffer.from(bytes).toString() })),
+          assets: options.assets ?? [],
+          slots: options.slots ?? [],
+        };
+      },
+    };
+    let clock = 0;
+    const jobs = new Map<() => Promise<void>, number>();
+    const now = () => new Date(clock);
+    const dependencies = { source, contentReader: storage, contentStore: storage };
+    const sealer = createLiveSealer(dependencies);
+    const grouping = createLiveGroupingService({
+      repositories: repos,
+      sealer,
+      now,
+      schedule(delay, run) {
+        jobs.set(run, clock + delay);
+        return () => {
+          jobs.delete(run);
+        };
+      },
+      onError(error) {
+        throw error;
+      },
+    });
+    async function advance(seconds: number) {
+      const targetTime = seconds * 1000;
+      for (const [job, time] of [...jobs].toSorted((a, b) => a[1] - b[1])) {
+        if (time > targetTime || !jobs.delete(job)) continue;
+        clock = time;
+        await job();
+      }
+      clock = targetTime;
+    }
+    async function append(
+      key: { artifactId: string; epoch: number },
+      atSeconds: number,
+      actorId: string,
+      value: string,
+      board = false,
+    ) {
+      await advance(atSeconds);
+      const update = { ...key, actorId, at: now() };
+      const sequence = await repos.transaction(key.artifactId, async (transaction) => {
+        await grouping.prepareUpdate(transaction, update);
+        const prior = await transaction.lastGroupedSequence(key);
+        const committed = board
+          ? await transaction.commitSnapshot({
+              ...key,
+              expectedSequence: prior,
+              state: Buffer.from(value),
+            })
+          : await transaction.append({ ...update, update: Buffer.from(value) });
+        await grouping.recordUpdate(transaction, { ...update, sequence: committed });
+        return committed;
+      });
+      await grouping.onCommittedUpdate({ ...update, sequence });
+      return sequence;
+    }
+    return { ...dependencies, advance, append, grouping, sealer, now, stored };
+  }
+
+  async function history(artifactId: string) {
+    const result = await sql<{
+      revision_id: string;
+      source_revision_id: string | null;
+      contributor_ids: string;
+    }>`
+      select revision_id, source_revision_id, publisher_metadata ->> 'liveContributors' as contributor_ids
+      from shelf_revisions where artifact_id = ${artifactId} order by revision_number
+    `.execute(database);
+    return result.rows;
+  }
+
+  it('seals F3 idle groups and AE2 contributors, then seals a board before an actor handoff', async () => {
+    const key = await initialize('group-examples', 'board');
+    const live = lifecycle();
+    await live.append(key, 0, 'owner', 'a', true);
+    await live.append(key, 20, 'owner', 'ab', true);
+    await live.append(key, 45, 'owner', 'abc', true);
+    await live.advance(164);
+    expect(await history(key.artifactId)).toHaveLength(0);
+    const group = await repos.getOpenGroup(key.artifactId);
+    await live.advance(165);
+    expect(await history(key.artifactId)).toHaveLength(1);
+    expect(await repos.listSteps(group?.groupId ?? '')).toMatchObject([
+      { actorId: 'owner', startedAt: new Date(0), endedAt: new Date(45_000) },
+    ]);
+    await live.append(key, 230, 'owner', 'abcd', true);
+    await live.append(key, 238, 'agent', 'abcde', true);
+    await live.append(key, 253, 'owner', 'abcdef', true);
+    const revisions = await history(key.artifactId);
+    expect(revisions.map(({ contributor_ids }) => JSON.parse(contributor_ids))).toEqual([
+      ['owner'],
+      ['owner', 'agent'],
+    ]);
+    const second = await repos.readLiveSnapshot(key.artifactId, revisions[1]?.revision_id ?? '');
+    const engineState = second?.entries.find(({ path }) => path === 'state.bin');
+    expect(live.stored.get(engineState?.content.contentId ?? '')?.toString()).toBe('abcde');
+    expect(second?.steps?.map(({ actorId }) => actorId)).toEqual(['owner', 'agent']);
+    await live.grouping.lastEditorDisconnected(key);
+    expect(await history(key.artifactId)).toHaveLength(3);
+  });
+
+  it('seals at the maximum window, and skips a checkpoint with unchanged canonical content', async () => {
+    const key = await initialize('max-window');
+    const live = lifecycle();
+    for (let seconds = 0; seconds < 1800; seconds += 60) {
+      await live.append(key, seconds, 'owner', 'edit');
+    }
+    await live.advance(1799);
+    expect(await history(key.artifactId)).toHaveLength(0);
+    await live.advance(1800);
+    expect(await history(key.artifactId)).toHaveLength(1);
+    await live.append(key, 1801, 'owner', 'edit');
+    await expect(live.grouping.checkpoint(key)).resolves.toBeNull();
+    expect(await history(key.artifactId)).toHaveLength(1);
+    await live.append(key, 1802, 'owner', 'new');
+    await expect(live.grouping.checkpoint(key)).resolves.toEqual(expect.any(String));
+    expect(await history(key.artifactId)).toHaveLength(2);
+  });
+
+  it('creates the initial revision in the creation transaction and seals orphaned groups offline', async () => {
+    const key = await initialize('offline-seal');
+    const live = lifecycle();
+    const initialSeal = createPostgresLiveInitialSeal(live);
+    const input = {
+      artifactId: key.artifactId,
+      workspaceId: 'workspace',
+      liveType: 'doc' as const,
+      actorId: 'owner',
+      title: 'Example',
+      description: 'Example doc',
+    };
+    await expect(
+      database.transaction().execute(async (transaction) => {
+        await initialSeal(transaction).sealInitial(input);
+        throw new Error('roll back creation');
+      }),
+    ).rejects.toThrow('roll back creation');
+    expect(await history(key.artifactId)).toHaveLength(0);
+    await database
+      .transaction()
+      .execute((transaction) => initialSeal(transaction).sealInitial(input));
+    await live.append(key, 1, 'owner', 'orphan edit');
+    live.grouping.close();
+    const empty = await initialize('empty-orphan');
+    await repos.openGroup({ ...empty, groupId: 'empty-group', openedAt: live.now() });
+    const result = await sealAllLiveGroups({
+      ...live,
+      installationId: 'installation',
+      offlineConfirmation: 'installation',
+      repositories: repos,
+    });
+    expect(result.revisionIds).toHaveLength(1);
+    expect(await history(key.artifactId)).toHaveLength(2);
+    expect(await repos.listOpenGroups('installation')).toEqual([]);
+  });
+
+  it('restores the source revision at a new epoch before emitting the reconnect event', async () => {
+    const key = await initialize('restore-service');
+    const live = lifecycle();
+    await live.append(key, 0, 'human', 'restore me');
+    const revisionId = await live.grouping.checkpoint(key);
+    if (revisionId === null) throw new Error('Missing revision');
+    await live.append(key, 2, 'human', 'later edit');
+    const events: number[] = [];
+    const restore = createLiveRestoreService({
+      ...live,
+      repositories: repos,
+      onEpochChanged(event) {
+        events.push(event.epoch);
+      },
+    });
+    await expect(restore.restore({ ...key, revisionId, actorId: 'human' })).resolves.toMatchObject({
+      epoch: 2,
+    });
+    expect(events).toEqual([2]);
+    await expect(
+      repos.append({ ...key, actorId: 'human', update: Buffer.from('stale') }),
+    ).rejects.toMatchObject({ code: 'LIVE_EDIT_CONFLICT' });
+    expect((await repos.readState(key.artifactId))?.state.state.toString()).toBe('restore me');
+    expect(await history(key.artifactId)).toMatchObject([
+      { source_revision_id: null },
+      { source_revision_id: null },
+      { source_revision_id: revisionId },
+    ]);
+  });
+
+  it('copies slot payloads before retention and inventories both sealed and working objects', async () => {
+    const key = await initialize('pin-slots', 'board');
+    const slot = { artifactId: key.artifactId, slotName: 'rows' };
+    const assetPath = 'assets/image.png';
+    const live = lifecycle({ slots: [{ slotName: 'rows', version: 41 }], assets: [assetPath] });
+    const asset = {
+      contentId: 'pinned-asset',
+      contentHash: `sha256:${'1'.repeat(64)}`,
+      byteCount: 10,
+    };
+    const unusedAsset = { ...asset, contentId: 'unused-asset' };
+    await repos.registerLiveAsset({
+      ...key,
+      path: assetPath,
+      mediaType: 'image/png',
+      content: asset,
+    });
+    await repos.registerLiveAsset({
+      ...key,
+      path: 'assets/unused.png',
+      mediaType: 'image/png',
+      content: unusedAsset,
+    });
+    await repos.declareSlot({ ...slot, schema: { type: 'object' }, mode: 'replace' });
+    const data = Buffer.from('[{"value":41}]');
+    const external = {
+      contentId: 'original-slot',
+      byteCount: data.byteLength,
+      contentHash: `sha256:${createHash('sha256').update(data).digest('hex')}`,
+    };
+    live.stored.set(external.contentId, data);
+    const push = (value: number) =>
+      repos.pushSlotVersion({
+        ...slot,
+        actorId: 'feeder',
+        idempotencyKey: `data-${value}`,
+        requestHash: `hash-${value}`,
+        rowCount: 1,
+        payload: value === 41 ? external : { inlineRows: [{ value }] },
+      });
+    for (let value = 1; value <= 41; value += 1) await push(value);
+    const inventory = new PostgresReferencedContentInventory(database);
+    expect(await inventory.listReferencedContent('installation')).toContainEqual({
+      ...external,
+      revisionCount: 1,
+    });
+    await live.append(key, 1, 'owner', 'dashboard');
+    const revisionId = await live.grouping.checkpoint(key);
+    if (revisionId === null) throw new Error('Missing pinned revision');
+    const pinned = await repos.readLiveSnapshot(key.artifactId, revisionId);
+    const payload = pinned?.entries.find(({ path }) => path === 'slots/rows.json')?.content;
+    expect(payload?.contentId).not.toBe(external.contentId);
+    for (let value = 42; value <= 91; value += 1) await push(value);
+    expect(await repos.readSlotVersion({ ...slot, version: 41 })).toBeUndefined();
+    await expect(push(41)).rejects.toMatchObject({ code: 'LIVE_EDIT_CONFLICT' });
+    live.stored.delete(external.contentId);
+    expect(live.stored.get(payload?.contentId ?? '')?.toString()).toBe('[{"value":41}]');
+    expect(await inventory.listReferencedContent('installation')).toEqual(
+      expect.arrayContaining([
+        { ...unusedAsset, revisionCount: 1 },
+        { ...asset, revisionCount: 2 },
+        { ...pinned?.manifest, revisionCount: 1 },
+        { ...payload, revisionCount: 1 },
+      ]),
+    );
+    expect(
+      (await inventory.listReferencedContent('installation')).map(({ contentId }) => contentId),
+    ).not.toContain(external.contentId);
+    expect(await repos.getOpenGroup(key.artifactId)).toBeUndefined();
+  });
 
   it('upgrades 0018 and preserves existing artifacts', async () => {
     const result = await sql<{ kind: string }>`
