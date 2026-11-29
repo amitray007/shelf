@@ -50,6 +50,7 @@
     "commander": "15.0.0",
     "docx": "^9.16.2",
     "fastify": "5.12.5",
+    "image-size": "1.2.1",
     "ipaddr.js": "2.5.0",
     "lib0": "0.2.119",
     "pptxgenjs": "4.0.1",

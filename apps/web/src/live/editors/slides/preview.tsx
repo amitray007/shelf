@@ -79,13 +79,19 @@ function downloadBlob(blob: Blob, filename: string) {
   setTimeout(() => URL.revokeObjectURL(url), 1000);
 }
 
-export async function downloadPptx(artifactId: string) {
-  const response = await fetch(
-    `/api/v1/live/artifacts/${encodeURIComponent(artifactId)}/export?format=pptx`,
-    { credentials: 'same-origin', cache: 'no-store' },
-  );
-  if (!response.ok) throw new Error('PowerPoint export is unavailable.');
-  downloadBlob(await response.blob(), 'shelf-deck.pptx');
+export function slideExportUrl(artifactId: string, format: 'html' | 'pptx', revisionId?: string) {
+  const query = new URLSearchParams({ format });
+  if (revisionId !== undefined) query.set('revisionId', revisionId);
+  return `/api/v1/live/artifacts/${encodeURIComponent(artifactId)}/export?${query}`;
+}
+
+export async function downloadSlideExport(artifactId: string, format: 'html' | 'pptx') {
+  const response = await fetch(slideExportUrl(artifactId, format), {
+    credentials: 'same-origin',
+    cache: 'no-store',
+  });
+  if (!response.ok) throw new Error('Deck export is unavailable.');
+  downloadBlob(await response.blob(), `shelf-deck.${format}`);
 }
 
 export async function downloadDeck(slides: readonly ProseMirrorNode[]) {

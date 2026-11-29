@@ -595,7 +595,7 @@ export function ArtifactPage() {
   const live = artifact.kind === 'live';
   const liveTypeLabel = liveArtifactTypes.find(({ value }) => value === artifact.liveType)?.label;
   const viewingLatest = viewedRevision.revisionId === latest.revisionId;
-  const canViewHistory = !live || artifact.liveType === 'sheet';
+  const canViewHistory = !live || artifact.liveType === 'sheet' || artifact.liveType === 'slides';
   const previewRevision = canViewHistory ? viewedRevision : latest;
   const artifactTitle = viewedRevision.publisherMetadata.title?.trim() || artifact.name;
   const artifactDescription = viewedRevision.publisherMetadata.description?.trim();

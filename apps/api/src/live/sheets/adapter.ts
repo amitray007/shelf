@@ -73,27 +73,40 @@ export function createSheetAdapter(options: {
           'A target cell or range changed during the edit.',
           {
             retryable: false,
-            committedProgress: previous.committedProgress,
+            committedProgress: operations.completedOperations(previous.committedProgress),
           },
         );
       const operation =
         previous.status === 'complete'
           ? previous
-          : await options.runAgentSession({
-              ...input,
-              steps: operations.steps(previous.plan ?? []),
-              name: await context.actorName(),
-              status: request.status ?? 'Editing the sheet',
-              origin: options.origin,
-              loopbackUrl: options.loopbackUrl(),
-              mintTicket: context.mintTicket,
-              signal: context.signal,
-            });
+          : await options
+              .runAgentSession({
+                ...input,
+                steps: operations.steps(previous.plan ?? []),
+                name: await context.actorName(),
+                status: request.status ?? 'Editing the sheet',
+                origin: options.origin,
+                loopbackUrl: options.loopbackUrl(),
+                mintTicket: context.mintTicket,
+                signal: context.signal,
+              })
+              .catch((error: unknown) => {
+                if (!(error instanceof ShelfCoreError) || error.committedProgress === undefined)
+                  throw error;
+                throw new ShelfCoreError(error.code, error.message, {
+                  retryable: error.retryable,
+                  ...(error.details === undefined ? {} : { details: error.details }),
+                  committedProgress: operations.completedOperations(
+                    Math.max(previous.committedProgress, error.committedProgress),
+                  ),
+                  cause: error,
+                });
+              });
       return {
         apiVersion: 'v1',
         artifactId,
         epoch,
-        committedProgress: operation.committedProgress,
+        committedProgress: operations.completedOperations(operation.committedProgress),
         committedSequence: operation.committedSequence ?? 0,
       };
     },

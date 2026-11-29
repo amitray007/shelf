@@ -1,6 +1,6 @@
 import { createHash } from 'node:crypto';
 
-import type { LiveDocOperation } from '@shelf/contracts';
+import { LIVE_TREE_LIMITS, type LiveDocOperation } from '@shelf/contracts';
 import { ShelfCoreError } from '@shelf/core';
 import { liveDocField } from '@shelf/core/live/doc';
 import type { YjsAgentStep } from '@shelf/core/live/yjs';
@@ -9,8 +9,36 @@ import { initProseMirrorDoc, updateYFragment } from '@tiptap/y-tiptap';
 import * as Y from 'yjs';
 
 import { docSchema, readDoc } from '../content/doc.js';
+import { readRichText } from '../content/rich-text.js';
+import { liveTreeBudget, liveTreeTooLarge } from '../content/tree.js';
 
 type DocNode = ReturnType<typeof readDoc>;
+const repairLimits = { nodes: LIVE_TREE_LIMITS.nodes * 2, depth: LIVE_TREE_LIMITS.depth * 2 };
+
+function repairsDoc(op: LiveDocOperation): boolean {
+  return op.op === 'deleteBlock' || op.op === 'replaceBlock';
+}
+
+function readDocForRepair(document: Y.Doc) {
+  return readRichText(document, 'doc', liveTreeBudget(repairLimits));
+}
+
+export function validateDocRepair(previous: Y.Doc, candidate: Y.Doc): void {
+  const limits = ['nodes', 'depth'] as const;
+  const after = liveTreeBudget(repairLimits);
+  readRichText(candidate, 'doc', after);
+  const to = after.size();
+  if (limits.every((limit) => to[limit] <= LIVE_TREE_LIMITS[limit])) return;
+  const before = liveTreeBudget(repairLimits);
+  readRichText(previous, 'doc', before);
+  const from = before.size();
+  // While oversized, a repair must reduce node count or depth without increasing either.
+  if (
+    limits.some((limit) => to[limit] > from[limit]) ||
+    !limits.some((limit) => to[limit] < from[limit])
+  )
+    throw liveTreeTooLarge();
+}
 
 function invalid(message: string): never {
   throw new ShelfCoreError('INVALID_REQUEST', message, { retryable: false });
@@ -115,7 +143,7 @@ function expected(doc: DocNode, op: LiveDocOperation): string {
 }
 
 export function planDocEdits(document: Y.Doc, operations: readonly LiveDocOperation[]): string[] {
-  let doc = readDoc(document);
+  let doc = operations.every(repairsDoc) ? readDocForRepair(document) : readDoc(document);
   return operations.map((op) => {
     try {
       const hash = expected(doc, op);
@@ -133,9 +161,10 @@ export function docEditSteps(
   plan: readonly string[],
 ): YjsAgentStep[] {
   return operations.map((op, index) => ({
+    repairsDoc: repairsDoc(op),
     matches(document) {
       try {
-        const doc = readDoc(document);
+        const doc = repairsDoc(op) ? readDocForRepair(document) : readDoc(document);
         if (expected(doc, op) !== plan[index]) return false;
         apply(doc, op);
         return true;

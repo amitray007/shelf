@@ -37,6 +37,8 @@ export function validateYjsUpdate(
 
 /** Each step describes its expected target state, including when resumed after a partial commit. */
 export interface YjsAgentStep {
+  /** This step can shrink a legacy document that exceeds the current projection limits. */
+  repairsDoc?: boolean;
   matches(document: Y.Doc): boolean;
   apply(document: Y.Doc): void;
   cursor?(document: Y.Doc): YjsCursor | undefined;

@@ -7,17 +7,12 @@ export function invalidLiveTree(): never {
   });
 }
 
-export function liveTreeBudget() {
-  let remaining = LIVE_TREE_LIMITS.nodes;
+export function liveTreeBudget(limits: { nodes: number; depth: number } = LIVE_TREE_LIMITS) {
+  let nodes = 0;
+  let maxDepth = 0;
   function visit(depth: number) {
-    if (depth > LIVE_TREE_LIMITS.depth || --remaining < 0)
-      throw new ShelfCoreError(
-        'LIVE_STATE_TOO_LARGE',
-        'The live content tree exceeds its limits.',
-        {
-          retryable: false,
-        },
-      );
+    maxDepth = Math.max(depth, maxDepth);
+    if (++nodes > limits.nodes || depth > limits.depth) throw liveTreeTooLarge();
   }
 
   function json(value: unknown, depth: number) {
@@ -34,5 +29,11 @@ export function liveTreeBudget() {
     for (const item of Object.values(value)) json(item, depth + 1);
   }
 
-  return { visit, json };
+  return { visit, json, size: () => ({ nodes, depth: maxDepth }) };
+}
+
+export function liveTreeTooLarge() {
+  return new ShelfCoreError('LIVE_STATE_TOO_LARGE', 'The live content tree exceeds its limits.', {
+    retryable: false,
+  });
 }

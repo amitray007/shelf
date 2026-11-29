@@ -330,4 +330,13 @@ describe('OpenAPI v1', () => {
     const checked = await readFile(new URL('../openapi/v1.json', import.meta.url), 'utf8');
     expect(JSON.parse(checked)).toEqual(app.swagger());
   });
+
+  it('documents the shared export operation and its sealed revision selector', () => {
+    expect(app.swagger().paths?.['/api/v1/live/artifacts/{id}/export']?.get).toMatchObject({
+      operationId: 'exportLiveArtifactV1',
+      parameters: expect.arrayContaining([
+        expect.objectContaining({ in: 'query', name: 'revisionId', required: false }),
+      ]),
+    });
+  });
 });

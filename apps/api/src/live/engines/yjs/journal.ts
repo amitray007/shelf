@@ -11,6 +11,7 @@ import * as Y from 'yjs';
 import { changedCharts, validateChartReferences } from '../../content/charts.js';
 import { readRichText } from '../../content/rich-text.js';
 import { validateDataTile, validateDataTransition } from '../../data/operations.js';
+import { validateDocRepair } from '../../edits/doc.js';
 import type { AgentWrite } from './agent.js';
 import type { PresencePeer } from './presence.js';
 import { isEmptyYjsUpdate } from './wire.js';
@@ -219,7 +220,9 @@ export async function commitYjsUpdate(
         break;
       case 'doc':
       case 'slides':
-        readRichText(candidate, settings.liveType);
+        if (settings.liveType === 'doc' && agent?.steps.every((step) => step.repairsDoc))
+          validateDocRepair(document, candidate);
+        else readRichText(candidate, settings.liveType);
         charts = changedCharts(
           document,
           candidate,

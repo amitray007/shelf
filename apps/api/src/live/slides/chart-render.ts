@@ -22,7 +22,7 @@ export const SLIDE_CHART_LIMITS = {
 } as const;
 
 export interface SlideExportSlot {
-  fields: ReadonlySet<string>;
+  fields?: ReadonlySet<string>;
   rows: LiveSlotRow[];
   byteCount: number;
 }

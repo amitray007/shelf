@@ -1,3 +1,5 @@
+import { realpath } from 'node:fs/promises';
+import { basename, dirname, isAbsolute, relative, resolve, sep } from 'node:path';
 import { Server } from '@modelcontextprotocol/sdk/server/index.js';
 import { StdioServerTransport } from '@modelcontextprotocol/sdk/server/stdio.js';
 import {
@@ -67,7 +69,29 @@ function tool<S extends TObject>(
 const artifactId = OpaqueArtifactIdSchema;
 const exact = { additionalProperties: false };
 
-function liveTools(context: WorkspaceRemoteContext, fetch: CliRuntime['fetch']) {
+function isOutside(root: string, path: string): boolean {
+  const local = relative(root, path);
+  return local === '..' || local.startsWith(`..${sep}`) || isAbsolute(local);
+}
+
+async function exportPath(root: string, output: string): Promise<string> {
+  const path = resolve(root, output);
+  const error = () =>
+    failure('INVALID_REQUEST', 'Export to a file inside the MCP working directory.');
+  if (path === root || isOutside(root, path)) throw error();
+  const parent = await realpath(dirname(path)).catch(() => {
+    throw error();
+  });
+  if (isOutside(root, parent)) throw error();
+  // The download creates a new inode and atomically replaces the final entry without following it.
+  return resolve(parent, basename(path));
+}
+
+function liveTools(
+  context: WorkspaceRemoteContext,
+  fetch: CliRuntime['fetch'],
+  exportRoot: string,
+) {
   return [
     tool(
       'live_create',
@@ -79,6 +103,10 @@ function liveTools(context: WorkspaceRemoteContext, fetch: CliRuntime['fetch']) 
           title: LiveCreateRequestSchema.properties.title,
           description: LiveCreateRequestSchema.properties.description,
           slots: LiveCreateRequestSchema.properties.slots,
+          idempotencyKey: {
+            ...LiveIdempotencyKeySchema,
+            description: 'Reuse this key to retry the same creation request.',
+          },
         },
         exact,
       ),
@@ -116,7 +144,7 @@ function liveTools(context: WorkspaceRemoteContext, fetch: CliRuntime['fetch']) 
           format: LiveExportFormatSchema,
           output: Type.String({
             minLength: 1,
-            description: 'Destination path on the MCP server host.',
+            description: 'Destination inside the MCP server working directory.',
           }),
           overwrite: Type.Optional(
             Type.Boolean({ description: 'Allow replacing an existing file.' }),
@@ -124,7 +152,12 @@ function liveTools(context: WorkspaceRemoteContext, fetch: CliRuntime['fetch']) 
         },
         exact,
       ),
-      (input) => exportLive(context, input, fetch),
+      async (input) =>
+        exportLive(
+          context,
+          { ...input, output: await exportPath(exportRoot, input.output) },
+          fetch,
+        ),
     ),
     tool(
       'live_history',
@@ -327,7 +360,11 @@ export async function serveMcp(
   runtime: CliRuntime,
   version: string,
 ) {
-  const tools = [...liveTools(context, runtime.fetch), ...catalogTools(context, runtime.fetch)];
+  const exportRoot = await realpath(process.cwd());
+  const tools = [
+    ...liveTools(context, runtime.fetch, exportRoot),
+    ...catalogTools(context, runtime.fetch),
+  ];
   const server = new Server({ name: 'shelf', version }, { capabilities: { tools: {} } });
   server.setRequestHandler(ListToolsRequestSchema, () => ({
     tools: tools.map(({ definition }) => definition),

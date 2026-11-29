@@ -10088,6 +10088,12 @@
                       },
                       "additionalProperties": false
                     }
+                  },
+                  "idempotencyKey": {
+                    "type": "string",
+                    "minLength": 1,
+                    "maxLength": 128,
+                    "pattern": "\\S"
                   }
                 },
                 "additionalProperties": false
@@ -10904,7 +10910,7 @@
     },
     "/api/v1/live/artifacts/{id}/export": {
       "get": {
-        "operationId": "exportLiveSlidesV1",
+        "operationId": "exportLiveArtifactV1",
         "parameters": [
           {
             "schema": {
@@ -10926,6 +10932,16 @@
             "in": "query",
             "name": "format",
             "required": true
+          },
+          {
+            "schema": {
+              "type": "string",
+              "pattern": "^rev_[A-Za-z0-9_-]{22}$"
+            },
+            "in": "query",
+            "name": "revisionId",
+            "required": false,
+            "description": "Opaque revision identifier containing 128 bits of entropy."
           },
           {
             "schema": {

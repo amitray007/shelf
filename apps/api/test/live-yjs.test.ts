@@ -15,7 +15,13 @@ import {
   createLiveSealer,
   ShelfCoreError,
 } from '@shelf/core';
-import { initializeSheet, sheetCellId, sheetModel } from '@shelf/core/live/sheets';
+import {
+  initializeSheet,
+  setSheetCells,
+  sheetAxes,
+  sheetCellId,
+  sheetModel,
+} from '@shelf/core/live/sheets';
 import {
   createPostgresDatabase,
   createPostgresLiveRepositories,
@@ -38,6 +44,7 @@ import {
   YJS_EPOCH_CHANGED_CLOSE_CODE,
 } from '../src/live/engines/yjs/provider.js';
 import { yjsSnapshotSource } from '../src/live/snapshot.js';
+import { createSheetAdapter } from '../src/live/sheets/adapter.js';
 import { EMPTY_YJS_UPDATE, frameBytes, readFrame } from '../src/live/engines/yjs/wire.js';
 import { openYjsTestServer } from './fixtures/live-yjs-server.mjs';
 
@@ -152,6 +159,7 @@ describePostgres('Yjs gateway with committed PostgreSQL state', () => {
   async function artifact(
     liveType: 'doc' | 'sheet' | 'data' | 'slides' = 'doc',
     installationId = 'installation',
+    sheetRows = 2,
   ) {
     const artifactId = `art_${randomBytes(16).toString('base64url')}`;
     await sql.query(
@@ -159,7 +167,7 @@ describePostgres('Yjs gateway with committed PostgreSQL state', () => {
       [artifactId, installationId],
     );
     const state = new Y.Doc();
-    if (liveType === 'sheet') initializeSheet(state, 2, 2);
+    if (liveType === 'sheet') initializeSheet(state, sheetRows, 2);
     else if (liveType === 'doc') state.getMap('doc').set('block', 'start');
     await repos.initialize({
       artifactId,
@@ -1300,6 +1308,87 @@ describePostgres('Yjs gateway with committed PostgreSQL state', () => {
     });
     expect((await repos.readState(artifactId))?.state.committedSequence).toBe(2);
   });
+
+  it.each(['conflict', 'cancellation'] as const)(
+    'reports completed sheet operations after a mid-operation %s',
+    async (interruption) => {
+      const artifactId = await artifact('sheet', 'installation', 26);
+      const cancellation = new AbortController();
+      const changeLastCell = () =>
+        setSheetCells(editor.document, model, new Map([[lastCell, { input: 'human edit' }]]));
+      const server = await open(undefined, {
+        pacing: 'always',
+        onCommittedUpdate(event: { sequence: number }) {
+          if (event.sequence !== 1) return;
+          if (interruption === 'cancellation') cancellation.abort();
+          else changeLastCell();
+        },
+      });
+      const editor = await connect(server, { artifactId });
+      const model = sheetModel(editor.document);
+      const axes = sheetAxes(model);
+      const [row, column] = [axes.rows[25], axes.columns[0]];
+      if (row === undefined || column === undefined) throw new Error('Missing sheet axes');
+      const lastCell = sheetCellId(row, column);
+      const adapter = createSheetAdapter({
+        repositories: repos,
+        contentReader: { read: vi.fn() },
+        runAgentSession: server.engine.runAgentSession,
+        origin,
+        loopbackUrl: () => server.url,
+      });
+      const settings = await repos.getSettings(artifactId);
+      if (!settings) throw new Error('Missing sheet settings');
+      const context = {
+        settings,
+        actorId: 'agent',
+        authority: {
+          kind: 'access-credential' as const,
+          id: 'agent-token',
+          installationId: 'installation',
+          actorId: 'agent',
+          isActive: async () => true,
+        },
+        signal: new AbortController().signal,
+        actorName: async () => 'Release bot',
+        mintTicket: async () => server.mint({ artifactId, actorId: 'agent', agent: true }),
+      };
+      const request = {
+        liveType: 'sheet' as const,
+        idempotencyKey: 'sheet-batch',
+        operations: [
+          {
+            op: 'setCells' as const,
+            cells: Array.from({ length: 26 }, (_, index) => ({
+              cell: `A${index + 1}`,
+              input: 'agent edit',
+            })),
+          },
+        ],
+      };
+      const code = interruption === 'cancellation' ? 'REQUEST_CANCELLED' : 'LIVE_EDIT_CONFLICT';
+      await expect(
+        adapter.edit({ ...context, signal: cancellation.signal }, request),
+      ).rejects.toMatchObject({
+        code,
+        committedProgress: 0,
+      });
+      if (interruption === 'conflict') {
+        expect(model.cells.get(lastCell)?.input).toBe('human edit');
+        await expect(adapter.edit(context, request)).rejects.toMatchObject({
+          code,
+          committedProgress: 0,
+        });
+      } else {
+        expect((await repos.readState(artifactId))?.state.committedSequence).toBe(1);
+        expect(model.cells.get(lastCell)).toBeUndefined();
+        const result = await adapter.edit(context, request);
+        expect(result).toMatchObject({ committedSequence: 2, committedProgress: 1 });
+        await expect(adapter.edit(context, request)).resolves.toEqual(result);
+        await vi.waitFor(() => expect(model.cells.get(lastCell)?.input).toBe('agent edit'));
+      }
+    },
+  );
 
   it('stops a paced agent when an editor changes the same block', async () => {
     const artifactId = await artifact();

@@ -9,8 +9,11 @@ export const slidesSchema = liveSlidesSchema();
 
 type RichTextKind = 'doc' | 'slides';
 
-export function projectRichText(document: Y.Doc, kind: RichTextKind): JSONContent {
-  const budget = liveTreeBudget();
+export function projectRichText(
+  document: Y.Doc,
+  kind: RichTextKind,
+  budget = liveTreeBudget(),
+): JSONContent {
   const fragment = document.getXmlFragment(kind === 'slides' ? liveSlidesField : liveDocField);
 
   function project(node: unknown, depth: number): JSONContent[] {
@@ -52,8 +55,12 @@ export function projectRichText(document: Y.Doc, kind: RichTextKind): JSONConten
   return { type: 'doc', content: fragment.toArray().flatMap((node) => project(node, 1)) };
 }
 
-export function readRichText(document: Y.Doc, kind: RichTextKind) {
-  const content = projectRichText(document, kind);
+export function readRichText(
+  document: Y.Doc,
+  kind: RichTextKind,
+  budget?: ReturnType<typeof liveTreeBudget>,
+) {
+  const content = projectRichText(document, kind, budget);
   try {
     const node = (kind === 'slides' ? slidesSchema : docSchema).nodeFromJSON(content);
     // An empty Yjs fragment is valid before the first editor initializes it.

@@ -34,9 +34,17 @@ try {
     assert.equal(value.isError ?? false, false, value.content[0]?.text);
     return JSON.parse(value.content[0].text);
   };
-  const { artifactId } = result(
-    await call('live_create', { liveType: 'doc', title: 'MCP doc', description: 'MCP test' }),
-  );
+  const create = {
+    liveType: 'doc',
+    title: 'MCP doc',
+    description: 'MCP test',
+    idempotencyKey: 'mcp-create',
+  };
+  const created = await Promise.all([call('live_create', create), call('live_create', create)]);
+  const { artifactId } = result(created[0]);
+  assert.equal(result(created[1]).artifactId, artifactId);
+  const mismatch = await call('live_create', { ...create, title: 'Different document' });
+  assert.equal(mismatch.structuredContent.error.code, 'IDEMPOTENCY_CONFLICT');
   const edit = await call('live_edit', {
     artifactId,
     idempotencyKey: 'mcp-insert',
