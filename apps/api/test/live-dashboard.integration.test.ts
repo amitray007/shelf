@@ -1,16 +1,17 @@
 import { execFile, spawn } from 'node:child_process';
 import { randomBytes } from 'node:crypto';
 import { once } from 'node:events';
+import { existsSync } from 'node:fs';
 import { mkdtemp, rm, writeFile } from 'node:fs/promises';
 import { createServer } from 'node:net';
 import { tmpdir } from 'node:os';
 import { join, resolve } from 'node:path';
 import { promisify } from 'node:util';
+import { chromium, webkit } from '@playwright/test';
 import { Pool } from 'pg';
 import { it } from 'vitest';
 
-import { createShelfServer } from '../src/server.js';
-import { loadShelfServerConfig } from '../src/server-config.js';
+import type { createShelfServer } from '../src/server.js';
 
 const cwd = resolve(import.meta.dirname, '../../..');
 const exec = promisify(execFile);
@@ -35,15 +36,24 @@ async function availablePort() {
   return port;
 }
 
-it.skipIf(adminUrl === undefined || process.env.SHELF_LIVE_DASHBOARD_BROWSER !== '1')(
-  'manages a live artifact through the real dashboard in Chromium and WebKit',
-  async () => {
+const skipReason = !adminUrl
+  ? 'set SHELF_TEST_POSTGRES_URL to run'
+  : [chromium, webkit].every((engine) => existsSync(engine.executablePath()))
+    ? undefined
+    : 'install Chromium and WebKit to run';
+
+it.skipIf(Boolean(skipReason)).each(['dashboard', 'data'])(
+  `%s browser proof in Chromium and WebKit${skipReason ? ` (skipped: ${skipReason})` : ''}`,
+  async (suite) => {
+    const charts = suite === 'data';
+    const { createShelfServer: createBuiltServer } = await import('../dist/server.js');
+    const { loadShelfServerConfig } = await import('../dist/server-config.js');
     const directory = await mkdtemp(join(tmpdir(), 'shelf-live-dashboard-'));
     const database = `shelf_u12_${randomBytes(8).toString('hex')}`;
     const url = new URL(adminUrl as string);
     const admin = new Pool({ connectionString: url.href });
     url.pathname = `/${database}`;
-    const port = await availablePort();
+    const port = charts ? 43891 : await availablePort();
     const origin = `http://127.0.0.1:${port}`;
     const env = {
       ...process.env,
@@ -59,6 +69,7 @@ it.skipIf(adminUrl === undefined || process.env.SHELF_LIVE_DASHBOARD_BROWSER !==
       SHELF_TLDRAW_LICENSE_KEY: '',
       SHELF_LIVE_SHEETS: 'false',
       SHELF_LIVE_DASHBOARD_ORIGIN: origin,
+      SHELF_CONFIG_DIR: join(directory, 'cli'),
     };
     const runAdmin = (args: string[]) =>
       exec(process.execPath, ['apps/api/dist/operator/cli.js', ...args], { cwd, env });
@@ -67,7 +78,11 @@ it.skipIf(adminUrl === undefined || process.env.SHELF_LIVE_DASHBOARD_BROWSER !==
       await admin.query(`create database ${database}`);
       await runAdmin(['migrate']);
       const password = join(directory, 'owner-password');
-      await writeFile(password, 'dashboard-test-password', { mode: 0o600 });
+      await writeFile(
+        password,
+        charts ? 'slides-browser-fixture-password' : 'dashboard-test-password',
+        { mode: 0o600 },
+      );
       await runAdmin([
         'owner',
         'bootstrap',
@@ -84,18 +99,55 @@ it.skipIf(adminUrl === undefined || process.env.SHELF_LIVE_DASHBOARD_BROWSER !==
         '--grant',
         'workspace-main:revision.read',
       ]);
-      server = await createShelfServer(
+      server = await createBuiltServer(
         { ...(await loadShelfServerConfig(env)), port },
         {
           grouping: { idleMs: 1_500 },
         },
       );
       await server.start();
-      const playwright = spawn(
-        'pnpm',
-        ['exec', 'playwright', 'test', '--config', 'src/dashboard/testing/playwright.config.ts'],
-        { cwd: join(cwd, 'apps/web'), env, stdio: 'inherit', timeout: 200_000 },
-      );
+      const config = charts
+        ? 'src/live/editors/slides/testing/playwright-charts.config.ts'
+        : 'src/dashboard/testing/playwright.config.ts';
+      const browserEnv: NodeJS.ProcessEnv = { ...env };
+      if (charts) {
+        const { stdout } = await runAdmin([
+          'credential',
+          'issue',
+          '--name',
+          'Charts fixture',
+          '--grant',
+          'workspace-main:live.edit',
+          '--grant',
+          'workspace-main:revision.read',
+          '--grant',
+          'workspace-main:file.publish',
+        ]);
+        browserEnv.SHELF_TOKEN = JSON.parse(stdout).token;
+        await exec(
+          process.execPath,
+          [
+            'apps/cli/dist/index.js',
+            'profiles',
+            'set',
+            'default',
+            '--url',
+            origin,
+            '--workspace',
+            'workspace-main',
+            '--credential-env',
+            'SHELF_TOKEN',
+            '--allow-insecure-loopback',
+          ],
+          { cwd, env: browserEnv },
+        );
+      }
+      const playwright = spawn('pnpm', ['exec', 'playwright', 'test', '--config', config], {
+        cwd: join(cwd, 'apps/web'),
+        env: browserEnv,
+        stdio: 'inherit',
+        timeout: 200_000,
+      });
       const [code] = await once(playwright, 'exit');
       if (code !== 0) throw new Error(`Playwright exited with code ${String(code)}.`);
     } finally {

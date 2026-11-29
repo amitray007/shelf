@@ -8,6 +8,7 @@
     "dev": "vite",
     "test:browser": "playwright test",
     "test:browser:live": "playwright test --config src/live/testing/playwright.config.ts",
+    "test:browser:live:all": "node src/live/testing/run-browser-suites.mjs",
     "test:browser:install": "playwright install chromium firefox webkit",
     "typecheck": "tsc -b"
   },

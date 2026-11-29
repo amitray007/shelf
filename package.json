@@ -32,6 +32,7 @@
     "test": "vitest run --passWithNoTests",
     "test:browser": "pnpm --filter @shelf/web test:browser",
     "test:browser:live": "pnpm --filter @shelf/web test:browser:live",
+    "test:browser:live:all": "pnpm --filter @shelf/web test:browser:live:all",
     "test:browser:install": "pnpm --filter @shelf/web test:browser:install",
     "test:runtime-e2e": "pnpm build && vitest run apps/api/test/runtime.e2e.test.ts",
     "test:streaming-memory": "pnpm --filter @shelf/api test:streaming-memory",
