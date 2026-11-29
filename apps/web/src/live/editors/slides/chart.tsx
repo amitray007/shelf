@@ -17,6 +17,8 @@ import {
   useSlots,
 } from '../data/slot-data.js';
 
+export const ActiveChartSlide = createContext<string | undefined>(undefined);
+
 export const SlideSlots = createContext<ReadonlyMap<string, SlotState | undefined>>(new Map());
 
 export function useSlideSlots(
@@ -46,10 +48,14 @@ export function SlideChart({ attrs }: { attrs: Record<string, unknown> }) {
   return <Chart spec={spec} rows={slot.data.rows} />;
 }
 
-function ChartNodeView({ node }: NodeViewProps) {
+function ChartNodeView({ editor, getPos, node }: NodeViewProps) {
+  const selectedId = useContext(ActiveChartSlide);
+  const pos = getPos();
+  const parent = typeof pos === 'number' ? editor.state.doc.resolve(pos) : undefined;
+  const visible = parent && parent.depth > 0 && parent.node(1).attrs.slideId === selectedId;
   return (
     <NodeViewWrapper as="figure" className="shelf-slide-chart" contentEditable={false}>
-      <SlideChart attrs={node.attrs} />
+      {visible && <SlideChart attrs={node.attrs} />}
     </NodeViewWrapper>
   );
 }

@@ -3,6 +3,7 @@ import { randomUUID } from 'node:crypto';
 import { resolve } from 'node:path';
 import { promisify } from 'node:util';
 import { expect, test, type Page } from '@playwright/test';
+import axe from 'axe-core';
 
 const exec = promisify(execFile);
 const cwd = resolve(import.meta.dirname, '../../../../../../..');
@@ -21,7 +22,9 @@ const slot = {
 };
 
 function label(page: Page, value: string) {
-  return page.locator('.data-chart svg text').filter({ hasText: value });
+  return page
+    .locator('.slides-canvas .shelf-slide:not([hidden]) .data-chart svg text')
+    .filter({ hasText: value });
 }
 
 test('renders live chart updates and sealed slides, and exports a readable PPTX', async ({
@@ -45,7 +48,14 @@ test('renders live chart updates and sealed slides, and exports a readable PPTX'
   async function push(month: string, orders: number) {
     const response = await request.post(`${live}/slots/orders/versions`, {
       headers,
-      data: { idempotencyKey: randomUUID(), rows: [{ month, orders }] },
+      data: {
+        idempotencyKey: randomUUID(),
+        rows: [
+          { month: 'August', orders: 37 },
+          { month: 'September', orders: 54 },
+          { month, orders },
+        ],
+      },
     });
     expect(response.ok(), await response.text()).toBe(true);
   }
@@ -58,8 +68,14 @@ test('renders live chart updates and sealed slides, and exports a readable PPTX'
       operations: [
         {
           op: 'addSlide',
-          slideId: 'orders',
+          slideId: 'summary',
           afterSlideId: null,
+          slide: { layout: 'section', content: '# Summary' },
+        },
+        {
+          op: 'addSlide',
+          slideId: 'orders',
+          afterSlideId: 'summary',
           slide: {
             layout: 'chart',
             content: [
@@ -86,9 +102,9 @@ test('renders live chart updates and sealed slides, and exports a readable PPTX'
         },
         {
           op: 'addSlide',
-          slideId: 'summary',
+          slideId: 'next-steps',
           afterSlideId: 'orders',
-          slide: { layout: 'section', content: '# Summary' },
+          slide: { layout: 'title-and-body', content: '# Next steps\n\nReview the monthly trend.' },
         },
       ],
     },
@@ -130,6 +146,9 @@ test('renders live chart updates and sealed slides, and exports a readable PPTX'
     pinned.on('websocket', (socket) => sockets.push(socket.url()));
     await page.goto(`/app/w/workspace-main/artifacts/${artifactId}/live`);
     await pinned.goto(`/s/${code}`);
+    for (const viewer of [page, pinned]) {
+      await viewer.getByRole('button', { name: 'Slide 2: Monthly orders' }).click();
+    }
     await expect(label(page, 'October')).toBeVisible();
     await expect(label(pinned, 'October')).toBeVisible();
     await push('November', 91);
@@ -137,7 +156,42 @@ test('renders live chart updates and sealed slides, and exports a readable PPTX'
     await expect(label(pinned, 'October')).toBeVisible();
     expect((await request.get(`${live}/slots/orders?version=1`, { headers })).ok()).toBe(false);
     expect(sockets).toEqual([]);
-    await page.screenshot({ path: info.outputPath('chart-edit.png') });
+    const canvas = page.getByRole('textbox', { name: 'Slide canvas' });
+    await canvas.getByRole('heading', { name: 'Monthly orders' }).click();
+    await page.keyboard.press('End');
+    await page.keyboard.insertText(' by month');
+    await expect(canvas).toContainText('Monthly orders by month');
+    await expect(page.getByLabel('Connection and save status')).toHaveText('Saved');
+    await expect(page.locator('.slides-thumbnail')).toHaveCount(3);
+    await expect(
+      page.locator('.slides-thumbnail .data-chart svg text').filter({ hasText: 'November' }),
+    ).toBeVisible();
+    const frame = page.locator('.slides-canvas .slides-frame');
+    const chart = frame.locator('.shelf-slide:not([hidden]) .data-chart svg');
+    await page.setViewportSize({ width: 1440, height: 900 });
+    const slideSize = await frame.boundingBox();
+    const chartSize = await chart.boundingBox();
+    if (!slideSize || !chartSize) throw new Error('Slide frame or chart was hidden.');
+    expect(slideSize.width / slideSize.height).toBeCloseTo(16 / 9, 2);
+    expect(chartSize.y + chartSize.height).toBeLessThanOrEqual(slideSize.y + slideSize.height);
+    await page.screenshot({ path: info.outputPath('deck-editor.png') });
+    await page.evaluate(axe.source);
+    const { violations } = await page.evaluate(() => axe.run('.slides-editor'));
+    expect(
+      violations.filter(({ impact }) => impact === 'critical' || impact === 'serious'),
+    ).toEqual([]);
+    await page.setViewportSize({ width: 390, height: 844 });
+    await expect(frame).toBeVisible();
+    expect(await page.evaluate(() => document.documentElement.scrollWidth)).toBeLessThanOrEqual(
+      390,
+    );
+    await page.screenshot({ path: info.outputPath('deck-narrow.png') });
+    await page.setViewportSize({ width: 1440, height: 900 });
+    const download = page.waitForEvent('download');
+    await page.getByRole('button', { name: 'Export deck' }).click();
+    await page.getByRole('menuitem', { name: 'Export PPTX' }).click();
+    expect((await download).suggestedFilename()).toBe('shelf-deck.pptx');
+    await page.emulateMedia({ reducedMotion: 'reduce' });
     await page.getByRole('button', { name: 'Present', exact: true }).click();
     const dialog = page.getByRole('dialog', { name: 'Present slides' });
     await expect(
@@ -147,7 +201,12 @@ test('renders live chart updates and sealed slides, and exports a readable PPTX'
     await expect(
       dialog.locator('.data-chart svg text').filter({ hasText: 'December' }),
     ).toBeVisible();
-    await page.screenshot({ path: info.outputPath('chart-present.png') });
+    await expect(dialog.getByLabel('Slide number')).toHaveText('2 / 3');
+    await page.screenshot({ path: info.outputPath('present-mode.png') });
+    await dialog.getByRole('button', { name: 'Next slide' }).click();
+    await expect(dialog.getByRole('heading', { name: 'Next steps' })).toBeVisible();
+    await page.keyboard.press('Escape');
+    await expect(dialog).toBeHidden();
     const file = info.outputPath('deck.pptx');
     const exported = await exec(
       process.execPath,
@@ -177,12 +236,12 @@ with ZipFile(sys.argv[1]) as deck:
     assert deck.testzip() is None
     presentation = ET.fromstring(deck.read('ppt/presentation.xml'))
     ns = {'p': 'http://schemas.openxmlformats.org/presentationml/2006/main'}
-    assert len(presentation.findall('p:sldIdLst/p:sldId', ns)) == 2
+    assert len(presentation.findall('p:sldIdLst/p:sldId', ns)) == 3
     slide1 = ET.fromstring(deck.read('ppt/slides/slide1.xml'))
     slide2 = ET.fromstring(deck.read('ppt/slides/slide2.xml'))
-    assert 'Monthly orders' in ''.join(slide1.itertext())
-    assert 'Summary' in ''.join(slide2.itertext())
-    assert slide1.find('.//p:pic', ns) is not None
+    assert 'Monthly orders by month' in ''.join(slide2.itertext())
+    assert 'Summary' in ''.join(slide1.itertext())
+    assert slide2.find('.//p:pic', ns) is not None
     images = [name for name in deck.namelist() if name.endswith('.png')]
     assert len(images) == 1 and deck.read(images[0]).startswith(b'\\x89PNG\\r\\n\\x1a\\n')
 `,

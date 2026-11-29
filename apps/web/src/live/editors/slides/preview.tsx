@@ -1,6 +1,6 @@
 import { DOMSerializer, type Node as ProseMirrorNode } from '@tiptap/pm/model';
 
-import { useLayoutEffect, useMemo, useRef } from 'react';
+import { type ReactNode, useLayoutEffect, useMemo, useRef } from 'react';
 import { createPortal } from 'react-dom';
 
 import { SlideChart } from './chart.js';
@@ -8,6 +8,25 @@ import { readShelfDesignTokens } from '../../../design/tokens.js';
 
 function renderSlide(node: ProseMirrorNode): HTMLElement {
   return DOMSerializer.fromSchema(node.type.schema).serializeNode(node) as HTMLElement;
+}
+
+export function SlideFrame({ children }: { children: ReactNode }) {
+  const frame = useRef<HTMLDivElement>(null);
+  useLayoutEffect(() => {
+    const element = frame.current;
+    if (!element) return;
+    const size = () =>
+      element.style.setProperty('--slide-scale', String(element.clientWidth / 1280));
+    size();
+    const observer = new ResizeObserver(size);
+    observer.observe(element);
+    return () => observer.disconnect();
+  }, []);
+  return (
+    <div className="slides-frame" ref={frame}>
+      <div className="slides-page">{children}</div>
+    </div>
+  );
 }
 
 export function SlidePreview({ node }: { node: ProseMirrorNode }) {
@@ -51,6 +70,24 @@ async function inlineImage(image: HTMLImageElement) {
   });
 }
 
+function downloadBlob(blob: Blob, filename: string) {
+  const url = URL.createObjectURL(blob);
+  const download = document.createElement('a');
+  download.href = url;
+  download.download = filename;
+  download.click();
+  setTimeout(() => URL.revokeObjectURL(url), 1000);
+}
+
+export async function downloadPptx(artifactId: string) {
+  const response = await fetch(
+    `/api/v1/live/artifacts/${encodeURIComponent(artifactId)}/export?format=pptx`,
+    { credentials: 'same-origin', cache: 'no-store' },
+  );
+  if (!response.ok) throw new Error('PowerPoint export is unavailable.');
+  downloadBlob(await response.blob(), 'shelf-deck.pptx');
+}
+
 export async function downloadDeck(slides: readonly ProseMirrorNode[]) {
   const { colors, typography } = readShelfDesignTokens();
   const body = document.createElement('main');
@@ -89,10 +126,5 @@ img{max-width:100%;max-height:55vh;object-fit:contain}
 table{border-collapse:collapse}td,th{padding:.5em;border:1px solid ${colors.line}}
 a{color:${colors.action}}nav{display:flex;gap:1em;margin-top:2em}
 </style>${body.outerHTML}</html>`;
-  const url = URL.createObjectURL(new Blob([html], { type: 'text/html' }));
-  const download = document.createElement('a');
-  download.href = url;
-  download.download = 'shelf-deck.html';
-  download.click();
-  setTimeout(() => URL.revokeObjectURL(url), 1000);
+  downloadBlob(new Blob([html], { type: 'text/html' }), 'shelf-deck.html');
 }

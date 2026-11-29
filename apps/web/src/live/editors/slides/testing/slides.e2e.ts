@@ -52,7 +52,7 @@ test('round-trips slide operations through the durable engine', async ({ request
 test('syncs two owners and a visitor with agent presence, reordering, and presentation', async ({
   browser,
   request,
-}, info) => {
+}) => {
   expect((await request.post('/test/restore')).ok()).toBe(true);
   const left = await browser.newPage({ extraHTTPHeaders: { 'x-fixture-actor': 'Mira' } });
   const right = await browser.newPage({ extraHTTPHeaders: { 'x-fixture-actor': 'Avery' } });
@@ -74,6 +74,7 @@ test('syncs two owners and a visitor with agent presence, reordering, and presen
     await left.keyboard.insertText(' updated');
     await expect(rightCanvas).toContainText('Original summary updated');
     await expect(visitorCanvas).toContainText('Original summary updated');
+    await expect(left.getByLabel('Connection and save status')).toHaveText('Saved');
     const addition = edit(request, randomUUID(), [
       {
         op: 'addSlide',
@@ -97,9 +98,22 @@ test('syncs two owners and a visitor with agent presence, reordering, and presen
     await roadmap.press('Alt+ArrowDown');
     await expect(right.getByRole('button', { name: 'Slide 2: Roadmap' })).toBeVisible();
     await expect(visitor.getByRole('button', { name: 'Slide 2: Roadmap' })).toBeVisible();
-    await left.screenshot({ path: info.outputPath('deck-editor.png') });
+    await left.getByRole('button', { name: 'Layout: Title and body' }).click();
+    await left.getByRole('menuitem', { name: 'Two columns' }).click();
+    await expect(ownerCanvas.locator('.shelf-slide:not([hidden])')).toHaveAttribute(
+      'data-layout',
+      'two-column',
+    );
+    await left.getByRole('button', { name: 'Delete slide' }).click();
+    await left
+      .getByRole('dialog', { name: 'Delete slide?' })
+      .getByRole('button', { name: 'Cancel' })
+      .click();
+    await expect(opening).toBeVisible();
+
     const download = left.waitForEvent('download');
-    await left.getByRole('button', { name: 'Export HTML' }).click();
+    await left.getByRole('button', { name: 'Export deck' }).click();
+    await left.getByRole('menuitem', { name: 'Export HTML' }).click();
     const exported = await download;
     expect(exported.suggestedFilename()).toBe('shelf-deck.html');
     const html = await readFile(await exported.path(), 'utf8');
@@ -111,7 +125,6 @@ test('syncs two owners and a visitor with agent presence, reordering, and presen
     await expect(dialog).toContainText('Original summary updated');
     await visitor.keyboard.press('ArrowRight');
     await expect(dialog.getByRole('heading', { name: 'Roadmap' })).toBeVisible();
-    await visitor.screenshot({ path: info.outputPath('present-mode.png') });
     await visitor.keyboard.press('ArrowLeft');
     await expect(dialog).toContainText('Original summary updated');
     await visitor.keyboard.press('Escape');
