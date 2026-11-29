@@ -3,6 +3,8 @@ import { Type } from 'typebox';
 
 const PublicClientConfigSchema = Type.Object(
   {
+    boardsEnabled: Type.Boolean(),
+    tldrawLicenseKey: Type.Union([Type.String(), Type.Null()]),
     apiVersion: Type.Literal('v1'),
     rendererOrigin: Type.Union([Type.String({ format: 'uri' }), Type.Null()]),
   },
@@ -12,6 +14,7 @@ const PublicClientConfigSchema = Type.Object(
 export function registerPublicConfigRoute(
   app: FastifyInstance,
   rendererOrigin: string | undefined,
+  tldrawLicenseKey?: string,
 ): void {
   app.get(
     '/api/v1/public/config',
@@ -25,7 +28,13 @@ export function registerPublicConfigRoute(
     },
     async (_request, reply) => {
       void reply.header('Cache-Control', 'public, max-age=300');
-      return { apiVersion: 'v1' as const, rendererOrigin: rendererOrigin ?? null };
+      const key = tldrawLicenseKey?.trim() || null;
+      return {
+        apiVersion: 'v1' as const,
+        rendererOrigin: rendererOrigin ?? null,
+        boardsEnabled: key !== null,
+        tldrawLicenseKey: key,
+      };
     },
   );
 }

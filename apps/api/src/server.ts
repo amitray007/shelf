@@ -254,6 +254,9 @@ export async function createShelfServer(
     });
     const shelfApp = await createShelfApp({
       ...(config.trustProxy === undefined ? {} : { trustProxy: config.trustProxy }),
+      ...(board === undefined || config.tldrawLicenseKey === undefined
+        ? {}
+        : { tldrawLicenseKey: config.tldrawLicenseKey }),
       live: {
         ...live,
         admissions,

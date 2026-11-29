@@ -178,6 +178,7 @@ export interface CreateShelfAppOptions {
   humanAuth?: HumanAuth;
   health?: ReadinessState;
   rendererPublicOrigin?: string;
+  tldrawLicenseKey?: string;
   allowedFrameOrigins?: readonly string[];
   webRoot?: string;
   dashboardAccess?: DashboardAccessService;
@@ -374,7 +375,7 @@ export async function createShelfApp(options: CreateShelfAppOptions): Promise<Fa
       settings: options.htmlPreviewSettings,
     });
   }
-  registerPublicConfigRoute(app, options.rendererPublicOrigin);
+  registerPublicConfigRoute(app, options.rendererPublicOrigin, options.tldrawLicenseKey);
   app.get('/llms.txt', { schema: { hide: true } }, async (_request, reply) =>
     reply
       .header('Cache-Control', 'no-store')

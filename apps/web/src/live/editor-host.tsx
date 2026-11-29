@@ -14,7 +14,7 @@ const editorLoaders = {
   sheet: placeholder,
   slides: placeholder,
   data: placeholder,
-  board: placeholder,
+  board: () => import('./editors/board/editor.js'),
 } satisfies Record<LiveType, () => Promise<{ editor: LiveEditorModule }>>;
 
 export function isLiveType(value: unknown): value is LiveType {
