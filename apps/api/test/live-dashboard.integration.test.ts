@@ -97,8 +97,6 @@ it.skipIf(Boolean(skipReason)).each(['dashboard', 'data'])(
         'workspace-main:live.edit',
         '--grant',
         'workspace-main:revision.read',
-        '--grant',
-        'workspace-main:share.create',
       ]);
       server = await createShelfServer(
         { ...(await loadShelfServerConfig(env)), port },
@@ -122,7 +120,7 @@ it.skipIf(Boolean(skipReason)).each(['dashboard', 'data'])(
           '--grant',
           'workspace-main:revision.read',
           '--grant',
-          'workspace-main:share.create',
+          'workspace-main:file.publish',
         ]);
         browserEnv.SHELF_TOKEN = JSON.parse(stdout).token;
         await exec(
