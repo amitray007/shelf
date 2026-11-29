@@ -3,7 +3,7 @@
   min-height: 100%;
 }
 
-.doc-toolbar {
+.doc-toolbar.doc-toolbar {
   position: sticky;
   z-index: 1;
   top: 0;
@@ -12,8 +12,25 @@
   gap: 0.25rem;
   align-items: center;
   padding: 0.5rem 1rem;
-  border-bottom: 1px solid var(--line);
+  width: 100%;
+  border-radius: 0;
   background: var(--surface);
+  box-shadow: none;
+}
+
+.doc-toolbar.doc-toolbar > button {
+  border: 0;
+}
+
+.doc-toolbar [aria-pressed='true'] {
+  background: var(--canvas);
+  color: var(--action-ink);
+}
+
+.doc-menu-shortcut {
+  margin-inline-start: auto;
+  padding-inline-start: 1rem;
+  color: var(--text-muted);
 }
 
 .doc-body,
@@ -33,9 +50,16 @@
   white-space: pre-wrap;
 }
 
-.doc-content:focus-visible {
-  outline: 2px solid var(--action-ink);
-  outline-offset: 0.5rem;
+.doc-content.doc-content:focus-visible {
+  box-shadow: none;
+}
+
+.doc-restored {
+  display: block;
+  width: min(100%, 48rem);
+  margin-inline: auto;
+  padding: 1rem clamp(1rem, 4vw, 2.5rem) 0;
+  color: var(--text-muted);
 }
 
 .doc-content :where(p, ul, ol, pre, blockquote, table) {
@@ -106,7 +130,7 @@
 }
 
 .doc-caret {
-  --doc-peer-color: var(--action-ink);
+  --doc-peer-color: var(--doc-human-color, var(--action-ink));
   position: relative;
   border-inline-start: 2px solid var(--doc-peer-color);
   pointer-events: none;
@@ -137,9 +161,12 @@
   color: var(--text-muted);
 }
 
-.doc-caret-robot::before {
+.doc-caret-robot {
+  display: inline-block;
+  width: 1em;
+  height: 1em;
   margin-inline-end: 0.25rem;
-  content: '🤖';
+  vertical-align: -0.125em;
 }
 
 .doc-selection {

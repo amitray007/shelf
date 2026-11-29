@@ -19,6 +19,7 @@ export const LiveVisitorTicketRequestSchema = Type.Object(
 export const LiveTicketResponseSchema = Type.Object({
   ticket: Type.String({ pattern: '^[A-Za-z0-9_-]{43}$' }),
   expiresAt: Type.String({ format: 'date-time' }),
+  epoch: Type.Integer({ minimum: 0 }),
 });
 export const LiveTicketProofSchema = Type.Intersect([
   Type.Object({ artifactId: OpaqueArtifactIdSchema, engine: LiveTicketEngineSchema }),

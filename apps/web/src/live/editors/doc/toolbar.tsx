@@ -1,12 +1,25 @@
 import { Button } from '@cloudflare/kumo/components/button';
 import { DropdownMenu } from '@cloudflare/kumo/components/dropdown';
 import { Input } from '@cloudflare/kumo/components/input';
-import { CaretDownIcon } from '@phosphor-icons/react/CaretDown';
+import { Toolbar } from '@cloudflare/kumo/components/toolbar';
+import { Tooltip, TooltipProvider } from '@cloudflare/kumo/components/tooltip';
+import { CodeBlockIcon } from '@phosphor-icons/react/CodeBlock';
+import { ImageIcon } from '@phosphor-icons/react/Image';
+import { LinkIcon } from '@phosphor-icons/react/Link';
+import { LinkBreakIcon } from '@phosphor-icons/react/LinkBreak';
+import { ListBulletsIcon } from '@phosphor-icons/react/ListBullets';
+import { ListNumbersIcon } from '@phosphor-icons/react/ListNumbers';
+import { ParagraphIcon } from '@phosphor-icons/react/Paragraph';
+import { QuotesIcon } from '@phosphor-icons/react/Quotes';
+import { TableIcon } from '@phosphor-icons/react/Table';
 import { TextBIcon } from '@phosphor-icons/react/TextB';
 import { TextItalicIcon } from '@phosphor-icons/react/TextItalic';
 import type { Editor } from '@tiptap/core';
 import { useEditorState } from '@tiptap/react';
-import { type FormEvent, useRef, useState } from 'react';
+import { TextHOneIcon } from '@phosphor-icons/react/TextHOne';
+import { TextHThreeIcon } from '@phosphor-icons/react/TextHThree';
+import { TextHTwoIcon } from '@phosphor-icons/react/TextHTwo';
+import { type ComponentProps, type FormEvent, useEffect, useRef, useState } from 'react';
 
 import { Modal } from '../../../dashboard/dialogs.js';
 
@@ -23,7 +36,9 @@ function InsertDialog({
 }) {
   const input = useRef<HTMLInputElement>(null);
   const [error, setError] = useState(false);
-  const title = item === 'link' ? 'Insert link' : 'Insert image';
+  const link: unknown = editor.getAttributes('link').href;
+  const href = item === 'link' && typeof link === 'string' ? link : undefined;
+  const title = item === 'image' ? 'Insert image' : href ? 'Edit link' : 'Add link';
 
   function insert(event: FormEvent<HTMLFormElement>) {
     event.preventDefault();
@@ -40,7 +55,8 @@ function InsertDialog({
     const chain = editor.chain().focus();
     if (item === 'link') {
       const { empty } = editor.state.selection;
-      if (empty)
+      if (href) chain.extendMarkRange('link').setLink({ href: url.href }).run();
+      else if (empty)
         chain
           .insertContent({
             type: 'text',
@@ -70,7 +86,7 @@ function InsertDialog({
     >
       <form className="doc-insert-form" onSubmit={insert}>
         <label htmlFor="doc-insert-url">Address</label>
-        <Input id="doc-insert-url" name="url" ref={input} required />
+        <Input defaultValue={href} id="doc-insert-url" name="url" ref={input} required />
         {item === 'image' && (
           <>
             <label htmlFor="doc-insert-alt">Alternative text</label>
@@ -86,81 +102,174 @@ function InsertDialog({
   );
 }
 
-export function DocToolbar({ editor }: { editor: Editor }) {
+const blocks = [
+  { label: 'Heading 1', icon: TextHOneIcon, node: 'heading', level: 1 },
+  { label: 'Heading 2', icon: TextHTwoIcon, node: 'heading', level: 2 },
+  { label: 'Heading 3', icon: TextHThreeIcon, node: 'heading', level: 3 },
+  { label: 'Quote', icon: QuotesIcon, node: 'blockquote' },
+  { label: 'Code', icon: CodeBlockIcon, node: 'codeBlock' },
+  { label: 'Paragraph', icon: ParagraphIcon, node: 'paragraph' },
+] as const;
+
+type Block = (typeof blocks)[number];
+
+function blockShortcut(block: Block, modifier: string) {
+  if ('level' in block) return `${modifier}+Alt+${block.level}`;
+  if (block.node === 'blockquote') return `${modifier}+Shift+B`;
+  if (block.node === 'codeBlock') return `${modifier}+Alt+C`;
+  return `${modifier}+Alt+0`;
+}
+
+function setBlock(editor: Editor, block: Block) {
+  const chain = editor.chain().focus();
+  if (editor.isActive('blockquote')) chain.lift('blockquote');
+  if ('level' in block) return chain.setHeading({ level: block.level }).run();
+  if (block.node === 'blockquote') return chain.setParagraph().setBlockquote().run();
+  if (block.node === 'codeBlock') return chain.setCodeBlock().run();
+  return chain.setParagraph().run();
+}
+
+function FormatButton({
+  label,
+  shortcut,
+  ...button
+}: ComponentProps<typeof Toolbar.Button> & { label: string; shortcut?: string }) {
+  return (
+    <Tooltip
+      side="bottom"
+      content={shortcut ? `${label} (${shortcut})` : label}
+      render={<Toolbar.Button {...button} aria-label={label} shape="square" />}
+    />
+  );
+}
+
+export function DocToolbar({
+  editor,
+  measure,
+}: {
+  editor: Editor;
+  measure: (height: number) => void;
+}) {
   const [insert, setInsert] = useState<Insert>();
+  const modifier = /Mac|iPhone|iPad/u.test(navigator.platform) ? '⌘' : 'Ctrl';
   const marks = useEditorState({
     editor,
     selector: ({ editor: current }) => ({
       bold: current.isActive('bold'),
       italic: current.isActive('italic'),
+      bullet: current.isActive('bulletList'),
+      ordered: current.isActive('orderedList'),
+      link: current.isActive('link'),
+      block: blocks.findIndex((block) =>
+        current.isActive(block.node, 'level' in block ? { level: block.level } : undefined),
+      ),
     }),
   });
+  const activeBlock = blocks[marks.block] ?? blocks[5];
+
+  useEffect(() => {
+    const element = editor.view.dom;
+    function openLink(event: KeyboardEvent) {
+      if (!(event.metaKey || event.ctrlKey) || event.key.toLowerCase() !== 'k') return;
+      event.preventDefault();
+      setInsert('link');
+    }
+    element.addEventListener('keydown', openLink);
+    return () => element.removeEventListener('keydown', openLink);
+  }, [editor]);
 
   return (
-    <fieldset aria-label="Document formatting" className="doc-toolbar">
-      <DropdownMenu>
-        <DropdownMenu.Trigger render={<Button size="sm" variant="secondary" />}>
-          Block <CaretDownIcon aria-hidden size={14} />
-        </DropdownMenu.Trigger>
-        <DropdownMenu.Content align="start">
-          <DropdownMenu.Item onClick={() => editor.chain().focus().setParagraph().run()}>
-            Paragraph
-          </DropdownMenu.Item>
-          {[1, 2, 3].map((level) => (
-            <DropdownMenu.Item
-              key={level}
-              onClick={() =>
-                editor
-                  .chain()
-                  .focus()
-                  .toggleHeading({ level: level as 1 | 2 | 3 })
-                  .run()
+    <>
+      <TooltipProvider>
+        <Toolbar
+          aria-label="Document formatting"
+          className="doc-toolbar"
+          ref={(element) => {
+            if (!element) return;
+            const observer = new ResizeObserver(() => measure(element.offsetHeight));
+            measure(element.offsetHeight);
+            observer.observe(element);
+            return () => observer.disconnect();
+          }}
+        >
+          <DropdownMenu>
+            <Tooltip
+              side="bottom"
+              content={`Block type: ${activeBlock.label} (${blockShortcut(activeBlock, modifier)})`}
+              render={
+                <DropdownMenu.Trigger
+                  render={
+                    <Toolbar.Button
+                      aria-label={`Block type: ${activeBlock.label}`}
+                      icon={activeBlock.icon}
+                      shape="square"
+                    />
+                  }
+                />
               }
-            >
-              Heading {level}
-            </DropdownMenu.Item>
-          ))}
-          <DropdownMenu.Item onClick={() => editor.chain().focus().toggleBulletList().run()}>
-            Bulleted list
-          </DropdownMenu.Item>
-          <DropdownMenu.Item onClick={() => editor.chain().focus().toggleOrderedList().run()}>
-            Numbered list
-          </DropdownMenu.Item>
-          <DropdownMenu.Item onClick={() => editor.chain().focus().toggleCodeBlock().run()}>
-            Code block
-          </DropdownMenu.Item>
-          <DropdownMenu.Item
+            />
+            <DropdownMenu.Content align="start">
+              {blocks.map((block) => (
+                <DropdownMenu.Item key={block.label} onClick={() => setBlock(editor, block)}>
+                  <block.icon aria-hidden size={16} />
+                  {block.label}
+                  <span className="doc-menu-shortcut">{blockShortcut(block, modifier)}</span>
+                </DropdownMenu.Item>
+              ))}
+            </DropdownMenu.Content>
+          </DropdownMenu>
+          <FormatButton
+            label="Bold"
+            shortcut={`${modifier}+B`}
+            aria-pressed={marks.bold}
+            icon={TextBIcon}
+            onClick={() => editor.chain().focus().toggleBold().run()}
+          />
+          <FormatButton
+            label="Italic"
+            shortcut={`${modifier}+I`}
+            aria-pressed={marks.italic}
+            icon={TextItalicIcon}
+            onClick={() => editor.chain().focus().toggleItalic().run()}
+          />
+          <FormatButton
+            label="Bulleted list"
+            shortcut={`${modifier}+Shift+8`}
+            aria-pressed={marks.bullet}
+            icon={ListBulletsIcon}
+            onClick={() => editor.chain().focus().toggleBulletList().run()}
+          />
+          <FormatButton
+            label="Numbered list"
+            shortcut={`${modifier}+Shift+7`}
+            aria-pressed={marks.ordered}
+            icon={ListNumbersIcon}
+            onClick={() => editor.chain().focus().toggleOrderedList().run()}
+          />
+          <FormatButton
+            label={marks.link ? 'Edit link' : 'Add link'}
+            shortcut={`${modifier}+K`}
+            icon={LinkIcon}
+            onClick={() => setInsert('link')}
+          />
+          {marks.link && (
+            <FormatButton
+              label="Remove link"
+              icon={LinkBreakIcon}
+              onClick={() => editor.chain().focus().extendMarkRange('link').unsetLink().run()}
+            />
+          )}
+          <FormatButton
+            label="Insert table"
+            icon={TableIcon}
             onClick={() =>
               editor.chain().focus().insertTable({ rows: 3, cols: 3, withHeaderRow: true }).run()
             }
-          >
-            Table
-          </DropdownMenu.Item>
-          <DropdownMenu.Item onClick={() => setInsert('image')}>Image</DropdownMenu.Item>
-        </DropdownMenu.Content>
-      </DropdownMenu>
-      <Button
-        aria-label="Bold"
-        aria-pressed={marks.bold}
-        icon={TextBIcon}
-        shape="square"
-        size="sm"
-        variant={marks.bold ? 'secondary' : 'ghost'}
-        onClick={() => editor.chain().focus().toggleBold().run()}
-      />
-      <Button
-        aria-label="Italic"
-        aria-pressed={marks.italic}
-        icon={TextItalicIcon}
-        shape="square"
-        size="sm"
-        variant={marks.italic ? 'secondary' : 'ghost'}
-        onClick={() => editor.chain().focus().toggleItalic().run()}
-      />
-      <Button size="sm" variant="ghost" onClick={() => setInsert('link')}>
-        Link
-      </Button>
+          />
+          <FormatButton label="Insert image" icon={ImageIcon} onClick={() => setInsert('image')} />
+        </Toolbar>
+      </TooltipProvider>
       {insert && <InsertDialog close={() => setInsert(undefined)} editor={editor} item={insert} />}
-    </fieldset>
+    </>
   );
 }

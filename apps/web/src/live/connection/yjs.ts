@@ -6,6 +6,10 @@ import type { LiveSyncSource, LiveSyncState, LiveParticipant } from '../editor-m
 import { createLiveSaveTracker } from './save-progress.js';
 
 const EPOCH_CHANGED = 4001;
+const INITIAL_DELAY = 500;
+const MAX_DELAY = 15_000;
+const MAX_EPOCH_RETRIES = 5;
+const EPOCH_STABILITY_MS = 30_000;
 const SYNC_STEP_TWO = 1;
 const SYNC_UPDATE = 2;
 
@@ -26,7 +30,7 @@ export async function mintYjsTicket(
   edit: boolean,
   signal: AbortSignal,
 ): Promise<
-  | { ticket: string; editable: boolean; retryAfter?: never }
+  | { ticket: string; editable: boolean; epoch: number; retryAfter?: never }
   | { ticket?: never; retryAfter?: number }
 > {
   let path = '/api/v1/live/tickets';
@@ -64,10 +68,14 @@ export async function mintYjsTicket(
     result === null ||
     !('ticket' in result) ||
     typeof result.ticket !== 'string' ||
-    !/^[\w-]{43}$/u.test(result.ticket)
+    !/^[\w-]{43}$/u.test(result.ticket) ||
+    !('epoch' in result) ||
+    typeof result.epoch !== 'number' ||
+    !Number.isSafeInteger(result.epoch) ||
+    result.epoch < 0
   )
     throw new Error('Invalid live ticket');
-  return { ticket: result.ticket, editable };
+  return { ticket: result.ticket, editable, epoch: result.epoch };
 }
 
 function collaborators(provider: HocuspocusProvider): LiveParticipant[] {
@@ -82,17 +90,31 @@ function collaborators(provider: HocuspocusProvider): LiveParticipant[] {
   return peers;
 }
 
-function savingFrame(bytes: Uint8Array): boolean | undefined {
-  if (bytes.length < 2) return undefined;
-  const decoder = createDecoder(bytes);
-  readVarString(decoder);
-  const type = readVarUint(decoder);
-  if (type !== MessageType.Sync) return undefined;
+function decodeSyncFrame(decoder: ReturnType<typeof createDecoder>) {
   const message = readVarUint(decoder);
-  if (message === SYNC_UPDATE) return true;
-  if (message !== SYNC_STEP_TWO) return undefined;
+  if (message !== SYNC_UPDATE && message !== SYNC_STEP_TWO) return 'other';
   const update = readVarUint8Array(decoder);
-  return update.length === 2 && update[0] === 0 && update[1] === 0 ? undefined : false;
+  if (message === SYNC_UPDATE) return 'edit';
+  return update.length === 2 && update[0] === 0 && update[1] === 0 ? 'empty' : 'handshake';
+}
+
+export function decodeOutgoingFrame(bytes: Uint8Array) {
+  try {
+    const decoder = createDecoder(bytes);
+    readVarString(decoder);
+    const type = readVarUint(decoder);
+    if (type === MessageType.Awareness) return 'awareness';
+    if (type === MessageType.Sync) return decodeSyncFrame(decoder);
+    return 'other';
+  } catch {
+    return 'invalid';
+  }
+}
+
+interface Session {
+  readonly epoch: number;
+  readonly editable: boolean;
+  readonly provider: AuthFirstProvider;
 }
 
 export interface YjsConnectionOptions {
@@ -100,15 +122,19 @@ export interface YjsConnectionOptions {
   readonly artifactId: string;
   readonly edit: boolean;
   onState(state: LiveSyncState): void;
-  onDocument(provider: HocuspocusProvider | null): void;
+  onDocument(provider: HocuspocusProvider, restored: boolean, editable: boolean): void;
 }
 
 export function connectLiveYjs(options: YjsConnectionOptions): () => void {
   const controller = new AbortController();
   const { signal } = controller;
-  let cleanup: (() => void) | undefined;
+  let session: Session | undefined;
+  let displayed: Session | undefined;
+  let disconnect: (() => void) | undefined;
   let timeout: ReturnType<typeof setTimeout> | undefined;
-  let delay = 500;
+  let delay = INITIAL_DELAY;
+  let epochCloses = 0;
+  let restorePending = false;
   let lostEdits = false;
   const report = (connection: LiveSyncState['connection']) =>
     options.onState({
@@ -119,13 +145,27 @@ export function connectLiveYjs(options: YjsConnectionOptions): () => void {
       lostEdits,
     });
 
-  function retry(wait: number) {
+  function retireSession(previous: Session) {
+    previous.provider.destroy();
+    previous.provider.document.destroy();
+  }
+
+  function retry(reason: 'network' | 'epoch' | 'limited', retryAfter?: number) {
     if (signal.aborted) return;
-    cleanup?.();
-    cleanup = undefined;
-    options.onDocument(null);
+    disconnect?.();
+    disconnect = undefined;
     report('offline');
-    delay = Math.min(delay * 2, 15_000);
+    let wait = delay;
+    if (reason === 'epoch') {
+      epochCloses += 1;
+      if (epochCloses > MAX_EPOCH_RETRIES) return;
+      wait = Math.min(INITIAL_DELAY * 2 ** epochCloses, MAX_DELAY) + Math.random() * INITIAL_DELAY;
+    } else if (reason === 'limited') {
+      wait = retryAfter ?? 60_000;
+    } else {
+      epochCloses = 0;
+      delay = Math.min(delay * 2, MAX_DELAY);
+    }
     timeout = setTimeout(() => void connect(), wait);
   }
 
@@ -134,39 +174,57 @@ export function connectLiveYjs(options: YjsConnectionOptions): () => void {
     try {
       result = await mintYjsTicket(options.source, options.artifactId, options.edit, signal);
     } catch {
-      retry(delay);
+      retry('network');
       return;
     }
     if (signal.aborted) return;
     if (!result.ticket) {
-      if (result.retryAfter !== undefined) retry(result.retryAfter);
+      if (result.retryAfter !== undefined) retry('limited', result.retryAfter);
       else report('offline');
       return;
     }
 
-    const { ticket, editable } = result;
+    const { ticket, editable, epoch } = result;
+    if (displayed !== undefined && displayed.epoch !== epoch) {
+      restorePending = true;
+    }
+    const reuse =
+      session !== undefined &&
+      session.epoch === epoch &&
+      !restorePending &&
+      session.editable === editable;
+    const replay = reuse && lostEdits;
     const address = new URL('/api/v1/live/connect', location.href);
     address.protocol = address.protocol === 'https:' ? 'wss:' : 'ws:';
-    const document = new Doc();
     const tracker = createLiveSaveTracker();
     let ended = false;
-    let ready = false;
+    let readyAt: number | undefined;
     let publishQueued = false;
 
-    function end(wait: number) {
+    function end(reason: 'network' | 'epoch') {
       if (ended || signal.aborted) return;
       ended = true;
       lostEdits ||= tracker.progress().editedThrough !== null;
+      if (reason === 'epoch') {
+        restorePending = true;
+        if (readyAt !== undefined && Date.now() - readyAt >= EPOCH_STABILITY_MS) epochCloses = 0;
+      }
       // Destroy outside the provider's current event dispatch.
-      queueMicrotask(() => retry(wait));
+      queueMicrotask(() => retry(reason));
     }
 
     class TrackedSocket extends HocuspocusProviderWebsocket {
       override send(bytes: Uint8Array): void {
+        const frame = decodeOutgoingFrame(bytes);
+        if (
+          ended ||
+          frame === 'invalid' ||
+          (!editable && (frame === 'awareness' || frame === 'edit' || frame === 'handshake'))
+        )
+          return;
         super.send(bytes);
-        const edit = editable ? savingFrame(bytes) : undefined;
-        if (edit === undefined) return;
-        tracker.sent(edit);
+        if (frame !== 'edit' && frame !== 'handshake') return;
+        tracker.sent(frame === 'edit' || replay);
         publish();
       }
     }
@@ -176,60 +234,84 @@ export function connectLiveYjs(options: YjsConnectionOptions): () => void {
       autoConnect: false,
       maxAttempts: 1,
       timeout: 10_000,
-      onMaxAttemptsFailed: () => end(delay),
-      onClose: ({ event }) => end(event.code === EPOCH_CHANGED ? 0 : delay),
+      onMaxAttemptsFailed: () => end('network'),
+      onClose: ({ event }) => end(event.code === EPOCH_CHANGED ? 'epoch' : 'network'),
     });
-    const provider = new AuthFirstProvider({
-      name: options.artifactId,
-      token: ticket,
-      document,
-      websocketProvider: socket,
-      onClose: ({ event }) => end(event.code === EPOCH_CHANGED ? 0 : delay),
-      onAuthenticationFailed: () => end(delay),
-      onAwarenessUpdate: () => publish(),
-      onStateless: ({ payload }) => {
-        if (tracker.saved(payload)) publish();
-      },
-      onSynced: ({ state }) => {
-        if (!state || ready || ended) return;
-        ready = true;
-        delay = 500;
-        options.onDocument(provider);
-        publish();
-      },
-    });
+
+    if (reuse && session !== undefined) {
+      session.provider.setConfiguration({ token: ticket, websocketProvider: socket });
+    } else {
+      if (session !== undefined && session !== displayed) retireSession(session);
+      session = {
+        epoch,
+        editable,
+        provider: new AuthFirstProvider({
+          name: options.artifactId,
+          token: ticket,
+          document: new Doc(),
+          websocketProvider: socket,
+        }),
+      };
+    }
+    const current = session;
+    const { provider } = current;
+    // The server stamps name and kind on the awareness it broadcasts.
+    if (!editable) provider.awareness?.setLocalState(null);
 
     function publish() {
       if (publishQueued) return;
       publishQueued = true;
-      // Mounting a caret can update awareness during the editor's render.
-      queueMicrotask(publishState);
-    }
-
-    function publishState() {
-      publishQueued = false;
-      if (!ready || ended || signal.aborted) return;
-      options.onState({
-        connection: 'connected',
-        permission: editable ? 'edit' : 'read-only',
-        presence: collaborators(provider),
-        save: tracker.progress(),
-        lostEdits,
+      // A caret may update awareness while the editor renders.
+      queueMicrotask(() => {
+        publishQueued = false;
+        if (readyAt === undefined || ended || signal.aborted) return;
+        options.onState({
+          connection: 'connected',
+          permission: editable ? 'edit' : 'read-only',
+          presence: collaborators(provider),
+          save: tracker.progress(),
+          lostEdits,
+        });
       });
     }
 
-    const deadline = setTimeout(() => end(delay), 10_000);
-    provider.on('synced', () => clearTimeout(deadline));
-    cleanup = () => {
+    const deadline = setTimeout(() => end('network'), 10_000);
+    const authenticationFailed = () => end('network');
+    function saved({ payload }: { payload: string }) {
+      if (!tracker.saved(payload)) return;
+      if (tracker.progress().editedThrough === null) lostEdits = false;
+      publish();
+    }
+    function synced({ state }: { state: boolean }) {
+      if (!state || readyAt !== undefined || ended) return;
+      clearTimeout(deadline);
+      readyAt = Date.now();
+      delay = INITIAL_DELAY;
+      if (tracker.progress().editedThrough === null) lostEdits = false;
+      const previous = displayed;
+      displayed = current;
+      options.onDocument(provider, restorePending, editable);
+      restorePending = false;
+      if (previous !== undefined && previous !== current) retireSession(previous);
+      publish();
+    }
+    provider.on('synced', synced);
+    provider.on('authenticationFailed', authenticationFailed);
+    provider.on('awarenessUpdate', publish);
+    provider.on('stateless', saved);
+    disconnect = () => {
       ended = true;
       clearTimeout(deadline);
-      socket.disconnect();
-      provider.destroy();
+      provider.off('synced', synced);
+      provider.off('authenticationFailed', authenticationFailed);
+      provider.off('awarenessUpdate', publish);
+      provider.off('stateless', saved);
+      provider.detach();
+      provider.onClose();
       socket.destroy();
-      document.destroy();
     };
     provider.attach();
-    void socket.connect().catch(() => end(delay));
+    void socket.connect().catch(() => end('network'));
   }
 
   report('connecting');
@@ -237,6 +319,8 @@ export function connectLiveYjs(options: YjsConnectionOptions): () => void {
   return () => {
     controller.abort();
     clearTimeout(timeout);
-    cleanup?.();
+    disconnect?.();
+    if (session !== undefined) retireSession(session);
+    if (displayed !== undefined && displayed !== session) retireSession(displayed);
   };
 }

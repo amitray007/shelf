@@ -9173,7 +9173,7 @@
               "application/json": {
                 "schema": {
                   "type": "object",
-                  "required": ["ticket", "expiresAt"],
+                  "required": ["ticket", "expiresAt", "epoch"],
                   "properties": {
                     "ticket": {
                       "type": "string",
@@ -9182,6 +9182,10 @@
                     "expiresAt": {
                       "type": "string",
                       "format": "date-time"
+                    },
+                    "epoch": {
+                      "type": "integer",
+                      "minimum": 0
                     }
                   }
                 }
@@ -9414,7 +9418,7 @@
               "application/json": {
                 "schema": {
                   "type": "object",
-                  "required": ["ticket", "expiresAt"],
+                  "required": ["ticket", "expiresAt", "epoch"],
                   "properties": {
                     "ticket": {
                       "type": "string",
@@ -9423,6 +9427,10 @@
                     "expiresAt": {
                       "type": "string",
                       "format": "date-time"
+                    },
+                    "epoch": {
+                      "type": "integer",
+                      "minimum": 0
                     }
                   }
                 }
@@ -9655,7 +9663,7 @@
               "application/json": {
                 "schema": {
                   "type": "object",
-                  "required": ["ticket", "expiresAt"],
+                  "required": ["ticket", "expiresAt", "epoch"],
                   "properties": {
                     "ticket": {
                       "type": "string",
@@ -9664,6 +9672,10 @@
                     "expiresAt": {
                       "type": "string",
                       "format": "date-time"
+                    },
+                    "epoch": {
+                      "type": "integer",
+                      "minimum": 0
                     }
                   }
                 }
