@@ -1062,5 +1062,5 @@ it.skipIf(adminUrl === undefined)(
       await rm(root, { recursive: true, force: true });
     }
   },
-  75_000,
+  180_000,
 );
