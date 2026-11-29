@@ -4,9 +4,11 @@ import { ShelfCoreError } from '@shelf/core';
 import {
   address,
   assertSheetCap,
+  bindFormula,
   boundCells,
   insertSheetAxis,
   setSheetCells,
+  sheetAxes,
   sheetCellId,
   sheetModel,
   type SheetInput,
@@ -58,10 +60,11 @@ function setStep(cells: Extract<Operation, { op: 'setCells' }>['cells']): Step {
     digest(doc) {
       const model = sheetModel(doc);
       const bound = boundCells(model);
+      const axes = sheetAxes(model);
       return hash(
-        cells.map(({ cell: ref }) => {
+        cells.map(({ cell: ref, input }) => {
           const { id } = cell(model, ref);
-          return [id, model.cells.get(id), bound.get(id)];
+          return [id, model.cells.get(id), bound.get(id), bindFormula(input, axes)];
         }),
       );
     },

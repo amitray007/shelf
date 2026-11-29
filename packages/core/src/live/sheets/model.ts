@@ -1,4 +1,12 @@
 import type * as Y from 'yjs';
+import {
+  bindFormula,
+  formulaProjection,
+  type FormulaReferences,
+  type SheetAxes,
+} from './references.js';
+
+export { bindFormula, columnName, type SheetAxes } from './references.js';
 
 export const sheetCellLimit = 20_000;
 export const sheetRowLimit = 100_000;
@@ -8,6 +16,10 @@ export interface SheetInput {
   input: string;
   format?: string;
 }
+interface StoredSheetInput extends SheetInput {
+  references?: FormulaReferences;
+}
+
 export interface EngineCell extends SheetInput {
   row: number;
   column: number;
@@ -45,13 +57,6 @@ export function sheetCellId(row: string, column: string): string {
   return `${row}:${column}`;
 }
 
-export function columnName(index: number): string {
-  let label = '';
-  for (let n = index + 1; n > 0; n = Math.floor((n - 1) / 26))
-    label = String.fromCodePoint(65 + ((n - 1) % 26)) + label;
-  return label;
-}
-
 export function address(reference: string) {
   const match = /^([A-Z]{1,3})([1-9][0-9]{0,5})$/iu.exec(reference);
   if (!match?.[1] || !match[2]) return invalid('Supply an A1 cell reference.');
@@ -66,8 +71,9 @@ export function sheetModel(doc: Y.Doc) {
   return {
     rows: doc.getArray<string>('sheetRows'),
     columns: doc.getArray<string>('sheetColumns'),
-    cells: doc.getMap<SheetInput>('sheetCells'),
+    cells: doc.getMap<StoredSheetInput>('sheetCells'),
     bindings: doc.getMap<SheetBinding>('sheetBindings'),
+    inserted: doc.getMap<true>('sheetInsertedAxes'),
     widths: doc.getMap<number>('sheetWidths'),
   };
 }
@@ -76,19 +82,33 @@ export type SheetModel = ReturnType<typeof sheetModel>;
 
 export function initializeSheet(doc: Y.Doc, rows = 100, columns = 26) {
   const model = sheetModel(doc);
-  insertSheetAxis(
-    model,
-    'rows',
-    0,
-    Array.from({ length: rows }, () => crypto.randomUUID()),
-  );
-  insertSheetAxis(
-    model,
-    'columns',
-    0,
-    Array.from({ length: columns }, () => crypto.randomUUID()),
-  );
+  validateAxisInsertion(model, 'rows', 0, rows);
+  validateAxisInsertion(model, 'columns', 0, columns);
+  doc.transact(() => {
+    model.rows.insert(
+      0,
+      Array.from({ length: rows }, () => crypto.randomUUID()),
+    );
+    model.columns.insert(
+      0,
+      Array.from({ length: columns }, () => crypto.randomUUID()),
+    );
+  });
   return model;
+}
+
+function validateAxisInsertion(
+  model: SheetModel,
+  axis: 'rows' | 'columns',
+  at: number,
+  count: number,
+) {
+  const list = model[axis];
+  if (!Number.isInteger(at) || at < 0 || at > list.length)
+    invalid('The insertion position is outside the sheet.');
+  const limit = axis === 'rows' ? sheetRowLimit : sheetColumnLimit;
+  if (list.length + count > limit)
+    throw new SheetModelError('LIVE_STATE_TOO_LARGE', 'The sheet has too many rows or columns.');
 }
 
 export function insertSheetAxis(
@@ -97,13 +117,11 @@ export function insertSheetAxis(
   at: number,
   ids: string[],
 ) {
-  const list = model[axis];
-  if (!Number.isInteger(at) || at < 0 || at > list.length)
-    invalid('The insertion position is outside the sheet.');
-  const limit = axis === 'rows' ? sheetRowLimit : sheetColumnLimit;
-  if (list.length + ids.length > limit)
-    throw new SheetModelError('LIVE_STATE_TOO_LARGE', 'The sheet has too many rows or columns.');
-  list.insert(at, ids);
+  validateAxisInsertion(model, axis, at, ids.length);
+  model[axis].doc?.transact(() => {
+    model[axis].insert(at, ids);
+    for (const id of ids) model.inserted.set(id, true);
+  });
 }
 
 export function boundCells(model: SheetModel) {
@@ -119,14 +137,16 @@ export function boundCells(model: SheetModel) {
   return cells;
 }
 
-function validSheetInput(value: SheetInput) {
+function validSheetInput(value: SheetInput, stored = false) {
   return (
     value &&
     typeof value.input === 'string' &&
     value.input.length <= 32767 &&
     (value.format === undefined ||
       (typeof value.format === 'string' && value.format.length <= 255)) &&
-    Object.keys(value).every((key) => key === 'input' || key === 'format')
+    Object.keys(value).every(
+      (key) => key === 'input' || key === 'format' || (stored && key === 'references'),
+    )
   );
 }
 
@@ -134,6 +154,7 @@ export function setSheetCells(
   doc: Y.Doc,
   model: SheetModel,
   changes: ReadonlyMap<string, SheetInput>,
+  axes = sheetAxes(model),
 ) {
   const bound = boundCells(model);
   let count = model.cells.size + bound.size;
@@ -146,24 +167,44 @@ export function setSheetCells(
   doc.transact(() => {
     for (const [id, value] of changes) {
       if (value.input === '') model.cells.delete(id);
-      else model.cells.set(id, value);
+      else {
+        const references = bindFormula(value.input, axes);
+        model.cells.set(id, references ? { ...value, references } : value);
+      }
     }
   });
+}
+
+export function sheetAxes(model: SheetModel): SheetAxes {
+  return { rows: model.rows.toArray(), columns: model.columns.toArray() };
 }
 
 export function sheetInputs(
   rows: readonly string[],
   columns: readonly string[],
-  cells: Iterable<[string, SheetInput]>,
+  cells: Iterable<[string, StoredSheetInput]>,
+  inserted?: ReadonlyMap<string, true> | Y.Map<true>,
 ): EngineCell[] {
   const rowIndexes = new Map(rows.map((id, index) => [id, index + 1]));
   const columnIndexes = new Map(columns.map((id, index) => [id, index + 1]));
+  // Legacy formulas use the axes in effect before insertion markers were introduced.
+  const legacy = {
+    rows: inserted?.size ? rows.filter((id) => !inserted.has(id)) : rows,
+    columns: inserted?.size ? columns.filter((id) => !inserted.has(id)) : columns,
+  };
+  const project = formulaProjection({ rows, columns }, legacy);
   const inputs: EngineCell[] = [];
-  for (const [id, input] of cells) {
+  for (const [id, { input, format, references }] of cells) {
     const [r, c] = id.split(':');
     const row = r === undefined ? undefined : rowIndexes.get(r);
     const column = c === undefined ? undefined : columnIndexes.get(c);
-    if (row !== undefined && column !== undefined) inputs.push({ ...input, row, column });
+    if (row !== undefined && column !== undefined)
+      inputs.push({
+        input: project(input, references),
+        ...(format === undefined ? {} : { format }),
+        row,
+        column,
+      });
   }
   return inputs.sort((a, b) => a.row - b.row || a.column - b.column);
 }
@@ -186,7 +227,13 @@ export function validateSheetTransition(previous: Y.Doc, candidate: Y.Doc, human
     const retained = new Set(prior);
     if (JSON.stringify(ordered.filter((id) => retained.has(id))) !== JSON.stringify(prior))
       invalid('Deleting or moving rows and columns is disabled.');
+    for (const id of ordered)
+      if (next.inserted.has(id) !== (old.inserted.has(id) || !retained.has(id)))
+        invalid('The sheet contains an invalid insertion marker.');
   }
+  for (const [id, marker] of next.inserted)
+    if (marker !== true || (!axes.rows.has(id) && !axes.columns.has(id)))
+      invalid('The sheet contains an invalid insertion marker.');
   if (human && JSON.stringify(old.bindings.toJSON()) !== JSON.stringify(next.bindings.toJSON()))
     invalid('Only an agent operation can change a bound range.');
   const bound = boundCells(next);
@@ -200,12 +247,55 @@ export function validateSheetTransition(previous: Y.Doc, candidate: Y.Doc, human
       !axes.rows.has(row) ||
       !axes.columns.has(column) ||
       bound.has(id) ||
-      !validSheetInput(value) ||
+      !validSheetInput(value, true) ||
       value.input === ''
     )
       invalid('The sheet contains an invalid input or an edit to a bound cell.');
+    if (value.references !== undefined) {
+      if (!validReferences(value, axes)) invalid('The sheet contains invalid formula references.');
+    } else if (value.input.startsWith('=')) {
+      const prior = old.cells.get(id);
+      if (
+        prior?.references !== undefined ||
+        prior?.input !== value.input ||
+        prior.format !== value.format
+      )
+        invalid('A changed formula must include stable references.');
+    }
   }
   for (const [column, width] of next.widths)
     if (!axes.columns.has(column) || !Number.isFinite(width) || width < 64 || width > 600)
       invalid('The sheet contains an invalid column width.');
+}
+
+function validReferences(
+  value: StoredSheetInput,
+  axes: { rows: Set<string>; columns: Set<string> },
+) {
+  const refs = value.references;
+  if (!refs || !value.input.startsWith('=') || Object.keys(refs).length !== 4) return false;
+  return (
+    validAxisReferences(refs.rows, refs.rowCount, axes.rows, value.input.length) &&
+    validAxisReferences(refs.columns, refs.columnCount, axes.columns, value.input.length)
+  );
+}
+
+function validAxisReferences(links: unknown, count: number, ids: Set<string>, length: number) {
+  if (
+    !Number.isInteger(count) ||
+    count < 0 ||
+    count > ids.size ||
+    !Array.isArray(links) ||
+    links.length > length
+  )
+    return false;
+  const used = new Set<number>();
+  for (const entry of links) {
+    if (!Array.isArray(entry) || entry.length !== 2) return false;
+    const [index, id] = entry as [number, string];
+    if (!Number.isInteger(index) || index < 0 || index >= count || used.has(index) || !ids.has(id))
+      return false;
+    used.add(index);
+  }
+  return true;
 }

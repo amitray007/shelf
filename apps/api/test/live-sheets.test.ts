@@ -4,6 +4,7 @@ import {
   setSheetCells,
   sheetCellId,
   sheetModel,
+  sheetInputs,
   validateSheetTransition,
   type SheetInput,
 } from '@shelf/core/live/sheets';
@@ -31,11 +32,97 @@ describe('sheet state', () => {
       Y.applyUpdate(left, rightState);
       expect(first.rows.toArray()).toEqual(second.rows.toArray());
       expect(new Set(first.rows.toArray()).size).toBe(4);
-      expect(first.cells.get(b)).toEqual({ input: '=A2+5' });
+      expect(
+        sheetInputs(first.rows.toArray(), first.columns.toArray(), first.cells),
+      ).toContainEqual({
+        input: '=A4+5',
+        row: 3,
+        column: 2,
+      });
       expect(second.cells.get(a)).toEqual({ input: '11' });
     } finally {
       left.destroy();
       right.destroy();
+    }
+  });
+
+  it.each([
+    [0, '=SUM(Sheet!$A$3:A4)+LEN("A2")'],
+    [2, '=SUM(Sheet!$A$2:A4)+LEN("A2")'],
+    [3, '=SUM(Sheet!$A$2:A3)+LEN("A2")'],
+  ])('keeps range endpoints after inserting at row index %i', (at, input) => {
+    const doc = new Y.Doc();
+    try {
+      const model = initializeSheet(doc, 5, 2);
+      const id = sheetCellId(model.rows.get(0), model.columns.get(1));
+      setSheetCells(doc, model, new Map([[id, { input: '=SUM(Sheet!$A$2:A3)+LEN("A2")' }]]));
+      insertSheetAxis(model, 'rows', at, [crypto.randomUUID()]);
+      expect(
+        sheetInputs(model.rows.toArray(), model.columns.toArray(), model.cells)[0]?.input,
+      ).toBe(input);
+    } finally {
+      doc.destroy();
+    }
+  });
+
+  it('projects a concurrent formula edit on both replicas and exports the moved references', async () => {
+    const left = new Y.Doc();
+    const right = new Y.Doc();
+    try {
+      const first = initializeSheet(left, 4, 3);
+      const id = sheetCellId(first.rows.get(0), first.columns.get(2));
+      const a1 = sheetCellId(first.rows.get(0), first.columns.get(0));
+      const a2 = sheetCellId(first.rows.get(1), first.columns.get(0));
+      setSheetCells(
+        left,
+        first,
+        new Map([
+          [id, { input: '=A1' }],
+          [a1, { input: '4' }],
+          [a2, { input: '5' }],
+        ]),
+      );
+      Y.applyUpdate(right, Y.encodeStateAsUpdate(left));
+      const second = sheetModel(right);
+      insertSheetAxis(first, 'rows', 1, [crypto.randomUUID()]);
+      insertSheetAxis(first, 'columns', 0, [crypto.randomUUID()]);
+      setSheetCells(right, second, new Map([[id, { input: '=SUM($A$1:A2)*2' }]]));
+      const rightState = Y.encodeStateAsUpdate(right);
+      Y.applyUpdate(right, Y.encodeStateAsUpdate(left));
+      Y.applyUpdate(left, rightState);
+      const project = (model: typeof first) =>
+        sheetInputs(model.rows.toArray(), model.columns.toArray(), model.cells, model.inserted);
+      const inputs = project(first);
+      expect(project(second)).toEqual(inputs);
+      const expected = { row: 1, column: 4, input: '=SUM($B$1:B3)*2' };
+      expect(inputs).toContainEqual(expected);
+      expect(await evaluateSheet({ kind: 'evaluate', inputs })).toEqual(['4', '18', '5']);
+      const bytes = await evaluateSheet<Uint8Array>({ kind: 'export', inputs });
+      expect(await evaluateSheet({ kind: 'import', bytes })).toContainEqual(expected);
+    } finally {
+      left.destroy();
+      right.destroy();
+    }
+  });
+
+  it('keeps legacy formulas anchored to the axes present before the upgrade', () => {
+    const doc = new Y.Doc();
+    const candidate = new Y.Doc();
+    try {
+      const model = initializeSheet(doc, 3, 2);
+      const id = sheetCellId(model.rows.get(0), model.columns.get(1));
+      model.cells.set(id, { input: '=A1+SUM(A:A)+SUM(2:3)' });
+      Y.applyUpdate(candidate, Y.encodeStateAsUpdate(doc));
+      const next = sheetModel(candidate);
+      insertSheetAxis(next, 'rows', 0, [crypto.randomUUID()]);
+      insertSheetAxis(next, 'columns', 0, [crypto.randomUUID()]);
+      validateSheetTransition(doc, candidate, true);
+      expect(
+        sheetInputs(next.rows.toArray(), next.columns.toArray(), next.cells, next.inserted),
+      ).toEqual([{ row: 2, column: 3, input: '=B2+SUM(B:B)+SUM(3:4)' }]);
+    } finally {
+      doc.destroy();
+      candidate.destroy();
     }
   });
 

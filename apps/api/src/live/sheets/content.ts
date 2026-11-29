@@ -69,7 +69,7 @@ export async function projectSheet(
     columns,
     widths,
     bindings,
-    cells: sheetInputs(rows, columns, [...model.cells, ...overrides]),
+    cells: sheetInputs(rows, columns, [...model.cells, ...overrides], model.inserted),
     overrides: [...overrides],
     slots,
   };
