@@ -174,12 +174,34 @@ export const ArtifactPageSchema = Type.Object(
   { additionalProperties: false, $id: 'ArtifactPage' },
 );
 
+const LiveRevisionGroupSchema = Type.Object(
+  {
+    revisionId: OpaqueRevisionIdSchema,
+    contributors: Type.Array(Type.String()),
+    steps: Type.Array(
+      Type.Object(
+        {
+          stepId: Type.String(),
+          actorId: Type.String(),
+          startedAt: IsoInstantSchema,
+          endedAt: IsoInstantSchema,
+        },
+        { additionalProperties: false },
+      ),
+    ),
+  },
+  { additionalProperties: false },
+);
+
+export type LiveRevisionGroup = Static<typeof LiveRevisionGroupSchema>;
+
 export const ArtifactRevisionPageSchema = Type.Object(
   {
     apiVersion: Type.Literal('v1'),
     artifactId: OpaqueArtifactIdSchema,
     workspaceId: Type.String({ minLength: 1, maxLength: 128 }),
     items: Type.Array(ArtifactRevisionSchema, { maxItems: 100 }),
+    liveGroups: Type.Optional(Type.Array(LiveRevisionGroupSchema, { maxItems: 100 })),
     nextCursor: CursorSchema,
   },
   { additionalProperties: false, $id: 'ArtifactRevisionPage' },

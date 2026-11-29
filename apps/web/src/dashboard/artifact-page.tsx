@@ -32,10 +32,13 @@ import {
   loadArtifactComments,
   renameArtifact,
   restoreArtifact,
+  restoreLiveArtifact,
   revokeShare,
   updateArtifactCommentPost,
   updateArtifactCommentThread,
 } from './api.js';
+import { liveArtifactPath, liveArtifactTypes } from './live-artifact-types.js';
+import { LiveEditModeControl } from './live-edit-mode.js';
 import { ArtifactShareDialog } from './artifact-share-dialog.js';
 import { DeleteArtifactDialog } from './delete-artifact-dialog.js';
 import { Modal } from './dialogs.js';
@@ -153,12 +156,10 @@ function RestoreDialog({
       if (idempotencyRef.current?.revisionId !== revision.revisionId) {
         idempotencyRef.current = { revisionId: revision.revisionId, key: crypto.randomUUID() };
       }
-      await restoreArtifact(
-        workspaceId,
-        artifactId,
-        revision.revisionId,
-        idempotencyRef.current.key,
-      );
+      const { key } = idempotencyRef.current;
+      await (revision.kind === 'live'
+        ? restoreLiveArtifact(artifactId, revision.revisionId, key)
+        : restoreArtifact(workspaceId, artifactId, revision.revisionId, key));
       idempotencyRef.current = undefined;
       onClose();
       onRestored();
@@ -187,7 +188,13 @@ function RestoreDialog({
       <div className="dialog-form">
         <div className="confirmation-block">
           <span>Source</span>
-          <strong>{revision === null ? '' : revisionSourceName(revision)}</strong>
+          <strong>
+            {revision === null
+              ? ''
+              : revision.kind === 'live'
+                ? revision.publisherMetadata.title
+                : revisionSourceName(revision)}
+          </strong>
           <code>{revision?.revisionId}</code>
         </div>
         {error === undefined ? null : <p className="form-error">{error}</p>}
@@ -583,6 +590,8 @@ export function ArtifactPage() {
     }
   };
   const latest = artifact.latestRevision;
+  const live = artifact.kind === 'live';
+  const liveTypeLabel = liveArtifactTypes.find(({ value }) => value === artifact.liveType)?.label;
   const viewingLatest = viewedRevision.revisionId === latest.revisionId;
   const artifactTitle = viewedRevision.publisherMetadata.title?.trim() || artifact.name;
   const artifactDescription = viewedRevision.publisherMetadata.description?.trim();
@@ -611,16 +620,26 @@ export function ArtifactPage() {
           )}
         </div>
         <div className="heading-actions">
-          <LinkButton
-            className="artifact-preview-action"
-            href={`/preview/${encodeURIComponent(artifact.artifactId)}${viewingLatest ? '' : `?revision=${encodeURIComponent(viewedRevision.revisionId)}`}`}
-            icon={EyeIcon}
-            rel="noopener noreferrer"
-            target="_blank"
-            variant="secondary"
-          >
-            Preview
-          </LinkButton>
+          {live ? (
+            <LinkButton
+              href={liveArtifactPath(artifact.workspaceId, artifact.artifactId)}
+              icon={PencilSimpleIcon}
+              variant="secondary"
+            >
+              Open live editor
+            </LinkButton>
+          ) : (
+            <LinkButton
+              className="artifact-preview-action"
+              href={`/preview/${encodeURIComponent(artifact.artifactId)}${viewingLatest ? '' : `?revision=${encodeURIComponent(viewedRevision.revisionId)}`}`}
+              icon={EyeIcon}
+              rel="noopener noreferrer"
+              target="_blank"
+              variant="secondary"
+            >
+              Preview
+            </LinkButton>
+          )}
           <Button
             className="artifact-share-action"
             icon={ShareNetworkIcon}
@@ -659,7 +678,7 @@ export function ArtifactPage() {
           <section className="managed-stage" aria-labelledby="preview-heading">
             <header className="managed-stage-bar">
               <span className="managed-stage-label" id="preview-heading">
-                Artifact Preview
+                {live ? `Live ${liveTypeLabel?.toLowerCase() ?? 'artifact'}` : 'Artifact Preview'}
               </span>
               <div className="managed-stage-actions">
                 <span>
@@ -690,47 +709,57 @@ export function ArtifactPage() {
                 />
               </div>
             </header>
-            <ManagedArtifactContent
-              bytes={payload.bytes}
-              entries={payload.entries}
-              discussionOpen={discussionOpen}
-              revision={viewedRevision}
-              review={{
-                activeThreadId,
-                canCreateThread: false,
-                error: commentError,
-                focusLine: focusedLine,
-                focusRequestId,
-                onNavigateToThread: navigateToThread,
-                loading: false,
-                loadingOlder: loadingOlderComments,
-                nextCursor: commentNextCursor,
-                moderator: true,
-                mode: discussionOpen ? 'discussion' : 'tree',
-                onCreateThread: async () => {
-                  throw new Error('Moderators reply from an existing discussion.');
-                },
-                onDeletePost: deletePost,
-                onEditPost: editPost,
-                onModeratePost: moderatePost,
-                onModeChange: setDiscussionMode,
-                onLoadOlder: loadOlderComments,
-                onReply: replyToThread,
-                onSelectThread: selectThread,
-                onSetThreadStatus: setThreadStatus,
-                ...(viewedRevision.kind === 'folder'
-                  ? {
-                      onSidebarToggle: () => setFolderSidebarOpen((open) => !open),
-                      sidebarControlsId: 'managed-folder-sidebar-content',
-                      sidebarOpen: folderSidebarOpen,
-                    }
-                  : {}),
-                saving: commentSaving,
-                revisionId: viewedRevision.revisionId,
-                threads: commentThreads,
-              }}
-              onDiscussionToggle={toggleDiscussion}
-            />
+            {live ? (
+              payload.editMode === undefined ? null : (
+                <LiveEditModeControl
+                  artifactId={artifact.artifactId}
+                  initialMode={payload.editMode}
+                  key={`${artifact.artifactId}:${payload.editMode}`}
+                />
+              )
+            ) : (
+              <ManagedArtifactContent
+                bytes={payload.bytes}
+                entries={payload.entries}
+                discussionOpen={discussionOpen}
+                revision={viewedRevision}
+                review={{
+                  activeThreadId,
+                  canCreateThread: false,
+                  error: commentError,
+                  focusLine: focusedLine,
+                  focusRequestId,
+                  onNavigateToThread: navigateToThread,
+                  loading: false,
+                  loadingOlder: loadingOlderComments,
+                  nextCursor: commentNextCursor,
+                  moderator: true,
+                  mode: discussionOpen ? 'discussion' : 'tree',
+                  onCreateThread: async () => {
+                    throw new Error('Moderators reply from an existing discussion.');
+                  },
+                  onDeletePost: deletePost,
+                  onEditPost: editPost,
+                  onModeratePost: moderatePost,
+                  onModeChange: setDiscussionMode,
+                  onLoadOlder: loadOlderComments,
+                  onReply: replyToThread,
+                  onSelectThread: selectThread,
+                  onSetThreadStatus: setThreadStatus,
+                  ...(viewedRevision.kind === 'folder'
+                    ? {
+                        onSidebarToggle: () => setFolderSidebarOpen((open) => !open),
+                        sidebarControlsId: 'managed-folder-sidebar-content',
+                        sidebarOpen: folderSidebarOpen,
+                      }
+                    : {}),
+                  saving: commentSaving,
+                  revisionId: viewedRevision.revisionId,
+                  threads: commentThreads,
+                }}
+                onDiscussionToggle={toggleDiscussion}
+              />
+            )}
           </section>
         </Panel>
 
@@ -789,6 +818,9 @@ export function ArtifactPage() {
                       </header>
                       <ol className="revision-list">
                         {history.items.map((revision) => {
+                          const liveGroup = history.liveGroups?.find(
+                            (group) => group.revisionId === revision.revisionId,
+                          );
                           const isLatest = revision.revisionId === latest.revisionId;
                           const isViewed = revision.revisionId === viewedRevision.revisionId;
                           const restoreSourceId =
@@ -818,7 +850,7 @@ export function ArtifactPage() {
                                       <span aria-hidden="true" className="status-dot" />
                                       Latest
                                     </span>
-                                  ) : isViewed ? (
+                                  ) : live ? null : isViewed ? (
                                     <span className="ledger-status" data-viewed="true">
                                       <span aria-hidden="true" className="status-dot" />
                                       Viewing
@@ -845,7 +877,29 @@ export function ArtifactPage() {
                                   )}
                                 </div>
                               </header>
-                              <p className="revision-source">{revisionSourceName(revision)}</p>
+                              {liveGroup === undefined ? (
+                                revision.kind === 'live' ? null : (
+                                  <p className="revision-source">{revisionSourceName(revision)}</p>
+                                )
+                              ) : (
+                                <details className="live-revision-group">
+                                  <summary>
+                                    {liveGroup.steps.length}{' '}
+                                    {liveGroup.steps.length === 1 ? 'edit step' : 'edit steps'}
+                                  </summary>
+                                  <p>Contributors: {liveGroup.contributors.join(', ')}</p>
+                                  <ol>
+                                    {liveGroup.steps.map((step) => (
+                                      <li key={step.stepId}>
+                                        {step.actorId} ·{' '}
+                                        <time dateTime={step.startedAt}>
+                                          {dateTime(step.startedAt)}
+                                        </time>
+                                      </li>
+                                    ))}
+                                  </ol>
+                                </details>
+                              )}
                               {restoreSourceId === undefined ? null : (
                                 <div className="revision-lineage">
                                   <GitForkIcon aria-hidden="true" size={15} />
@@ -862,7 +916,7 @@ export function ArtifactPage() {
                               )}
                               <dl className="revision-metadata">
                                 <div>
-                                  <dt>Published</dt>
+                                  <dt>{revision.kind === 'live' ? 'Saved' : 'Published'}</dt>
                                   <dd>
                                     <time dateTime={revision.createdAt}>
                                       {dateTime(revision.createdAt)}

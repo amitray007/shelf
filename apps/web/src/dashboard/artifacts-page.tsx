@@ -1,3 +1,5 @@
+import { PlusIcon } from '@phosphor-icons/react/Plus';
+import { PencilSimpleIcon } from '@phosphor-icons/react/PencilSimple';
 import { Button, LinkButton } from '@cloudflare/kumo/components/button';
 import { ClipboardText } from '@cloudflare/kumo/components/clipboard-text';
 import { DropdownMenu } from '@cloudflare/kumo/components/dropdown';
@@ -46,6 +48,8 @@ import {
 } from './api.js';
 import { ArtifactIcon } from './artifact-icon.js';
 import { ArtifactShareDialog } from './artifact-share-dialog.js';
+import { CreateLiveArtifactDialog } from './create-live-artifact-dialog.js';
+import { liveArtifactPath, liveArtifactTypes } from './live-artifact-types.js';
 import { DeleteArtifactDialog } from './delete-artifact-dialog.js';
 import './artifact.css';
 import './artifact-index.css';
@@ -228,6 +232,7 @@ export function ArtifactsPage() {
   const searchQuery = searchParams.get('search')?.trim() ?? '';
   const [searchInput, setSearchInput] = useState(searchQuery);
   const revalidator = useRevalidator();
+  const [creating, setCreating] = useState(false);
   const [shareArtifact, setShareArtifact] = useState<Artifact>();
   const [deletingArtifact, setDeletingArtifact] = useState<Artifact>();
   const [hiddenArtifactIds, setHiddenArtifactIds] = useState<ReadonlySet<string>>(new Set());
@@ -281,6 +286,7 @@ export function ArtifactsPage() {
         ? artifact.latestRevision.originalFileName
         : artifact.latestRevision.rootName;
     return [
+      artifact.artifactId,
       artifact.name,
       artifact.latestRevision.publisherMetadata.title,
       artifact.latestRevision.publisherMetadata.description,
@@ -393,22 +399,37 @@ export function ArtifactsPage() {
       <header className="page-heading">
         <div>
           <h1>Artifacts</h1>
-          <p>Published files and folders.</p>
+          <p>Files, folders, and live artifacts.</p>
         </div>
-        <div className="cli-publish-hint">
-          <div className="cli-publish-label">
-            <TerminalWindowIcon aria-hidden="true" size={15} />
-            <span>Publish from a terminal</span>
+        <div className="heading-actions">
+          <div className="cli-publish-hint">
+            <div className="cli-publish-label">
+              <TerminalWindowIcon aria-hidden="true" size={15} />
+              <span>Publish from a terminal</span>
+            </div>
+            <ClipboardText
+              className="cli-clipboard"
+              labels={{ copyAction: 'Copy publish command' }}
+              size="sm"
+              text="shelf publish ./path --share"
+              tooltip={{ copiedText: 'Command copied', text: 'Copy command' }}
+            />
           </div>
-          <ClipboardText
-            className="cli-clipboard"
-            labels={{ copyAction: 'Copy publish command' }}
-            size="sm"
-            text="shelf publish ./path --share"
-            tooltip={{ copiedText: 'Command copied', text: 'Copy command' }}
-          />
+          <Button icon={PlusIcon} onClick={() => setCreating(true)} variant="primary">
+            New
+          </Button>
         </div>
       </header>
+      {creating ? (
+        <CreateLiveArtifactDialog
+          onClose={() => setCreating(false)}
+          onCreated={(artifactId) => {
+            setCreating(false);
+            void navigate(liveArtifactPath(workspaceId, artifactId));
+          }}
+          workspaceId={workspaceId}
+        />
+      ) : null}
 
       {recentDeletion === undefined ? null : (
         // oxlint-disable-next-line jsx-a11y/prefer-tag-over-role -- Keep the existing live region and its layout without native output element behavior.
@@ -434,7 +455,7 @@ export function ArtifactsPage() {
         </div>
       )}
 
-      {visibleArtifacts.length === 0 ? (
+      {visibleArtifacts.length === 0 && searchQuery === '' ? (
         <section className="artifact-index-empty">
           <p className="empty-kicker">Nothing here yet</p>
           <h2>Publish your first artifact from the CLI.</h2>
@@ -457,7 +478,8 @@ export function ArtifactsPage() {
               />
             </div>
           </search>
-          <div className="artifact-table-wrap">
+          {visibleArtifacts.length === 0 ? <p>No artifacts match your search.</p> : null}
+          <div className="artifact-table-wrap" hidden={visibleArtifacts.length === 0}>
             <Table aria-label="Artifacts" className="artifact-table" layout="fixed">
               <colgroup>
                 <col className="artifact-name-column" />
@@ -536,13 +558,26 @@ export function ArtifactsPage() {
                     >
                       <Table.Cell>
                         <div className="artifact-ledger-name">
-                          <ArtifactIcon kind={artifact.kind} name={sourceName} />
+                          <ArtifactIcon
+                            kind={artifact.kind}
+                            liveType={artifact.liveType}
+                            name={sourceName}
+                          />
                           <span>
                             <Link title={displayTitle} to={artifactPath}>
                               {displayTitle}
                             </Link>
                             <span className="artifact-ledger-secondary">
-                              <span title={sourceName}>{sourceName}</span>
+                              {artifact.kind === 'live' ? (
+                                <span>
+                                  Live ·{' '}
+                                  {liveArtifactTypes.find(
+                                    ({ value }) => value === artifact.liveType,
+                                  )?.label ?? 'Artifact'}
+                                </span>
+                              ) : (
+                                <span title={sourceName}>{sourceName}</span>
+                              )}
                               <span aria-hidden="true">·</span>
                               <code title={artifact.artifactId}>{artifact.artifactId}</code>
                               <span aria-hidden="true">·</span>
@@ -633,16 +668,27 @@ export function ArtifactsPage() {
                       </Table.Cell>
                       <Table.Cell className="artifact-actions-cell">
                         <div className="artifact-row-actions">
-                          <LinkButton
-                            aria-label={`Preview artifact ${displayTitle}`}
-                            href={`/preview/${encodeURIComponent(artifact.artifactId)}`}
-                            icon={EyeIcon}
-                            rel="noopener noreferrer"
-                            shape="square"
-                            size="sm"
-                            target="_blank"
-                            variant="ghost"
-                          />
+                          {artifact.kind === 'live' ? (
+                            <LinkButton
+                              aria-label={`Open live editor for ${displayTitle}`}
+                              href={liveArtifactPath(workspaceId, artifact.artifactId)}
+                              icon={PencilSimpleIcon}
+                              shape="square"
+                              size="sm"
+                              variant="ghost"
+                            />
+                          ) : (
+                            <LinkButton
+                              aria-label={`Preview artifact ${displayTitle}`}
+                              href={`/preview/${encodeURIComponent(artifact.artifactId)}`}
+                              icon={EyeIcon}
+                              rel="noopener noreferrer"
+                              shape="square"
+                              size="sm"
+                              target="_blank"
+                              variant="ghost"
+                            />
+                          )}
                           <Button
                             aria-label={`Share artifact ${displayTitle}`}
                             icon={ShareNetworkIcon}

@@ -7,6 +7,7 @@ import type {
   DashboardCredentialPage,
   DashboardSession,
   FolderEntry,
+  LiveEditMode,
   SharePage,
   TrashPage,
 } from '@shelf/contracts';
@@ -30,6 +31,7 @@ import {
   loadDashboardSession,
   loadFolderEntries,
   loadHtmlPreviewSettings,
+  loadLiveEditMode,
   loadRevisionBytes,
   loadTrash,
   loadWorkspaceShares,
@@ -40,6 +42,7 @@ export interface ArtifactDetailPayload {
   artifact: Artifact;
   revision: ArtifactRevision;
   history: ArtifactRevisionPage;
+  editMode?: LiveEditMode;
   shares: SharePage;
   bytes: ArrayBuffer | null;
   entries: readonly FolderEntry[];
@@ -200,9 +203,11 @@ export async function artifactLoader({
     if (artifact.workspaceId !== workspaceId) {
       throw new DashboardApiError('ARTIFACT_NOT_FOUND', 'The artifact was not found.');
     }
-    const [history, shares] = await Promise.all([
-      loadArtifactHistory(artifactId, historyOrder, historyCursor, request.signal),
+    const live = artifact.kind === 'live';
+    const [history, shares, editMode] = await Promise.all([
+      loadArtifactHistory(artifactId, historyOrder, historyCursor, request.signal, live),
       loadWorkspaceShares(workspaceId, shareCursor, request.signal),
+      live ? loadLiveEditMode(artifactId, request.signal) : undefined,
     ]);
     const requestedRevisionId = query.get('revision');
     const revision =
@@ -238,6 +243,7 @@ export async function artifactLoader({
       revision,
       history,
       shares,
+      ...(editMode === undefined ? {} : { editMode }),
       ...content,
       comments: comments.items,
       commentsNextCursor: comments.nextCursor,

@@ -2,6 +2,11 @@
   align-items: center;
 }
 
+.artifact-index .heading-actions {
+  align-items: end;
+  grid-template-columns: minmax(0, 1fr) auto;
+}
+
 .artifact-index .workspace-label {
   font-family: 'Geist Mono Variable', ui-monospace, monospace;
 }
