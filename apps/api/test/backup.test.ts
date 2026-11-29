@@ -365,7 +365,7 @@ describe('backup manifest', () => {
           throw new Error('Unexpected dump');
         },
       }),
-    ).rejects.toThrow('run live seal-all before backup');
+    ).rejects.toThrow('run backup create with --seal-all');
     await expect(readdir(root)).resolves.toEqual(['content']);
   });
 

@@ -2,6 +2,7 @@ import { createHash, randomUUID } from 'node:crypto';
 import { setTimeout as delay } from 'node:timers/promises';
 import type { LiveBoardOperation } from '@shelf/contracts';
 import {
+  assertLiveSnapshotLimits,
   AuthorizationDeniedError,
   type CommittedLiveUpdate,
   type LiveEditOperation,
@@ -26,6 +27,7 @@ import {
 } from './presence.js';
 import {
   boardSchema,
+  boardSnapshotAssets,
   canonicalJson,
   decodeBoardSnapshot,
   encodeBoardSnapshot,
@@ -182,7 +184,7 @@ export class BoardRoom {
         try {
           this.#queueSnapshot(peer.actorId);
         } catch (error) {
-          this.#fail(error);
+          this.#fail(error, peer.actorId);
         }
       }
     };
@@ -261,8 +263,14 @@ export class BoardRoom {
     }, IDLE_MS).unref();
   }
 
-  #fail(error: unknown): void {
-    this.close();
+  #fail(error: unknown, actorId?: string): void {
+    const rejected =
+      actorId !== undefined &&
+      error instanceof ShelfCoreError &&
+      (error.code === 'INVALID_REQUEST' || error.code === 'LIVE_STATE_TOO_LARGE')
+        ? { actorId, reason: error.code }
+        : undefined;
+    this.close(rejected);
     this.#dependencies.onError(error);
   }
 
@@ -270,6 +278,15 @@ export class BoardRoom {
     repositories: LiveRepositories,
     snapshot: DirtySnapshot,
   ): Promise<CommittedLiveUpdate> {
+    const assets = boardSnapshotAssets(decodeBoardSnapshot(snapshot.state), this.#artifactId);
+    assertLiveSnapshotLimits(snapshot.state.byteLength, assets.length);
+    for (const path of assets) {
+      if ((await repositories.readLiveAsset(this.#artifactId, path)) === undefined) {
+        throw new ShelfCoreError('INVALID_REQUEST', 'A referenced board asset does not exist.', {
+          retryable: false,
+        });
+      }
+    }
     const update = { ...this.#epoch(), actorId: snapshot.actorId, at: snapshot.at };
     await this.#dependencies.grouping.prepareUpdate(repositories, update);
     if (this.#closed) throw boardConflict('The board room closed before saving.');
@@ -323,7 +340,7 @@ export class BoardRoom {
         this.#armDeadline();
       }
     } catch (error) {
-      this.#fail(error);
+      this.#fail(error, this.#inFlight?.actorId);
       throw error;
     }
   }
@@ -431,18 +448,13 @@ export class BoardRoom {
         let update: CommittedLiveUpdate | undefined;
         if (didChange) {
           const state = encodeBoardSnapshot(staging.getSnapshot());
-          try {
-            update = await this.#commit(repositories, {
-              actorId,
-              at: this.#dependencies.now(),
-              state,
-              clock: documentClock,
-              since: performance.now(),
-            });
-          } catch (error) {
-            this.#fail(error);
-            throw error;
-          }
+          update = await this.#commit(repositories, {
+            actorId,
+            at: this.#dependencies.now(),
+            state,
+            clock: documentClock,
+            since: performance.now(),
+          });
         }
         const completed = await repositories.recordProgress({
           ...operation,
@@ -479,15 +491,21 @@ export class BoardRoom {
     }
   }
 
-  close(): void {
+  close(rejected?: { actorId: string; reason: string }): void {
     if (this.#closed) return;
     this.#closed = true;
     clearTimeout(this.#saveTimer);
     clearTimeout(this.#idleTimer);
     clearTimeout(this.#dirtyTimer);
     this.#agentCursor?.close();
+    for (const [sessionId, { socket, peer }] of this.#peers) {
+      if (rejected !== undefined && peer.actorId === rejected.actorId) {
+        this.#room.closeSession(sessionId, rejected.reason);
+      } else {
+        socket.terminate();
+      }
+    }
     this.#room.close();
-    for (const { socket } of this.#peers.values()) socket.terminate();
     this.#evict();
   }
 }

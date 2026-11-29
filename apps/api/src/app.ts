@@ -359,7 +359,12 @@ export async function createShelfApp(options: CreateShelfAppOptions): Promise<Fa
   app.addSchema(InlineContentSchema);
   await registerPublishRoute(app, dependencies, limits);
   await registerFolderRoutes(app, dependencies);
-  await registerArtifactRoutes(app, dependencies, options.liveArtifacts?.persistence.repositories);
+  await registerArtifactRoutes(
+    app,
+    dependencies,
+    options.liveArtifacts?.persistence.repositories,
+    options.liveArtifacts?.restore,
+  );
   await registerRevisionRoutes(app, dependencies);
   const shareReader = await registerShareRoutes(app, dependencies);
   await registerCommentRoutes(app, dependencies);

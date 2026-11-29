@@ -25,7 +25,7 @@ import {
 
 import { emptyBoardSnapshot } from './live/engines/tldraw/snapshot.js';
 import { emptySheetState } from './live/sheets/content.js';
-import { liveSnapshotSource } from './live/snapshot.js';
+import { createLiveSnapshotSource } from './live/snapshot.js';
 
 export interface ShelfPersistenceConfig {
   postgres: PostgresDatabaseOptions;
@@ -70,12 +70,16 @@ export function createShelfPersistence(
     throw error;
   }
   const revisionRepository = new PostgresRevisionRepository(database);
+  const liveRepositories = createPostgresLiveRepositories(database);
   return {
     liveArtifacts: createPostgresLiveArtifacts(
       database,
       initialSeal ??
         createPostgresLiveInitialSeal({
-          source: liveSnapshotSource,
+          source: createLiveSnapshotSource({
+            repositories: liveRepositories,
+            contentReader: contentStorage,
+          }),
           contentStore: contentStorage,
           contentReader: contentStorage,
         }),
@@ -92,7 +96,7 @@ export function createShelfPersistence(
     installationInventory: new PostgresInstallationInventory(database),
     htmlPreviewSettingsRepository: new PostgresHtmlPreviewSettingsRepository(database),
     revisionRepository,
-    liveRepositories: createPostgresLiveRepositories(database),
+    liveRepositories,
     artifactDeletionRepository: revisionRepository,
     shareRepository: new PostgresShareRepository(database),
     commentRepository: new PostgresCommentRepository(database),

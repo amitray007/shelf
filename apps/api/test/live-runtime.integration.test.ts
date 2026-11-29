@@ -6,6 +6,8 @@ import { tmpdir } from 'node:os';
 import { join, resolve } from 'node:path';
 import { promisify } from 'node:util';
 import { HocuspocusProviderWebsocket } from '@hocuspocus/provider';
+import { sheetCellId, sheetModel } from '@shelf/core/live/sheets';
+import { JsonChunkAssembler, TLSyncErrorCloseEventCode } from '@tldraw/sync-core';
 import { Pool } from 'pg';
 import { expect, it, vi } from 'vitest';
 import { WebSocket } from 'ws';
@@ -15,6 +17,8 @@ import {
   YJS_EPOCH_CHANGED_CLOSE_CODE,
 } from '../src/live/engines/yjs/provider.js';
 import { boardSchema } from '../src/live/engines/tldraw/snapshot.js';
+import { runBackupCommand } from '../src/operator/backup.js';
+import { runShelfAdmin } from '../src/operator/cli.js';
 import { createShelfServer } from '../src/server.js';
 import { loadShelfServerConfig } from '../src/server-config.js';
 
@@ -85,6 +89,7 @@ it.skipIf(adminUrl === undefined)(
       ...process.env,
       DATABASE_URL: url.href,
       SHELF_STORAGE_DRIVER: 'local',
+      SHELF_LIVE_SHEETS: 'true',
       SHELF_TLDRAW_LICENSE_KEY: 'server-test-only',
       SHELF_STORAGE_LOCAL_ROOT: join(root, 'content'),
       SHELF_INSTALLATION_ID: 'installation-main',
@@ -102,10 +107,10 @@ it.skipIf(adminUrl === undefined)(
     };
     const peers: ReturnType<typeof connect>[] = [];
     const boards: WebSocket[] = [];
-    const server = await createShelfServer(
-      { ...(await loadShelfServerConfig(environment)), port: 0 },
-      { grouping: { idleMs: 4_000 } },
-    );
+    const config = { ...(await loadShelfServerConfig(environment)), port: 0 };
+    const databasePool = new Pool({ connectionString: url.href });
+    const server = await createShelfServer(config, { grouping: { idleMs: 4_000 } });
+    const restarted: Awaited<ReturnType<typeof createShelfServer>>[] = [];
     try {
       await admin.query(`create database ${database}`);
       await admin.query(`create database ${restoredDatabase}`);
@@ -134,11 +139,13 @@ it.skipIf(adminUrl === undefined)(
         '--name',
         'Live Operator',
         '--grant',
+        'workspace-main:file.publish',
+        '--grant',
         'workspace-main:live.edit',
         '--grant',
         'workspace-main:revision.read',
       ]);
-      const baseUrl = await server.start();
+      let baseUrl = await server.start();
       const cli = async (args: string[]) => {
         const { stdout } = await exec(
           process.execPath,
@@ -171,6 +178,19 @@ it.skipIf(adminUrl === undefined)(
           revisionId: string;
           kind: string;
         }[];
+      const trashId = String((await create('doc')).artifactId);
+      await cli(['artifacts', 'delete', '--artifact', trashId, '--confirm', trashId]);
+      const recover = [
+        'artifacts',
+        'recover',
+        '--artifact',
+        trashId,
+        '--idempotency-key',
+        'recover-live',
+      ];
+      const recovered = await cli(recover);
+      expect(recovered).toMatchObject({ artifact: { artifactId: trashId, kind: 'live' } });
+      expect(await cli(recover)).toMatchObject({ artifact: recovered.artifact });
       const initial = (await history())[0];
       expect(initial?.kind).toBe('live');
       expect(await cli(['artifacts', 'show', '--artifact', artifact])).toMatchObject({
@@ -190,9 +210,9 @@ it.skipIf(adminUrl === undefined)(
         const { ticket } = (await response.json()) as { ticket: string };
         return ticket;
       };
-      const attach = async () => {
-        const ticket = await mintTicket(artifact, 'yjs');
-        const peer = connect(baseUrl, artifact, ticket);
+      const attach = async (id = artifact) => {
+        const ticket = await mintTicket(id, 'yjs');
+        const peer = connect(baseUrl, id, ticket);
         peers.push(peer);
         await vi.waitFor(() => expect(peer.provider.synced).toBe(true), { timeout: 4_000 });
         return peer;
@@ -266,7 +286,11 @@ it.skipIf(adminUrl === undefined)(
         });
         boards.push(socket);
         const events: unknown[] = [];
-        socket.on('message', (bytes) => events.push(JSON.parse(bytes.toString())));
+        const assembler = new JsonChunkAssembler();
+        socket.on('message', (bytes) => {
+          const message = assembler.handleMessage(bytes.toString());
+          if (message !== null && 'data' in message) events.push(message.data);
+        });
         await once(socket, 'open');
         socket.send(
           JSON.stringify({
@@ -311,24 +335,76 @@ it.skipIf(adminUrl === undefined)(
           ),
         );
       };
+      for (const [count, code] of [
+        [1, 'INVALID_REQUEST'],
+        [998, 'LIVE_STATE_TOO_LARGE'],
+      ] as const) {
+        const { socket, events } = await openBoard();
+        const rejected = once(socket, 'close');
+        const diff = Object.fromEntries(
+          Array.from({ length: count }, (_, index) => {
+            const id = `asset:rejected-${index}`;
+            return [
+              id,
+              [
+                'put',
+                {
+                  typeName: 'asset',
+                  id,
+                  type: 'image',
+                  meta: {},
+                  props: {
+                    src: `/api/v1/live/${boardId}/assets/${index.toString(16).padStart(64, '0')}`,
+                    w: 1,
+                    h: 1,
+                    mimeType: 'image/png',
+                    name: id,
+                    isAnimated: false,
+                  },
+                },
+              ],
+            ];
+          }),
+        );
+        socket.send(JSON.stringify({ type: 'push', clientClock: 1, diff }));
+        const [closeCode, reason] = await rejected;
+        expect([closeCode, String(reason)]).toEqual([TLSyncErrorCloseEventCode, code]);
+        expect(events).not.toContainEqual(
+          expect.objectContaining({
+            data: expect.objectContaining({ type: 'saved' }),
+          }),
+        );
+      }
       const original = await openBoard();
+      expect(JSON.stringify(original.events[0])).not.toContain('asset:rejected-');
       await editBoard(original);
       await vi.waitFor(async () => expect(await history(boardId)).toHaveLength(2), {
         timeout: 6_000,
       });
       const boardDisconnected = once(original.socket, 'close');
-      expect(
-        await cli([
-          'live',
-          'restore',
-          '--artifact',
-          boardId,
-          '--revision',
-          String(initialBoard?.revisionId),
-          '--idempotency-key',
-          'restore-board',
-        ]),
-      ).toMatchObject({ epoch: 2 });
+      const restoreBoard = [
+        'artifacts',
+        'restore',
+        '--workspace',
+        'workspace-main',
+        '--artifact',
+        boardId,
+        '--revision',
+        String(initialBoard?.revisionId),
+        '--idempotency-key',
+        'restore-board',
+      ];
+      const boardRestore = await cli(restoreBoard);
+      expect(boardRestore).toMatchObject({
+        revisionNumber: 3,
+        sourceRevisionId: initialBoard?.revisionId,
+        replayed: false,
+      });
+      expect(await cli(restoreBoard)).toMatchObject({
+        revisionId: boardRestore.revisionId,
+        revisionNumber: 3,
+        replayed: true,
+      });
       await boardDisconnected;
       const newBoard = await openBoard();
       expect(JSON.stringify(newBoard.events[0])).not.toContain('page:runtime');
@@ -341,13 +417,164 @@ it.skipIf(adminUrl === undefined)(
       addParagraph(fresh.document, 'Before drain');
       await vi.waitFor(() => expect(fresh.saved).toContain('saved: 1'));
       await server.close();
+      const {
+        rows: [boardState],
+      } = await databasePool.query<{ state: Buffer }>(
+        'select state from shelf_live_state where artifact_id = $1',
+        [boardId],
+      );
+      await databasePool.query('update shelf_live_state set state = $2 where artifact_id = $1', [
+        boardId,
+        Buffer.from('{'),
+      ]);
+      const recoveredServer = await createShelfServer(config, { grouping: { idleMs: 1 } });
+      restarted.push(recoveredServer);
+      const startupErrors = vi.spyOn(recoveredServer.app.log, 'error');
+      baseUrl = await recoveredServer.start();
+      expect(startupErrors).toHaveBeenCalledWith(
+        {
+          err: expect.objectContaining({
+            message: expect.stringContaining('Could not seal live edit group'),
+          }),
+        },
+        expect.any(String),
+      );
+      startupErrors.mockRestore();
+      expect(await history()).toHaveLength(4);
+      expect(await history(boardId)).toHaveLength(3);
+      await databasePool.query('update shelf_live_state set state = $2 where artifact_id = $1', [
+        boardId,
+        boardState?.state,
+      ]);
+      await vi.waitFor(async () => expect(await history(boardId)).toHaveLength(4), {
+        timeout: 3_000,
+      });
+      await recoveredServer.close();
+
+      const sheetServer = await createShelfServer(config, { grouping: { idleMs: 15_000 } });
+      restarted.push(sheetServer);
+      baseUrl = await sheetServer.start();
+      const sheetId = String((await create('sheet', '--slots', slots)).artifactId);
+      const sheetRows = join(root, 'sheet-rows.json');
+      const slotRows = [{ cents: 123, padding: 'x'.repeat(270_000) }];
+      await writeFile(sheetRows, JSON.stringify(slotRows));
+      await cli([
+        'live',
+        'push',
+        '--artifact',
+        sheetId,
+        '--slot',
+        'revenue',
+        '--file',
+        sheetRows,
+        '--idempotency-key',
+        'push-sheet-revenue',
+      ]);
+      const sheet = await attach(sheetId);
+      const operations = join(root, 'sheet-binding.json');
+      await writeFile(
+        operations,
+        JSON.stringify([
+          { op: 'bindRange', start: 'A1', end: 'A1', slot: 'revenue', fields: ['cents'] },
+        ]),
+      );
+      await cli([
+        'live',
+        'edit',
+        '--artifact',
+        sheetId,
+        '--type',
+        'sheet',
+        '--ops',
+        operations,
+        '--idempotency-key',
+        'bind-sheet-revenue',
+      ]);
+      const model = sheetModel(sheet.document);
+      // A second projection lets the identical final content seal as a new revision.
+      await vi.waitFor(() => expect(model.bindings.size).toBe(1));
+      await cli(['live', 'checkpoint', '--artifact', sheetId]);
+      const online = (await history(sheetId))[0]?.revisionId;
+      const cell = sheetCellId(model.rows.get(0), model.columns.get(1));
+      model.cells.set(cell, { input: 'different' });
+      await vi.waitFor(() => expect(sheet.saved).toContain('saved: 2'));
+      await cli(['live', 'checkpoint', '--artifact', sheetId]);
+      model.cells.delete(cell);
+      await vi.waitFor(() => expect(sheet.saved).toContain('saved: 3'));
+      await sheetServer.close();
       expect(await runAdmin(['live', 'seal-all', ...offline])).toMatchObject({
         status: 'sealed',
-        revisionIds: [expect.any(String), expect.any(String)],
+        revisionIds: [expect.any(String)],
       });
+      const backupServer = await createShelfServer(config, { grouping: { idleMs: 15_000 } });
+      restarted.push(backupServer);
+      baseUrl = await backupServer.start();
+      const sealed = (await history(sheetId))[0]?.revisionId;
+      expect(sealed).not.toBe(online);
+      const readSnapshotFile = async (id: string | undefined, path: string) => {
+        if (id === undefined) throw new Error('Missing sealed sheet revision.');
+        const downloadUrl = new URL(`/api/v1/revisions/${id}/tree/content`, baseUrl);
+        downloadUrl.searchParams.set('path', path);
+        const response = await fetch(downloadUrl, {
+          headers: {
+            authorization: `Bearer ${String(credential.token)}`,
+            'accept-encoding': 'identity',
+          },
+        });
+        expect(response.status).toBe(200);
+        return response.text();
+      };
+      const content = await readSnapshotFile(online, 'content.json');
+      expect(JSON.parse(content)).toMatchObject({
+        cells: [expect.objectContaining({ input: '123' })],
+      });
+      expect(await readSnapshotFile(sealed, 'content.json')).toBe(content);
+      const slotIndex = await readSnapshotFile(online, 'slots.json');
+      const references = JSON.parse(slotIndex) as { path: string }[];
+      expect(references).toMatchObject([{ slotName: 'revenue', version: 1 }]);
+      expect(await readSnapshotFile(sealed, 'slots.json')).toBe(slotIndex);
+      const payloadPath = references[0]?.path;
+      if (payloadPath === undefined) throw new Error('Missing bound slot payload.');
+      expect(JSON.parse(await readSnapshotFile(sealed, payloadPath))).toEqual(slotRows);
 
+      const backupEdit = await attach();
+      addParagraph(backupEdit.document, 'Combined backup edit');
+      await vi.waitFor(() => expect(backupEdit.saved).toContain('saved: 2'));
+      await backupServer.close();
       const backup = join(root, 'backup');
-      const created = await runAdmin(['backup', 'create', '--output', backup, ...offline]);
+      await expect(
+        runAdmin(['backup', 'create', '--output', backup, ...offline]),
+      ).rejects.toMatchObject({ code: 1 });
+      const candidate = await createShelfServer(config);
+      restarted.push(candidate);
+      const output: string[] = [];
+      let startBlocked = false;
+      const backupExit = await runShelfAdmin(
+        ['node', 'shelf-admin', 'backup', 'create', '--seal-all', '--output', backup, ...offline],
+        {
+          env: environment,
+          stdout: (line) => output.push(line),
+          stderr: (line) => {
+            throw new Error(line);
+          },
+          async readStdin() {
+            return '';
+          },
+          async backupCommandRunner(command) {
+            if (command.command === 'pg_dump') {
+              await expect(candidate.start()).rejects.toThrow(
+                'Offline live maintenance is in progress.',
+              );
+              expect(candidate.app.server.listening).toBe(false);
+              startBlocked = true;
+            }
+            return runBackupCommand(command);
+          },
+        },
+      );
+      expect(backupExit).toBe(0);
+      expect(startBlocked).toBe(true);
+      const created = JSON.parse(output.join('')) as Record<string, unknown>;
       expect(created.status).toBe('created');
       url.pathname = `/${restoredDatabase}`;
       const restoredEnv = {
@@ -368,11 +595,13 @@ it.skipIf(adminUrl === undefined)(
       for (const peer of peers) peer.dispose();
       for (const socket of boards) socket.terminate();
       await server.close();
+      await Promise.all(restarted.map((instance) => instance.close()));
+      await databasePool.end();
       await admin.query(`drop database if exists ${restoredDatabase} with (force)`);
       await admin.query(`drop database if exists ${database} with (force)`);
       await admin.end();
       await rm(root, { recursive: true, force: true });
     }
   },
-  35_000,
+  75_000,
 );

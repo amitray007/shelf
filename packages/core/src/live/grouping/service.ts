@@ -193,22 +193,28 @@ export function createLiveGroupingService(
       for (const group of await repositories.listOpenGroups(installationId, {
         includeTrashed: offline,
       })) {
-        const revision = await repositories.transaction(
-          group.artifactId,
-          async (transaction) => {
-            const current = await transaction.getOpenGroup(group.artifactId);
-            if (current?.groupId !== group.groupId) return null;
-            const at = now();
-            const idleRemaining = current.lastEditAt.getTime() + options.idleMs - at.getTime();
-            if (!offline && idleRemaining > 0) {
-              armTimer(current, idleRemaining);
-              return null;
-            }
-            return sealer.seal(transaction, current, at);
-          },
-          { offlineSeal: offline },
-        );
-        if (revision !== null) revisions.push(revision);
+        try {
+          const revision = await repositories.transaction(
+            group.artifactId,
+            async (transaction) => {
+              const current = await transaction.getOpenGroup(group.artifactId);
+              if (current?.groupId !== group.groupId) return null;
+              const at = now();
+              const remaining = deadline(current) - at.getTime();
+              if (!offline && remaining > 0) {
+                armTimer(current, remaining);
+                return null;
+              }
+              return sealer.seal(transaction, current, at);
+            },
+            { offlineSeal: offline },
+          );
+          if (revision !== null) revisions.push(revision);
+        } catch (error) {
+          if (offline) throw error;
+          if (!timers.has(group.artifactId)) armTimer(group, 1_000);
+          onError(new Error(`Could not seal live edit group ${group.groupId}.`, { cause: error }));
+        }
       }
       return revisions;
     },

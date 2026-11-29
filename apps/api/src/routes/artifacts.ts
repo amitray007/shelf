@@ -20,6 +20,7 @@ import {
   createArtifactLifecycleService,
   createArtifactRetentionService,
   type LiveRepositories,
+  type LiveRestoreService,
 } from '@shelf/core';
 import type { FastifyInstance } from 'fastify';
 import { Type } from 'typebox';
@@ -124,7 +125,8 @@ const errorResponses = {
 export async function registerArtifactRoutes(
   app: FastifyInstance,
   dependencies: ShelfAppDependencies,
-  live?: Pick<LiveRepositories, 'readLiveSnapshot'>,
+  live?: Pick<LiveRepositories, 'readLiveSnapshot' | 'getSettings'>,
+  restore?: LiveRestoreService,
 ): Promise<void> {
   const catalog = createArtifactCatalogService({
     authorizer: dependencies.authorizer,
@@ -134,6 +136,9 @@ export async function registerArtifactRoutes(
     authorizer: dependencies.authorizer,
     artifacts: dependencies.revisionRepository,
     deletions: dependencies.artifactDeletionRepository,
+    ...(live === undefined || restore === undefined
+      ? {}
+      : { live: { repositories: live, restore } }),
     ...(dependencies.artifactClock === undefined ? {} : { clock: dependencies.artifactClock }),
   });
   const retention = createArtifactRetentionService({
@@ -531,6 +536,7 @@ export async function registerArtifactRoutes(
         sourceRevisionId: body.sourceRevisionId,
         idempotencyKey: headers['idempotency-key'],
         requestId: request.id,
+        isAccessCredential: identity.authenticationMethod === 'access-credential',
         signal: requestCancellationSignal(request, reply),
       });
       return reply.status(201).send(result);

@@ -27,10 +27,10 @@ import { createLiveContentRegistry } from './live/content/registry.js';
 import { createDataAdapter } from './live/data/adapter.js';
 import { createDocAdapter } from './live/edits/doc-adapter.js';
 import { createSheetAdapter } from './live/sheets/adapter.js';
-import { createSheetSnapshotSource, readSheetBindings } from './live/sheets/content.js';
+import { readSheetBindings } from './live/sheets/content.js';
 import { createSlidesAdapter } from './live/slides/adapter.js';
 import { createYjsEngine } from './live/engines/yjs/index.js';
-import { liveSnapshotSource } from './live/snapshot.js';
+import { createLiveSnapshotSource } from './live/snapshot.js';
 import { liveRevocationsFor } from './live/revocations.js';
 import type { LiveRoutesOptions } from './live/routes.js';
 import { createShelfPersistence, type ShelfPersistence } from './persistence.js';
@@ -221,19 +221,9 @@ export async function createShelfServer(
     const engines = live?.engines ?? createLiveEngineRegistry();
     const repositories = persistence.liveRepositories;
     const now = () => new Date();
-    const sheets = createSheetSnapshotSource({
-      repositories,
-      contentReader: persistence.contentReader,
-    });
     const sealer = createLiveSealer({
       ...persistence,
-      source: {
-        snapshot(input) {
-          return (input.settings.liveType === 'sheet' ? sheets : liveSnapshotSource).snapshot(
-            input,
-          );
-        },
-      },
+      source: createLiveSnapshotSource({ repositories, contentReader: persistence.contentReader }),
     });
     const reportError = (error: unknown) =>
       app?.log.error({ err: error }, 'Shelf live commit follow-up failed.');

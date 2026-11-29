@@ -1,4 +1,4 @@
-import type { LiveSnapshotSource } from '@shelf/core';
+import type { ContentReader, LiveRepositories, LiveSnapshotSource } from '@shelf/core';
 import { dataMaps, readDataDashboard } from '@shelf/core/live/data';
 import { slideChartSlots } from '@shelf/core/live/slides';
 import { replayYjsState } from '@shelf/core/live/yjs';
@@ -98,10 +98,17 @@ export const yjsSnapshotSource: LiveSnapshotSource = {
   },
 };
 
-export const liveSnapshotSource: LiveSnapshotSource = {
-  snapshot(input) {
-    if (input.settings.liveType === 'sheet') return createSheetSnapshotSource().snapshot(input);
-    const source = input.settings.liveType === 'board' ? boardSnapshotSource : yjsSnapshotSource;
-    return source.snapshot(input);
-  },
-};
+export function createLiveSnapshotSource(options: {
+  repositories: Pick<LiveRepositories, 'readSlotVersion'>;
+  contentReader: ContentReader;
+}): LiveSnapshotSource {
+  const sheets = createSheetSnapshotSource(options);
+  return {
+    snapshot(input) {
+      const type = input.settings.liveType;
+      const source =
+        type === 'sheet' ? sheets : type === 'board' ? boardSnapshotSource : yjsSnapshotSource;
+      return source.snapshot(input);
+    },
+  };
+}

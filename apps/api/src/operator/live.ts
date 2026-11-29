@@ -7,7 +7,7 @@ import {
   type LiveSnapshotSource,
 } from '@shelf/core';
 
-import { liveSnapshotSource } from '../live/snapshot.js';
+import { createLiveSnapshotSource } from '../live/snapshot.js';
 
 export async function sealAllLiveGroups(options: {
   installationId: string;
@@ -21,7 +21,7 @@ export async function sealAllLiveGroups(options: {
   if (options.offlineConfirmation !== options.installationId) {
     throw new Error('The offline confirmation does not match this installation.');
   }
-  const source = options.source ?? liveSnapshotSource;
+  const source = options.source ?? createLiveSnapshotSource(options);
   const grouping = createLiveGroupingService({
     repositories: options.repositories,
     sealer: createLiveSealer({ ...options, source }),
