@@ -111,7 +111,9 @@ deployments. Keep query strings out of access logs for this route because they c
 
 Set `SHELF_TLDRAW_LICENSE_KEY` on the Shelf service to enable board editing. Leave it empty to
 disable the board editor. Each board can store 100 MiB of uploaded assets by default. Set
-`SHELF_LIVE_BOARD_ASSET_MAX_BYTES` to change that per-board limit in bytes.
+`SHELF_LIVE_BOARD_ASSET_MAX_BYTES` to change that per-board lifetime limit in bytes. Uploaded
+assets count toward it even after their shapes are removed. Reuploading the same bytes reuses the
+existing asset without charging the quota again.
 Set `SHELF_LIVE_SHEETS=true` to enable live sheets. Sheets are off by
 default.
 

@@ -10,7 +10,11 @@ export function boardAssetName(artifactId: string, src: unknown) {
   return /^[a-f0-9]{64}$/u.test(name) ? name : undefined;
 }
 
-export function boardAssets(artifactId: string, source: LiveSyncSource): TLAssetStore {
+export function boardAssets(
+  artifactId: string,
+  source: LiveSyncSource,
+  ready: () => boolean | Promise<boolean>,
+): TLAssetStore {
   const member = `/api/v1/live/${encodeURIComponent(artifactId)}/assets`;
   const share = boardSharePath(source);
 
@@ -33,10 +37,11 @@ export function boardAssets(artifactId: string, source: LiveSyncSource): TLAsset
       }
       throw new Error('Invalid whiteboard image URL.');
     },
-    resolve(asset) {
+    async resolve(asset) {
       const name = boardAssetName(artifactId, asset.props.src);
       if (name === undefined) return null;
-      return share === undefined ? `${member}/${name}` : `${share}/assets/${name}`;
+      if (share === undefined) return `${member}/${name}`;
+      return (await ready()) ? `${share}/assets/${name}` : null;
     },
   };
 }

@@ -309,6 +309,13 @@ it.skipIf(adminUrl === undefined)(
       });
       expect((await importText('doc', '<img src=x onerror=alert(1)>')).status).toBe(400);
       expect((await importText('doc', '[unsafe](javascript:alert%281%29)')).status).toBe(400);
+      for (const imageUrl of ['https://example.test/photo.png', '//shelf.invalid/photo.png']) {
+        const externalImage = await importText('doc', `![Photo](${imageUrl})`);
+        expect(externalImage.status).toBe(400);
+        expect(await externalImage.json()).toMatchObject({
+          error: { code: 'INVALID_REQUEST', details: [{ field: 'importContent/content' }] },
+        });
+      }
       expect((await importText('slides', 'é'.repeat(132_000))).status).toBe(400);
       const slideImport = await importText('slides', '# First\n\n&#60;h1&#62;\n\n---\n\n# Second');
       expect(slideImport.status).toBe(201);
@@ -644,6 +651,47 @@ it.skipIf(adminUrl === undefined)(
       const agentCheckpoint = await cli(['live', 'checkpoint', '--artifact', agentBoard]);
       expect(agentCheckpoint.revisionId).toBe((await history(agentBoard))[0]?.revisionId);
       expect(await history(agentBoard)).toHaveLength(2);
+
+      const shapes = (count: number) =>
+        Array.from({ length: count }, (_, index) => ({
+          shapeId: `batch-${index}`,
+          shape: { type: 'group', props: {} },
+        }));
+      const batchEdit = (count: number) =>
+        post(`/${agentBoard}/edits`, {
+          liveType: 'board',
+          idempotencyKey: `batch-${count}`,
+          operations: [
+            {
+              op: 'createShapes',
+              shapes:
+                count > 500
+                  ? Array.from({ length: count }, () => ({
+                      shapeId: 'x',
+                      shape: { type: 'group', props: {} },
+                    }))
+                  : shapes(count),
+            },
+          ],
+        });
+      const oversized = await batchEdit(20_000);
+      expect(oversized.status).toBe(400);
+      expect(await oversized.json()).toMatchObject({ error: { code: 'INVALID_REQUEST' } });
+      const splitBatch = await post(`/${agentBoard}/edits`, {
+        liveType: 'board',
+        idempotencyKey: 'split-batch',
+        operations: [
+          { op: 'createShapes', shapes: shapes(500) },
+          { op: 'updateShapes', shapes: [{ shapeId: 'batch-0', shape: { x: 1 } }] },
+        ],
+      });
+      expect(await splitBatch.json()).toMatchObject({ error: { code: 'INVALID_REQUEST' } });
+      const batchStart = performance.now();
+      const accepted = await batchEdit(500);
+      const batchMs = Math.round(performance.now() - batchStart);
+      expect(accepted.status, await accepted.clone().text()).toBe(200);
+      expect(batchMs).toBeLessThan(3_000);
+      process.stdout.write(`500-shape board HTTP request: ${batchMs} ms\n`);
 
       const edited = await post(`/${boardId}/edits`, boardEdit);
       expect(edited.status, await edited.clone().text()).toBe(200);

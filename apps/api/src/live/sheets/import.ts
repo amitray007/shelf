@@ -1,4 +1,4 @@
-import { LIVE_LIMITS } from '@shelf/contracts';
+import { LIVE_LIMITS, LIVE_XLSX_IMPORT_BYTES } from '@shelf/contracts';
 import {
   assertSheetCap,
   initializeSheet,
@@ -13,7 +13,6 @@ import * as Y from 'yjs';
 
 import { evaluateSheet } from './evaluation.js';
 import { invalidSheet, sheetError } from './operations.js';
-import { xlsxUploadLimit } from './xlsx-archive.js';
 
 function csvInputs(source: string): EngineCell[] {
   const input = source.replace(/^\uFEFF/u, '');
@@ -53,7 +52,7 @@ export async function importSheet(format: 'csv' | 'xlsx', content: string): Prom
   const doc = new Y.Doc();
   try {
     if (format === 'xlsx') {
-      if (Buffer.byteLength(content, 'base64') > xlsxUploadLimit)
+      if (Buffer.byteLength(content, 'base64') > LIVE_XLSX_IMPORT_BYTES)
         invalidSheet('The compressed XLSX workbook exceeds 10 MiB.');
       if (!/^[A-Za-z0-9+/]+={0,2}$/u.test(content)) invalidSheet('Supply the XLSX file as base64.');
     }

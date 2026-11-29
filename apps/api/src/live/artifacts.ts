@@ -1,5 +1,6 @@
 import {
   ErrorEnvelopeSchema,
+  LIVE_CREATE_BODY_BYTES,
   LIVE_EDIT_OPERATION,
   LIVE_PUSH_OPERATION,
   LiveArtifactParamsSchema,
@@ -99,6 +100,15 @@ export function registerLiveArtifactRoutes(
   mint?: Awaited<ReturnType<typeof registerLiveRoutes>>['mint'],
 ): void {
   const version = (artifactId: string) => ({ apiVersion: 'v1' as const, artifactId });
+  const identities = new WeakMap<FastifyRequest, AuthenticationContext>();
+
+  async function authenticateBeforeBody(request: FastifyRequest): Promise<void> {
+    identities.set(request, await authenticate(request, dependencies.authenticator));
+  }
+
+  function requestActor(request: FastifyRequest) {
+    return identities.get(request) ?? authenticate(request, dependencies.authenticator);
+  }
 
   function persistence() {
     if (options === undefined) throw unavailable('Live artifacts are unavailable.');
@@ -113,7 +123,7 @@ export function registerLiveArtifactRoutes(
       | typeof LIVE_PUSH_OPERATION
       | typeof READ_REVISION_OPERATION,
   ) {
-    const actor = await authenticate(request, dependencies.authenticator);
+    const actor = await requestActor(request);
     const artifact = await dependencies.revisionRepository.findArtifactIdentity(request.params.id);
     if (artifact === undefined || artifact.installationId !== actor.installationId) {
       throw new ArtifactNotFoundError();
@@ -145,10 +155,26 @@ export function registerLiveArtifactRoutes(
     return state;
   }
 
+  async function requireOpenForHuman(
+    actor: AuthenticationContext,
+    artifactId: string,
+    repositories: LiveRepositories,
+  ) {
+    if (
+      actor.authenticationMethod === 'human-session' &&
+      (await settings(artifactId, repositories)).editMode === 'locked'
+    ) {
+      throw new ShelfCoreError('LIVE_ARTIFACT_LOCKED', 'The live artifact is locked.', {
+        retryable: false,
+      });
+    }
+  }
+
   app.post<{ Body: LiveCreateRequest }>(
     base,
     {
-      bodyLimit: 11 * 1024 * 1024,
+      bodyLimit: LIVE_CREATE_BODY_BYTES,
+      onRequest: authenticateBeforeBody,
       schema: {
         operationId: 'createLiveArtifactV1',
         body: LiveCreateRequestSchema,
@@ -157,7 +183,7 @@ export function registerLiveArtifactRoutes(
       },
     },
     async (request, reply) => {
-      const actor = await authenticate(request, dependencies.authenticator);
+      const actor = await requestActor(request);
       const input = request.body;
       await dependencies.authorizer.authorize(
         {
@@ -296,14 +322,7 @@ export function registerLiveArtifactRoutes(
       const slot = await persistence().repositories.transaction(
         artifactId,
         async (repositories) => {
-          if (
-            actor.authenticationMethod === 'human-session' &&
-            (await settings(artifactId, repositories)).editMode === 'locked'
-          ) {
-            throw new ShelfCoreError('LIVE_ARTIFACT_LOCKED', 'The live artifact is locked.', {
-              retryable: false,
-            });
-          }
+          await requireOpenForHuman(actor, artifactId, repositories);
           validateSlotSettings(request.body);
           return repositories.declareSlot({ ...request.body, artifactId, slotName });
         },
@@ -317,6 +336,7 @@ export function registerLiveArtifactRoutes(
     `${base}/:id/slots/:slot/versions`,
     {
       bodyLimit: MAX_SLOT_BYTES + 1024,
+      onRequest: authenticateBeforeBody,
       schema: {
         operationId: 'pushLiveSlotVersionV1',
         params: LiveSlotParamsSchema,
@@ -338,6 +358,7 @@ export function registerLiveArtifactRoutes(
           return { version: old, replayed: true };
         }
 
+        await requireOpenForHuman(actor, artifactId, repositories);
         const slot = await repositories.getSlot(key);
         if (slot === undefined)
           throw invalidSlot('The slot has not been declared.', 'slot', 'is unknown');

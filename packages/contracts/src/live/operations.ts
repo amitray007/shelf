@@ -64,15 +64,23 @@ export const LiveDataOperationSchema = Type.Union([
   operation('setLayout', { layout: Type.Record(StableId, Payload) }),
 ]);
 
+export const LIVE_BOARD_EDIT_LIMIT = 500;
+
 const Shapes = Type.Array(
   Type.Object({ shapeId: StableId, shape: Payload }, { additionalProperties: false }),
-  { minItems: 1 },
+  { minItems: 1, maxItems: LIVE_BOARD_EDIT_LIMIT },
 );
 
 export const LiveBoardOperationSchema = Type.Union([
   operation('createShapes', { shapes: Shapes }),
   operation('updateShapes', { shapes: Shapes }),
-  operation('deleteShapes', { shapeIds: Type.Array(StableId, { minItems: 1, uniqueItems: true }) }),
+  operation('deleteShapes', {
+    shapeIds: Type.Array(StableId, {
+      minItems: 1,
+      maxItems: LIVE_BOARD_EDIT_LIMIT,
+      uniqueItems: true,
+    }),
+  }),
   operation('connect', { connectorId: StableId, fromShapeId: StableId, toShapeId: StableId }),
 ]);
 

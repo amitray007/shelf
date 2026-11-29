@@ -10,7 +10,15 @@ interface DataFrame {
   action: 'commit' | 'discard' | object;
 }
 
-type Incoming = DataFrame | { type: 'data'; data: DataFrame[] } | { type: 'other' };
+interface PatchFrame {
+  type: 'patch' | 'connect';
+  serverClock: number;
+}
+type Incoming =
+  | DataFrame
+  | PatchFrame
+  | { type: 'data'; data: (DataFrame | PatchFrame)[] }
+  | { type: 'other' };
 type Outgoing = object & { type?: string; clientClock?: number; diff?: unknown };
 
 // The pinned SDK exports its reconnecting adapter at runtime, but omits it from its public types.
@@ -134,6 +142,51 @@ export class BoardSocket extends ClientWebSocketAdapter {
 }
 
 type SaveState = Pick<LiveSyncState, 'save' | 'lostEdits'>;
+
+export function trackBoardAssetCommits() {
+  let visibleClock = 0;
+  let committedClock = -1;
+  const waiting = new Map<number, { promise: Promise<boolean>; finish(ready: boolean): void }>();
+  return {
+    receive(frame: Incoming) {
+      for (const event of frame.type === 'data' ? frame.data : [frame]) {
+        if (event.type === 'connect') {
+          visibleClock = event.serverClock;
+          committedClock = -1;
+        } else if (event.type === 'patch') visibleClock = event.serverClock;
+      }
+    },
+    saved(data: unknown) {
+      if (
+        typeof data !== 'object' ||
+        data === null ||
+        !('type' in data) ||
+        data.type !== 'saved' ||
+        !('documentClock' in data) ||
+        typeof data.documentClock !== 'number' ||
+        !Number.isSafeInteger(data.documentClock)
+      )
+        return;
+      committedClock = Math.max(committedClock, data.documentClock);
+      for (const [clock, pending] of waiting) if (clock <= committedClock) pending.finish(true);
+    },
+    ready(): boolean | Promise<boolean> {
+      const clock = visibleClock;
+      if (clock <= committedClock) return true;
+      const pending = waiting.get(clock);
+      if (pending !== undefined) return pending.promise;
+      const result = Promise.withResolvers<boolean>();
+      const timer = setTimeout(() => finish(false), 5_500);
+      function finish(ready: boolean) {
+        clearTimeout(timer);
+        waiting.delete(clock);
+        result.resolve(ready);
+      }
+      waiting.set(clock, { promise: result.promise, finish });
+      return result.promise;
+    },
+  };
+}
 
 export function trackBoardSaves(onChange: (state: SaveState) => void) {
   const pending = new Map<number, number | null>();

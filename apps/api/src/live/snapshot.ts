@@ -1,5 +1,6 @@
 import type { ContentReader, LiveRepositories, LiveSnapshotSource } from '@shelf/core';
-import { readDataDashboard } from '@shelf/core/live/data';
+import { dataTileSlot, readDataDashboard } from '@shelf/core/live/data';
+import { sheetModel } from '@shelf/core/live/sheets';
 import { slideChartSlots } from '@shelf/core/live/slides';
 import { replayYjsState } from '@shelf/core/live/yjs';
 import * as Y from 'yjs';
@@ -62,14 +63,14 @@ function slidesProjection(doc: Y.Doc) {
 function slotNames(projection: ReturnType<typeof readDataDashboard> | { content?: unknown[] }) {
   return new Set(
     'tiles' in projection
-      ? Object.values(projection.tiles).map((tile) => tile.slot)
+      ? Object.values(projection.tiles).flatMap((tile) => dataTileSlot(tile) ?? [])
       : slideChartSlots(projection.content ?? []),
   );
 }
 
 export async function committedSlotNames(
   repository: Pick<LiveRepositories, 'readState'>,
-  settings: { artifactId: string; epoch: number; liveType: 'data' | 'slides' | 'doc' },
+  settings: { artifactId: string; epoch: number; liveType: 'data' | 'slides' | 'doc' | 'sheet' },
 ): Promise<ReadonlySet<string> | undefined> {
   const stored = await repository.readState(settings.artifactId);
   if (stored?.state.epoch !== settings.epoch) return undefined;
@@ -78,6 +79,8 @@ export async function committedSlotNames(
     replayYjsState(doc, stored);
     if (settings.liveType === 'data') return slotNames(readDataDashboard(doc));
     if (settings.liveType === 'slides') return slotNames(slidesProjection(doc));
+    if (settings.liveType === 'sheet')
+      return new Set([...sheetModel(doc).bindings.values()].map(({ slot }) => slot));
     return slotNames(readDoc(doc).toJSON() as { content?: unknown[] });
   } finally {
     doc.destroy();

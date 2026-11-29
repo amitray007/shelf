@@ -336,6 +336,10 @@ objects with `slotName`, `schema`, `mode` (`replace` or `append`), and optional 
 `retainVersions`. Use `--from` with a Markdown file for a doc or slide deck, or with a CSV or XLSX
 file for a sheet.
 
+XLSX imports accept up to 10 MiB before base64 encoding. The encoded workbook and its JSON
+fields must fit within the create request limit of 13,981,016 bytes plus 1 MiB.
+Markdown imports reject external image URLs.
+
 | Type | Read formats | Export formats |
 | --- | --- | --- |
 | `doc` | `json`, `markdown` | `markdown`, `docx` |
@@ -353,6 +357,8 @@ Use `--overwrite` to replace a file.
 Pass a JSON array of operations to `--ops`. Set `--type` to the artifact type. The default is `doc`.
 Use stable IDs from a read. Use `null` for the first position in a document or deck.
 Sheet cell addresses use A1 notation. Sheet row and column deletion is reserved for a later release.
+Each board edit accepts up to 500 operations and 500 total shape changes. A connector counts as
+one shape change.
 
 | Type | Operation example |
 | --- | --- |
@@ -398,6 +404,7 @@ contributors and ordered steps. Restore loads the sealed state into a new live e
 
 Create, edit, checkpoint, lock, unlock, restore, and slot declaration require `live.edit`.
 Push requires `live.push` or `live.edit`. Read, export, and history require `revision.read`.
+A lock blocks new pushes from browser sessions. Agent credentials can still push.
 
 | Live error (exit `5`) | Meaning |
 | --- | --- |

@@ -45,6 +45,7 @@ describe('slide schema', () => {
     const fields = new Set(['revenue']);
     const spec = { mark: 'bar', encoding: { y: { field: 'revenue', type: 'quantitative' } } };
     expect(validateSlideChart(spec, fields)).toBe(true);
+    expect(validateSlideChart(Object.create(spec), fields)).toBe(false);
     expect(validateSlideChart(spec, new Set(['cost']))).toBe(false);
     expect(
       validateSlideChart({ ...spec, data: { url: 'https://example.test/data.json' } }, fields),

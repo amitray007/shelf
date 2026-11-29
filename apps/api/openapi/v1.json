@@ -10007,31 +10007,46 @@
                     "pattern": "\\S"
                   },
                   "importContent": {
-                    "type": "object",
-                    "required": ["format", "content"],
-                    "properties": {
-                      "format": {
-                        "anyOf": [
-                          {
-                            "type": "string",
-                            "enum": ["markdown"]
+                    "anyOf": [
+                      {
+                        "type": "object",
+                        "required": ["format", "content"],
+                        "properties": {
+                          "format": {
+                            "anyOf": [
+                              {
+                                "type": "string",
+                                "enum": ["markdown"]
+                              },
+                              {
+                                "type": "string",
+                                "enum": ["csv"]
+                              }
+                            ]
                           },
-                          {
+                          "content": {
                             "type": "string",
-                            "enum": ["csv"]
-                          },
-                          {
+                            "maxLength": 10485760
+                          }
+                        },
+                        "additionalProperties": false
+                      },
+                      {
+                        "type": "object",
+                        "required": ["format", "content"],
+                        "properties": {
+                          "format": {
                             "type": "string",
                             "enum": ["xlsx"]
+                          },
+                          "content": {
+                            "type": "string",
+                            "maxLength": 13981016
                           }
-                        ]
-                      },
-                      "content": {
-                        "type": "string",
-                        "maxLength": 10485760
+                        },
+                        "additionalProperties": false
                       }
-                    },
-                    "additionalProperties": false
+                    ]
                   },
                   "slots": {
                     "type": "array",
@@ -14526,7 +14541,8 @@
                                     },
                                     "additionalProperties": false
                                   },
-                                  "minItems": 1
+                                  "minItems": 1,
+                                  "maxItems": 500
                                 }
                               },
                               "additionalProperties": false
@@ -14557,7 +14573,8 @@
                                     },
                                     "additionalProperties": false
                                   },
-                                  "minItems": 1
+                                  "minItems": 1,
+                                  "maxItems": 500
                                 }
                               },
                               "additionalProperties": false
@@ -14578,6 +14595,7 @@
                                     "maxLength": 128
                                   },
                                   "minItems": 1,
+                                  "maxItems": 500,
                                   "uniqueItems": true
                                 }
                               },
@@ -14611,7 +14629,8 @@
                             }
                           ]
                         },
-                        "minItems": 1
+                        "minItems": 1,
+                        "maxItems": 500
                       },
                       "status": {
                         "type": "string",

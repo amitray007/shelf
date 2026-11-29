@@ -6,8 +6,11 @@ import {
   applyDataOperation,
   dataColumns,
   dataMaps,
+  dataTileProblem,
+  dataTileSlot,
   type DataPosition,
   type DataTile,
+  validDataPosition,
 } from '@shelf/core/live/data';
 import { useEffect, useEffectEvent, useState } from 'react';
 import { createRoot } from 'react-dom/client';
@@ -41,9 +44,9 @@ interface DashboardProps {
   editable: boolean;
 }
 
-function nextPosition(tile: DataTile, placements: readonly DataPosition[]): DataPosition {
-  const w = tile.type === 'kpi' ? 3 : 6;
-  const h = tile.type === 'kpi' || tile.type === 'text' ? 4 : 6;
+function nextPosition(type: DataTile['type'] | undefined, placements: readonly DataPosition[]): DataPosition {
+  const w = type === 'kpi' ? 3 : 6;
+  const h = type === 'kpi' || type === 'text' ? 4 : 6;
   const next = { x: 0, y: Number.POSITIVE_INFINITY, w, h };
   for (let x = 0; x <= dataColumns - w; x++) {
     const y = placements.reduce(
@@ -70,17 +73,17 @@ function Dashboard({ artifactId, source, document, provider, editable }: Dashboa
   }, [document]);
 
   const entries = [...tiles].sort(([first], [second]) => first.localeCompare(second));
-  const names = [...new Set(entries.map(([, tile]) => tile.slot))].sort();
+  const names = [...new Set(entries.flatMap(([, tile]) => dataTileSlot(tile) ?? []))].sort();
   const slots = useSlots(source, artifactId, names, provider);
   const draftSlot = editing?.slot;
   const draftNames =
     draftSlot && /^[A-Za-z0-9][A-Za-z0-9_-]{0,127}$/u.test(draftSlot) ? [draftSlot] : [];
   const draft = useSlots(source, artifactId, draftNames, provider);
-  const occupied = [...layout.values()];
+  const occupied = [...layout.values()].filter(validDataPosition);
   const placements = entries.map(([id, tile]) => {
     const stored = layout.get(id);
-    const position = stored ?? nextPosition(tile, occupied);
-    if (stored === undefined) occupied.push(position);
+    const position = validDataPosition(stored) ? stored : nextPosition(tile?.type, occupied);
+    if (position !== stored) occupied.push(position);
     return { i: id, ...position, maxH: 40, minH: 3, minW: 3 };
   });
 
@@ -103,7 +106,7 @@ function Dashboard({ artifactId, source, document, provider, editable }: Dashboa
       if (insertion) {
         applyDataOperation(document, {
           op: 'setLayout',
-          layout: { [id]: { ...nextPosition(tile, placements) } },
+          layout: { [id]: { ...nextPosition(tile.type, placements) } },
         });
       }
     });
@@ -115,11 +118,13 @@ function Dashboard({ artifactId, source, document, provider, editable }: Dashboa
     .map((position) => {
       const id = position.i;
       const tile = tiles.get(id);
-      if (tile === undefined) return null;
-      const slot = slots.get(tile.slot);
+      if (!tiles.has(id)) return null;
+      const slotName = dataTileSlot(tile);
+      const slot = slotName === undefined ? undefined : slots.get(slotName);
+      const title = typeof tile?.title === 'string' && tile.title.trim() ? tile.title : 'Invalid tile';
       return (
         <div key={id} className="data-grid-item" data-wide={position.w >= dataColumns / 2}>
-          <section className="data-tile" aria-label={tile.title}>
+          <section className="data-tile" aria-label={title}>
             <header className="data-tile-header">
               {editable && desktop && (
                 <span className="data-tile-grip" aria-hidden="true">
@@ -127,24 +132,26 @@ function Dashboard({ artifactId, source, document, provider, editable }: Dashboa
                 </span>
               )}
               <div className="data-tile-heading">
-                <h2>{tile.title}</h2>
+                <h2>{title}</h2>
                 <div className="data-tile-meta">
-                  <span>{tile.slot}</span>
+                  <span>{slotName}</span>
                   <Freshness createdAt={slot?.state === 'ready' ? slot.data.createdAt : null} />
                 </div>
               </div>
               {editable && (
                 <div className="data-tile-actions data-tile-controls">
+                  {slotName !== undefined && dataTileProblem(tile) === undefined && (
+                    <Button
+                      aria-label={`Edit ${title}`}
+                      icon={<PencilSimpleIcon />}
+                      onClick={() => setEditing({ id, slot: slotName })}
+                      shape="square"
+                      size="sm"
+                      variant="secondary"
+                    />
+                  )}
                   <Button
-                    aria-label={`Edit ${tile.title}`}
-                    icon={<PencilSimpleIcon />}
-                    onClick={() => setEditing({ id, slot: tile.slot })}
-                    shape="square"
-                    size="sm"
-                    variant="secondary"
-                  />
-                  <Button
-                    aria-label={`Remove ${tile.title}`}
+                    aria-label={`Remove ${title}`}
                     icon={<TrashIcon />}
                     onClick={() => applyDataOperation(document, { op: 'deleteTile', tileId: id })}
                     shape="square"
@@ -154,8 +161,8 @@ function Dashboard({ artifactId, source, document, provider, editable }: Dashboa
                 </div>
               )}
             </header>
-            <div className="data-tile-body" data-tile-type={tile.type}>
-              <TileBody tile={tile} slot={slot} />
+            <div className="data-tile-body" data-tile-type={typeof tile?.type === 'string' ? tile.type : undefined}>
+              <TileBody tile={tile} slot={slot} sealed={source.kind === 'sealed'} />
             </div>
           </section>
         </div>
@@ -178,7 +185,7 @@ function Dashboard({ artifactId, source, document, provider, editable }: Dashboa
       {editable && editing !== undefined && (
         <TileForm
           key={editing.id}
-          tile={tiles.get(editing.id)}
+          tile={dataTileProblem(tiles.get(editing.id)) === undefined ? tiles.get(editing.id) : undefined}
           slot={draft.get(editing.slot)}
           onSlot={(slot) => setEditing({ ...editing, slot })}
           onClose={() => setEditing(undefined)}

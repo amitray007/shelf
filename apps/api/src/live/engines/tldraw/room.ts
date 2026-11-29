@@ -93,6 +93,7 @@ export class BoardRoom {
   #dirtyTimer: NodeJS.Timeout | undefined;
   #idleTimer: NodeJS.Timeout | undefined;
   #sequence: number;
+  #committedClock: number;
   #closed = false;
   #draining = false;
 
@@ -105,6 +106,7 @@ export class BoardRoom {
     this.#storage = new InMemorySyncStorage<TLRecord>({
       snapshot: decodeBoardSnapshot(state.state),
     });
+    this.#committedClock = this.#storage.getClock();
     this.#room = new TLSocketRoom({
       storage: this.#storage,
       schema: boardSchema,
@@ -220,6 +222,7 @@ export class BoardRoom {
     signal.addEventListener('abort', disconnect, { once: true });
     socket.on('message', receive);
     receive(first.data, first.binary);
+    if (peer.actorId === undefined) this.#room.sendCustomMessage(sessionId, this.#saveMessage());
     if (this.#agentPresence !== undefined)
       this.#room.sendCustomMessage(sessionId, this.#agentPresence);
   }
@@ -333,13 +336,18 @@ export class BoardRoom {
 
   #saved(update: CommittedLiveUpdate, clock: number): void {
     this.#sequence = update.sequence;
-    this.#broadcast({
+    this.#committedClock = clock;
+    this.#broadcast(this.#saveMessage());
+    void this.#dependencies.grouping.onCommittedUpdate(update).catch(this.#dependencies.onError);
+  }
+
+  #saveMessage() {
+    return {
       type: 'saved',
       epoch: this.epoch,
-      sequence: update.sequence,
-      documentClock: clock,
-    });
-    void this.#dependencies.grouping.onCommittedUpdate(update).catch(this.#dependencies.onError);
+      sequence: this.#sequence,
+      documentClock: this.#committedClock,
+    };
   }
 
   #broadcast(data: object): void {

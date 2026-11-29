@@ -12,12 +12,14 @@ import { prosemirrorToYDoc } from '@tiptap/y-tiptap';
 import * as Y from 'yjs';
 
 import { docSchema } from './doc.js';
+import { invalidSlot } from '../slots.js';
 
 const extensions = liveDocExtensions();
 const markdown = new MarkdownManager({ extensions });
 const slidesExtensions = liveSlidesExtensions();
 const slidesSchema = liveSlidesSchema();
 const maxMarkdownBytes = 256 * 1024;
+const markdownOrigin = 'https://shelf.invalid';
 
 function invalid(message: string) {
   return new ShelfCoreError('INVALID_REQUEST', message, { retryable: false });
@@ -46,7 +48,19 @@ export function importMarkdown(type: 'doc' | 'slides', content: string): Uint8Ar
     markdown.instance.walkTokens(tokens, (token) => {
       if (token.type === 'html') throw invalid('Markdown imports cannot contain raw HTML.');
       if ((token.type === 'link' || token.type === 'image') && typeof token.href === 'string') {
-        const url = new URL(token.href, 'https://shelf.invalid/');
+        const url = new URL(token.href, markdownOrigin);
+        // Relative paths follow both base origins, including when an external URL names the first host.
+        const alternateOrigin = 'http://alternate.invalid';
+        if (
+          token.type === 'image' &&
+          (url.origin !== markdownOrigin ||
+            new URL(token.href, alternateOrigin).origin !== alternateOrigin)
+        )
+          throw invalidSlot(
+            'Markdown imports cannot contain external images.',
+            'importContent/content',
+            'remove the external image or use a relative image path',
+          );
         if (
           url.protocol !== 'https:' &&
           url.protocol !== 'http:' &&

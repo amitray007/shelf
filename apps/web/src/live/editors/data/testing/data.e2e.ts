@@ -259,6 +259,24 @@ test('push redraws Latest, sealed pin survives eviction, invalid push keeps the 
     await expectChartFits(latest);
     await expect(latest.locator('.data-grid-stack')).toBeVisible();
     await pinned.screenshot({ path: join(reportDir, `${testInfo.project.name}-pinned.png`) });
+    await pinned.route(
+      (url) => url.pathname.endsWith('/content/preview') && url.searchParams.get('path') === 'content.json',
+      async (route) => {
+        const response = await route.fetch();
+        const snapshot = await response.json();
+        snapshot.tiles.broken = { type: 'table', title: 'Bad table', slot: 'revenue', columns: null };
+        snapshot.tiles.missing = null;
+        await route.fulfill({ response, json: snapshot });
+      },
+    );
+    await pinned.reload();
+    await expect(pinned.getByRole('region', { name: 'Bad table' })).toContainText(
+      'Select one or more declared slot columns.',
+    );
+    await expect(pinned.getByRole('region', { name: 'Invalid tile' })).toContainText(
+      'Enter a title and a declared slot name.',
+    );
+    await expect(metric(pinned).locator('.data-kpi')).toHaveText('43');
     const phone = await browser.newContext({
       storageState: await page.context().storageState(),
       viewport: { width: 390, height: 844 },

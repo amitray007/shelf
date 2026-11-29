@@ -23,6 +23,7 @@ import {
   createUserId,
   InstancePresenceRecordType,
   PageRecordType,
+  type TLRecord,
   UserRecordType,
 } from '@tldraw/tlschema';
 import { Pool } from 'pg';
@@ -39,6 +40,7 @@ import {
   emptyBoardSnapshot,
 } from '../src/live/engines/tldraw/index.js';
 import { boardSchema, decodeBoardSnapshot } from '../src/live/engines/tldraw/snapshot.js';
+import { stageOperations, validateOperations } from '../src/live/engines/tldraw/operations.js';
 import { checkBoardCrashRecovery } from './fixtures/board-crash-check.js';
 import { connectHeadlessBoardPeer } from './fixtures/board-headless-peer.js';
 
@@ -60,6 +62,51 @@ const page = PageRecordType.create({
   id: PageRecordType.createId('page2'),
   name: 'Second page',
   index: 'a2' as never,
+});
+
+it('allocates sibling indexes for 500 shapes with one record scan', () => {
+  const records = new Map<string, TLRecord>([[page.id, page]]);
+  const values = vi.fn(() => records.values());
+  const transaction = {
+    get: (id: string) => records.get(id),
+    set: (id: string, record: TLRecord) => {
+      records.set(id, record);
+    },
+    delete: (id: string) => {
+      records.delete(id);
+    },
+    values,
+  };
+  stageOperations(transaction, [
+    {
+      op: 'createShapes',
+      shapes: Array.from({ length: 500 }, (_, index) => ({
+        shapeId: `shape-${index}`,
+        shape: { type: 'group', props: {} },
+      })),
+    },
+  ]);
+  expect(values).toHaveBeenCalledTimes(1);
+  const shapes = [...records.values()].filter((record) => record.typeName === 'shape');
+  expect(shapes).toHaveLength(500);
+  expect(shapes.every((shape) => shape.parentId === page.id)).toBe(true);
+  const indexes = shapes.map((shape) => shape.index);
+  expect(indexes).toEqual(indexes.toSorted());
+  expect(new Set(indexes).size).toBe(500);
+});
+
+it('caps board operation count and shape changes across operations', () => {
+  const shape = { shapeId: 'shape', shape: { x: 1 } };
+  const operation = { op: 'updateShapes', shapes: [shape] } as const;
+  expect(() =>
+    validateOperations(Array.from({ length: 501 }, () => ({ ...operation, shapes: [shape] }))),
+  ).toThrow(expect.objectContaining({ code: 'INVALID_REQUEST' }));
+  expect(() =>
+    validateOperations([
+      { ...operation, shapes: Array.from({ length: 500 }, () => shape) },
+      { ...operation, shapes: [shape] },
+    ]),
+  ).toThrow(expect.objectContaining({ code: 'INVALID_REQUEST' }));
 });
 
 interface Event {
@@ -545,6 +592,32 @@ describePostgres('tldraw board gateway on PostgreSQL', () => {
         });
       expect((await upload('viewer')).statusCode).toBe(403);
       const beforeUpload = (await store.inventory()).sealed.length;
+      const transact = repositories.transaction.bind(repositories);
+      const transaction = vi.spyOn(repositories, 'transaction');
+      const writeFailed = new Error('Write failed.');
+      const directRegistration = vi.spyOn(repositories, 'registerLiveAsset');
+      directRegistration.mockRejectedValueOnce(writeFailed);
+      transaction.mockImplementationOnce((id, work, options) =>
+        transact(
+          id,
+          (tx) =>
+            work({
+              ...tx,
+              registerLiveAsset: vi.fn().mockRejectedValue(writeFailed),
+            }),
+          options,
+        ),
+      );
+      expect((await upload('owner')).statusCode).toBe(500);
+      expect((await store.inventory()).sealed).toHaveLength(beforeUpload);
+      directRegistration.mockRestore();
+      transaction.mockImplementationOnce(async (id, work, options) => {
+        await transact(id, work, options);
+        throw new Error('Commit acknowledgement lost.');
+      });
+      expect((await upload('owner')).statusCode).toBe(500);
+      expect((await store.inventory()).sealed).toHaveLength(beforeUpload + 1);
+      transaction.mockRestore();
       const [uploaded, duplicate] = await Promise.all([upload('owner'), upload('owner')]);
       expect(uploaded.statusCode, uploaded.body).toBe(201);
       expect(duplicate.statusCode, duplicate.body).toBe(201);

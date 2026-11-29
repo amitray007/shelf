@@ -1,4 +1,8 @@
-import { type LiveBoardOperation, LiveBoardOperationSchema } from '@shelf/contracts';
+import {
+  LIVE_BOARD_EDIT_LIMIT,
+  type LiveBoardOperation,
+  LiveBoardOperationSchema,
+} from '@shelf/contracts';
 import { ShelfCoreError } from '@shelf/core';
 import type { TLSyncStorageTransaction } from '@tldraw/sync-core';
 import {
@@ -8,6 +12,7 @@ import {
   isShape,
   toRichText,
   type TLArrowShape,
+  type TLPageId,
   type TLRecord,
   type TLShape,
   type TLShapeId,
@@ -39,10 +44,30 @@ function invalidShape(): ShelfCoreError {
 export function validateOperations(operations: readonly LiveBoardOperation[]): void {
   if (
     operations.length === 0 ||
+    operations.length > LIVE_BOARD_EDIT_LIMIT ||
     operations.some((op) => !Value.Check(LiveBoardOperationSchema, op))
   ) {
     throw new ShelfCoreError('INVALID_REQUEST', 'Invalid board operations.', { retryable: false });
   }
+  let shapes = 0;
+  for (const operation of operations) {
+    switch (operation.op) {
+      case 'connect':
+        shapes++;
+        break;
+      case 'deleteShapes':
+        shapes += operation.shapeIds.length;
+        break;
+      default:
+        shapes += operation.shapes.length;
+    }
+  }
+  if (shapes > LIVE_BOARD_EDIT_LIMIT)
+    throw new ShelfCoreError(
+      'INVALID_REQUEST',
+      `A board edit may contain up to ${LIVE_BOARD_EDIT_LIMIT} shape changes.`,
+      { retryable: false },
+    );
 }
 
 function shapeId(id: string): TLShapeId {
@@ -55,14 +80,23 @@ function requireShape(tx: Transaction, id: TLShapeId): TLShape {
   return shape;
 }
 
-function nextIndex(tx: Transaction, parentId: TLShape['parentId']) {
-  const last = Array.from(tx.values())
-    .filter(isShape)
-    .filter((shape) => shape.parentId === parentId)
-    .map(({ index }) => index)
-    .sort()
-    .at(-1);
-  return getIndexAbove(last);
+function shapeOrder(tx: Transaction) {
+  const tails = new Map<TLShape['parentId'], TLShape['index']>();
+  let page: TLPageId | undefined;
+  function track({ parentId, index }: TLShape) {
+    const tail = tails.get(parentId);
+    if (tail === undefined || index > tail) tails.set(parentId, index);
+  }
+  for (const record of tx.values()) {
+    if (record.typeName === 'page') page ??= record.id;
+    if (isShape(record)) track(record);
+  }
+  return {
+    page,
+    track,
+    // Keep indexes allocated during this edit even when an earlier sibling moves away.
+    nextIndex: (parentId: TLShape['parentId']) => getIndexAbove(tails.get(parentId)),
+  };
 }
 
 function pagePosition(tx: Transaction, shape: TLShape) {
@@ -90,11 +124,14 @@ function putShape(tx: Transaction, shape: TLShape): void {
   }
 }
 
-function createShape(tx: Transaction, { shapeId: id, shape }: ShapeInput): void {
+function createShape(
+  tx: Transaction,
+  { shapeId: id, shape }: ShapeInput,
+  order: ReturnType<typeof shapeOrder>,
+): void {
   const key = shapeId(id);
   if (tx.get(key) !== undefined) throw boardConflict('The shape already exists.');
-  const parentId =
-    shape.parentId ?? Array.from(tx.values()).find((record) => record.typeName === 'page')?.id;
+  const parentId = shape.parentId ?? order.page;
   if (typeof parentId !== 'string') throw invalidShape();
   putShape(tx, {
     x: 0,
@@ -103,7 +140,7 @@ function createShape(tx: Transaction, { shapeId: id, shape }: ShapeInput): void 
     opacity: 1,
     isLocked: false,
     meta: {},
-    index: nextIndex(tx, parentId as TLShape['parentId']),
+    index: order.nextIndex(parentId as TLShape['parentId']),
     ...shape,
     id: key,
     typeName: 'shape',
@@ -147,7 +184,11 @@ function deleteShapes(tx: Transaction, ids: readonly string[]): void {
   }
 }
 
-function connect(tx: Transaction, operation: Extract<LiveBoardOperation, { op: 'connect' }>): void {
+function connect(
+  tx: Transaction,
+  operation: Extract<LiveBoardOperation, { op: 'connect' }>,
+  order: ReturnType<typeof shapeOrder>,
+): void {
   const from = requireShape(tx, shapeId(operation.fromShapeId));
   const to = requireShape(tx, shapeId(operation.toShapeId));
   const start = pagePosition(tx, from);
@@ -174,10 +215,14 @@ function connect(tx: Transaction, operation: Extract<LiveBoardOperation, { op: '
     scale: 1,
     elbowMidPoint: 0.5,
   };
-  createShape(tx, {
-    shapeId: key,
-    shape: { type: 'arrow', parentId: start.pageId, x: start.x, y: start.y, props },
-  });
+  createShape(
+    tx,
+    {
+      shapeId: key,
+      shape: { type: 'arrow', parentId: start.pageId, x: start.x, y: start.y, props },
+    },
+    order,
+  );
   for (const [terminal, target] of [
     ['start', from],
     ['end', to],
@@ -207,12 +252,13 @@ function connect(tx: Transaction, operation: Extract<LiveBoardOperation, { op: '
 function applyOperations(
   tx: Transaction,
   operations: readonly LiveBoardOperation[],
+  order: ReturnType<typeof shapeOrder>,
   move?: (position: ReturnType<typeof pagePosition>) => void,
 ): void {
   for (const operation of operations) {
     switch (operation.op) {
       case 'createShapes':
-        for (const shape of operation.shapes) createShape(tx, shape);
+        for (const shape of operation.shapes) createShape(tx, shape, order);
         break;
       case 'updateShapes':
         for (const shape of operation.shapes) updateShape(tx, shape);
@@ -225,7 +271,7 @@ function applyOperations(
         deleteShapes(tx, operation.shapeIds);
         break;
       case 'connect':
-        connect(tx, operation);
+        connect(tx, operation, order);
         break;
       // no default
     }
@@ -238,13 +284,17 @@ export function stageOperations(
   move?: (position: ReturnType<typeof pagePosition>) => void,
 ): (target: Transaction) => void {
   const mutations: ((target: Transaction) => void)[] = [];
+  const order = shapeOrder(tx);
   applyOperations(
     {
       get: tx.get.bind(tx),
       values: tx.values.bind(tx),
       set(id, record) {
         tx.set(id, record);
-        if (move !== undefined && isShape(record)) move(pagePosition(tx, record));
+        if (isShape(record)) {
+          order.track(record);
+          move?.(pagePosition(tx, record));
+        }
         mutations.push((target) => target.set(id, record));
       },
       delete(id) {
@@ -253,6 +303,7 @@ export function stageOperations(
       },
     },
     operations,
+    order,
     move,
   );
   return (target) => {

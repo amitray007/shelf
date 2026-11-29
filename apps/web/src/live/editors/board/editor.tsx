@@ -5,7 +5,7 @@ import { createRoot } from 'react-dom/client';
 import { atom, DEFAULT_THEME, Tldraw, useValue, type Editor, type TLComponents } from 'tldraw';
 
 import { readShelfDesignTokens, tldrawTheme } from '../../../design/tokens.js';
-import { BoardSocket, trackBoardSaves } from '../../connection/board.js';
+import { BoardSocket, trackBoardAssetCommits, trackBoardSaves } from '../../connection/board.js';
 import type {
   LiveEditorModule,
   LiveEditorProps,
@@ -47,25 +47,35 @@ function BoardSession({
   });
   const edit = permission === 'edit' && source.kind === 'member';
   const tracker = useMemo(() => trackBoardSaves(setSaveState), []);
-  const assets = useMemo(() => boardAssets(artifactId, source), [artifactId, source]);
+  const assetCommits = useMemo(() => trackBoardAssetCommits(), []);
+  const assets = useMemo(
+    () => boardAssets(artifactId, source, assetCommits.ready),
+    [artifactId, source, assetCommits],
+  );
   const connect = useMemo(
     () => () =>
       new BoardSocket({
         source,
         artifactId,
         edit,
-        onFrame: tracker.receive,
+        onFrame(frame) {
+          tracker.receive(frame);
+          if (source.kind !== 'member') assetCommits.receive(frame);
+        },
         onPush: tracker.sent,
         onDisconnect: tracker.disconnected,
         onEpochChanged: () => onRestore(tracker.lostEdits()),
       }),
-    [artifactId, edit, onRestore, source, tracker],
+    [artifactId, assetCommits, edit, onRestore, source, tracker],
   );
   const store = useSync({
     connect,
     assets,
     users,
-    onCustomMessageReceived: tracker.saved,
+    onCustomMessageReceived(message) {
+      tracker.saved(message);
+      assetCommits.saved(message);
+    },
     ...(edit ? {} : { getUserPresence: noPresence }),
   });
   const shelf = useMemo(() => tldrawTheme(readShelfDesignTokens()), []);

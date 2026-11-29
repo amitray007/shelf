@@ -41,7 +41,9 @@ export function slotFields(schema: Record<string, unknown>): Set<string> {
 }
 
 function record(value: unknown): value is Record<string, unknown> {
-  return typeof value === 'object' && value !== null && !Array.isArray(value);
+  if (typeof value !== 'object' || value === null || Array.isArray(value)) return false;
+  const prototype: unknown = Object.getPrototypeOf(value);
+  return prototype === null || prototype === Object.prototype;
 }
 
 const reservedIds = new Set(Object.getOwnPropertyNames(Object.prototype));
@@ -49,14 +51,20 @@ export function validTileId(id: string): boolean {
   return id.length > 0 && id.length <= 128 && !reservedIds.has(id);
 }
 
-export function dataTileProblem(tile: unknown, fields: ReadonlySet<string>): string | undefined {
+export function dataTileSlot(tile: unknown): string | undefined {
+  const slot = record(tile) ? tile.slot : undefined;
+  return typeof slot === 'string' && /^[A-Za-z0-9][A-Za-z0-9_-]{0,127}$/u.test(slot)
+    ? slot
+    : undefined;
+}
+
+export function dataTileProblem(tile: unknown, fields?: ReadonlySet<string>): string | undefined {
   if (
     !record(tile) ||
     typeof tile.title !== 'string' ||
     tile.title.trim().length === 0 ||
     tile.title.length > 160 ||
-    typeof tile.slot !== 'string' ||
-    !/^[A-Za-z0-9][A-Za-z0-9_-]{0,127}$/u.test(tile.slot)
+    dataTileSlot(tile) === undefined
   )
     return 'Enter a title and a declared slot name.';
   const base = new Set(['type', 'title', 'slot']);
@@ -73,7 +81,8 @@ export function dataTileProblem(tile: unknown, fields: ReadonlySet<string>): str
         only('field', 'aggregate') &&
         typeof tile.field === 'string' &&
         (tile.aggregate === 'count' ||
-          ((tile.aggregate === 'latest' || tile.aggregate === 'sum') && fields.has(tile.field)))
+          ((tile.aggregate === 'latest' || tile.aggregate === 'sum') &&
+            (fields === undefined || fields.has(tile.field))))
       )
         return;
       return 'Select a declared field and a KPI calculation.';
@@ -83,7 +92,9 @@ export function dataTileProblem(tile: unknown, fields: ReadonlySet<string>): str
         Array.isArray(tile.columns) &&
         tile.columns.length > 0 &&
         new Set(tile.columns).size === tile.columns.length &&
-        tile.columns.every((field) => typeof field === 'string' && fields.has(field))
+        tile.columns.every(
+          (field) => typeof field === 'string' && (fields === undefined || fields.has(field)),
+        )
       )
         return;
       return 'Select one or more declared slot columns.';
