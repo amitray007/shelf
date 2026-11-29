@@ -5,11 +5,13 @@ import { ReviewTime } from '../components/review/comment-card.js';
 
 type HistoryActor = Pick<RevisionGroup['steps'][number], 'actorId' | 'displayName' | 'kind'>;
 
-function ActorName({ displayName, kind }: HistoryActor) {
+function ActorName({ actorId, displayName, kind }: HistoryActor) {
+  const name = displayName?.trim();
+  const fallback = kind === 'agent' ? 'Agent' : 'Unknown editor';
   return (
     <span className="live-history-actor">
       {kind === 'agent' && <RobotIcon aria-label="Agent" size={14} />}
-      <span>{displayName ?? (kind === 'agent' ? 'Agent' : 'Unknown editor')}</span>
+      <span>{name && name !== actorId ? name : fallback}</span>
     </span>
   );
 }

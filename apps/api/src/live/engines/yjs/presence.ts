@@ -63,7 +63,7 @@ export function stampYjsAwareness(
       states.delete(id);
       continue;
     }
-    const kind = context.agent === undefined ? 'human' : 'agent';
+    const kind = context.claims.authority.kind === 'access-credential' ? 'agent' : 'human';
     const name = context.name;
     const status = context.agent?.input.status.slice(0, 128);
     const cursor = cursorPosition(state.cursor);

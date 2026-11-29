@@ -64,6 +64,7 @@ function actor(actorId) {
     kind: actorId === 'agent' ? 'access-credential' : 'human-session',
     id: actorId,
     actorId,
+    displayName: actorId === 'owner' ? 'Board owner' : 'Board collaborator',
     installationId: scope.installationId,
     async isActive() {
       return true;
@@ -301,19 +302,19 @@ describeBrowser(skipReason ?? 'Live board canvas on PostgreSQL', () => {
       }
 
       const presence = (page) => page.getByRole('list', { name: 'Present collaborators' });
-      await browserExpect(presence(first)).toContainText('collaborator');
-      await browserExpect(presence(second)).toContainText('owner');
-      await browserExpect(presence(visitor)).toContainText('owner');
-      await browserExpect(presence(visitor)).toContainText('collaborator');
+      await browserExpect(presence(first)).toContainText('Board collaborator');
+      await browserExpect(presence(second)).toContainText('Board owner');
+      await browserExpect(presence(visitor)).toContainText('Board owner');
+      await browserExpect(presence(visitor)).toContainText('Board collaborator');
 
       await first.mouse.move(420, 320);
       await second.mouse.move(560, 320);
       const humanTag = (page, name) => page.locator('.tl-nametag').filter({ hasText: name });
-      await browserExpect(humanTag(first, 'collaborator')).toHaveAttribute(
+      await browserExpect(humanTag(first, 'Board collaborator')).toHaveAttribute(
         'style',
         /background-color: var\(--warning\)/,
       );
-      await browserExpect(humanTag(second, 'owner')).toHaveAttribute(
+      await browserExpect(humanTag(second, 'Board owner')).toHaveAttribute(
         'style',
         /background-color: var\(--action-ink\)/,
       );

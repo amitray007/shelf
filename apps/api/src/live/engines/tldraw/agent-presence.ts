@@ -21,6 +21,7 @@ export async function connectHeadlessBoardPeer(
   origin: string,
   proof: { artifactId: string; engine: 'tldraw'; ticket: string },
   actorId: string,
+  displayName: string,
   status: string,
 ): Promise<BoardAgentCursor> {
   const socket = new WebSocket(url, { origin });
@@ -104,7 +105,7 @@ export async function connectHeadlessBoardPeer(
           InstancePresenceRecordType.create({
             id: presenceId,
             userId: createUserId(actorId),
-            userName: actorId,
+            userName: displayName,
             currentPageId: pageId,
             cursor: { x, y, rotation: 0, type: 'default' },
             lastActivityTimestamp: Date.now(),

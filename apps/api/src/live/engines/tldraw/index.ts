@@ -117,7 +117,8 @@ export function createBoardEngine(
     register(app, appDependencies, live, mintAgentTicket) {
       connectAgent = async ({ artifactId, actorId, authority, name, status }, epoch) => {
         if (authority?.actorId !== actorId) throw new AuthorizationDeniedError();
-        const ticket = await mintAgentTicket(artifactId, epoch, authority, name ?? actorId);
+        const displayName = name ?? authority.displayName ?? 'Agent';
+        const ticket = await mintAgentTicket(artifactId, epoch, authority, displayName);
         if (ticket === undefined) throw new AuthorizationDeniedError();
         const address = app.server.address();
         if (address === null || typeof address === 'string')
@@ -135,6 +136,7 @@ export function createBoardEngine(
           live.origin,
           { artifactId, engine: 'tldraw', ticket },
           actorId,
+          displayName,
           status ?? 'Editing the board',
         );
       };

@@ -134,6 +134,7 @@ export async function openYjsTestServer(
         : {
             kind: agent ? 'access-credential' : 'human-session',
             id: actorId,
+            displayName: actorId,
             actorId,
             installationId: 'installation',
             isActive: () => Promise.resolve(true),

@@ -94,6 +94,7 @@ export interface AuthEvent {
 }
 
 export interface AuthenticatedActor {
+  displayName?: string;
   installationId: string;
   actorId: string;
   credentialId: string;

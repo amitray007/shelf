@@ -114,6 +114,7 @@ await registerLiveRoutes(
         return {
           actorId,
           id: actorId,
+          displayName: actorId,
           kind: actorId === 'Release bot' ? 'access-credential' : 'human-session',
           installationId,
           isActive: async () => true,

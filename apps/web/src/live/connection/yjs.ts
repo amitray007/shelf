@@ -83,8 +83,13 @@ function collaborators(provider: HocuspocusProvider): LiveParticipant[] {
   for (const [id, state] of provider.awareness?.getStates() ?? []) {
     if (id === provider.document.clientID || typeof state.name !== 'string') continue;
     if (state.kind === 'human') peers.push({ id: String(id), kind: 'human', name: state.name });
-    if (state.kind === 'agent' && typeof state.status === 'string') {
-      peers.push({ id: String(id), kind: 'agent', name: state.name, status: state.status });
+    if (state.kind === 'agent') {
+      peers.push({
+        id: String(id),
+        kind: 'agent',
+        name: state.name,
+        status: typeof state.status === 'string' ? state.status : '',
+      });
     }
   }
   return peers;

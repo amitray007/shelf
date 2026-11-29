@@ -128,7 +128,7 @@ function chartLabel(page: Page, label: string) {
     .first();
 }
 
-test('pinned board renders an image via the sealed revision', async ({
+test('pinned board renders crisp text and revision-scoped images', async ({
   page,
   browser,
   request,
@@ -138,6 +138,13 @@ test('pinned board renders an image via the sealed revision', async ({
   await page.goto(board.editor);
   const canvas = page.locator('.tl-canvas');
   await expect(canvas).toBeVisible();
+  await expect(page.getByLabel('Connection and save status')).toHaveText('Connected');
+  await canvas.click({ position: { x: 160, y: 160 } });
+  await page.keyboard.press('t');
+  await canvas.click({ position: { x: 160, y: 160 } });
+  await page.keyboard.insertText('Release plan');
+  await page.keyboard.press('Escape');
+  await expect(canvas.getByText('Release plan', { exact: true })).toBeVisible();
   const upload = page.waitForResponse(
     (response) => response.request().method() === 'POST' && response.url().endsWith('/assets'),
   );
@@ -149,9 +156,6 @@ test('pinned board renders an image via the sealed revision', async ({
     if (!context) throw new Error('No 2D canvas.');
     context.fillStyle = '#0f65e8';
     context.fillRect(0, 0, 160, 100);
-    context.fillStyle = '#fff';
-    context.font = '20px sans-serif';
-    context.fillText('Release plan', 20, 54);
     const blob = await new Promise<Blob | null>((done) => {
       image.toBlob(done, 'image/png');
     });
@@ -190,15 +194,24 @@ test('pinned board renders an image via the sealed revision', async ({
     });
     await pinned.goto(link);
     expect((await asset).status()).toBe(200);
-    const image = pinned.getByRole('img', { name: 'Sealed whiteboard' }).locator('img');
+    const boardView = pinned.getByRole('region', { name: 'Sealed whiteboard' });
+    const sealedCanvas = boardView.locator('.tl-canvas');
+    await expect(sealedCanvas.getByText('Release plan', { exact: true })).toBeVisible();
+    const image = sealedCanvas.locator('img.tl-image');
     await expect(image).toBeVisible();
     await expect
       .poll(() => image.evaluate((element: HTMLImageElement) => element.naturalWidth))
       .toBeGreaterThan(0);
     await expect(pinned.getByText('Sealed revision', { exact: true })).toBeVisible();
-    await expect(pinned.locator('.tl-canvas')).toHaveCount(0);
+    await expect(pinned.getByText('Read-only', { exact: true }).first()).toBeVisible();
     expect(liveRequests).toEqual([]);
     await pinned.screenshot({ path: info.outputPath('pinned-board.png') });
+    await pinned.route('**/api/v1/public/config', (route) =>
+      route.fulfill({ json: { boardsEnabled: false } }),
+    );
+    await pinned.reload();
+    await expect(pinned.getByText('Whiteboards need a tldraw license key.')).toBeVisible();
+    await expect(pinned.locator('.tl-canvas')).toHaveCount(0);
   } finally {
     await pinned.close();
   }
@@ -300,6 +313,22 @@ test('document chart updates in Latest and survives eviction in a pin', async ({
   await doc.push('North', 18);
   await signIn(page);
   await page.goto(doc.editor);
+  const agent = await browser.newPage({ baseURL: origin });
+  try {
+    await signIn(agent);
+    await agent.route('**/api/v1/live/tickets', (route) =>
+      route.continue({ headers: { ...route.request().headers(), ...headers } }),
+    );
+    await agent.goto(doc.editor);
+    const collaborators = page.getByRole('list', { name: 'Present collaborators' });
+    await expect(collaborators.getByText('Fixture', { exact: true })).toBeVisible();
+    await expect(collaborators.getByText('Agent', { exact: true })).toBeVisible();
+    await expect(collaborators).not.toContainText(/act_[A-Za-z0-9_-]{22}/u);
+    await expect(agent.getByRole('list', { name: 'Present collaborators' })).toContainText('Owner');
+    await page.screenshot({ path: info.outputPath('presence.png') });
+  } finally {
+    await agent.close();
+  }
   await page.getByRole('button', { name: 'Insert chart' }).click();
   const dialog = page.getByRole('dialog', { name: 'Insert chart' });
   await dialog.getByLabel('Slot name').fill('metrics');
