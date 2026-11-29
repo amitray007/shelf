@@ -17,7 +17,7 @@ import {
   useSlots,
 } from '../data/slot-data.js';
 
-export const SlideSlots = createContext<ReadonlyMap<string, SlotState>>(new Map());
+export const SlideSlots = createContext<ReadonlyMap<string, SlotState | undefined>>(new Map());
 
 export function useSlideSlots(
   source: LiveSyncSource | undefined,
