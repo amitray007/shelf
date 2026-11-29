@@ -143,19 +143,21 @@ async function snapshotSlot(
       },
     };
   }
+  // The retained writer captures this descriptor without retaining the inline payload.
+  const stored = payload;
   return {
     kind: 'file',
     path,
     mediaType: 'application/json',
-    content: payload,
+    content: stored,
     createdAt: version.createdAt.toISOString(),
     async write() {
       return sealObject(
         dependencies.contentStore,
-        await dependencies.contentReader.read(payload, {}),
+        await dependencies.contentReader.read(stored, {}),
         {
-          contentHash: payload.contentHash,
-          byteCount: payload.byteCount,
+          contentHash: stored.contentHash,
+          byteCount: stored.byteCount,
         },
       );
     },
