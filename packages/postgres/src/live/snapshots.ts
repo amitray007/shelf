@@ -31,7 +31,7 @@ export function liveSnapshots(database: ShelfPostgresDatabase): LiveSnapshotRepo
       const {
         rows: [row],
       } = await sql<{ hash: string | null }>`
-        select revision.publisher_metadata ->> 'liveContentHash' as hash
+        select revision.content_hash as hash
         from shelf_artifacts as artifact
         join shelf_revisions as revision on revision.revision_id = artifact.latest_revision_id
         where artifact.artifact_id = ${artifactId} and revision.kind = 'live'
@@ -41,34 +41,39 @@ export function liveSnapshots(database: ShelfPostgresDatabase): LiveSnapshotRepo
     async readLiveSnapshot(artifactId, revisionId) {
       const {
         rows: [revision],
-      } = await sql<
-        ObjectRow & { hash: string | null; contributors: string[]; group_id: string | null }
-      >`
-        select content_id, content_hash, byte_count, publisher_metadata ->> 'liveContentHash' as hash,
+      } = await sql<ObjectRow & { contributors: string[]; group_id: string | null }>`
+        select content_id, content_hash, byte_count,
           array(select jsonb_array_elements_text((publisher_metadata ->> 'liveContributors')::jsonb)) as contributors,
           (select group_id from shelf_live_groups where sealed_revision_id = revision_id) as group_id
         from shelf_revisions
         where revision_id = ${revisionId} and artifact_id = ${artifactId} and kind = 'live'
       `.execute(database);
-      if (revision === undefined || revision.hash === null) return undefined;
-      const { rows } = await sql<ObjectRow & { path: string; media_type: string }>`
-        select path, media_type, content_id, content_hash, byte_count from shelf_revision_entries
-        where revision_id = ${revisionId} and kind = 'file' order by path
+      if (revision === undefined) return undefined;
+      const { rows } = await sql<
+        | { path: string; kind: 'directory' }
+        | (ObjectRow & { path: string; kind: 'file'; media_type: string })
+      >`
+        select path, kind, media_type, content_id, content_hash, byte_count from shelf_revision_entries
+        where revision_id = ${revisionId} order by path
       `.execute(database);
       return {
         artifactId,
         revisionId,
         manifest: descriptor(revision),
-        contentHash: revision.hash,
+        contentHash: revision.content_hash,
         contributors: revision.contributors,
         steps:
           revision.group_id === null ? [] : await liveGroups(database).listSteps(revision.group_id),
-        entries: rows.map((row) => ({
-          path: row.path,
-          kind: 'file',
-          mediaType: row.media_type,
-          content: descriptor(row),
-        })),
+        entries: rows.map((row) =>
+          row.kind === 'directory'
+            ? { path: row.path, kind: row.kind }
+            : {
+                path: row.path,
+                kind: row.kind,
+                mediaType: row.media_type,
+                content: descriptor(row),
+              },
+        ),
       };
     },
     insertLiveSnapshot(input) {
@@ -77,7 +82,6 @@ export function liveSnapshots(database: ShelfPostgresDatabase): LiveSnapshotRepo
           artifactId,
           revisionId,
           manifest,
-          contentHash,
           entries,
           sourceRevisionId,
           actorId,
@@ -114,6 +118,7 @@ export function liveSnapshots(database: ShelfPostgresDatabase): LiveSnapshotRepo
           .select(sql<string>`coalesce(max(revision_number), 0) + 1`.as('next'))
           .where('artifact_id', '=', artifactId)
           .executeTakeFirstOrThrow();
+        const files = entries.filter((entry) => entry.kind === 'file');
         const scope = {
           installation_id: artifact.installation_id,
           workspace_id: artifact.workspace_id,
@@ -130,9 +135,9 @@ export function liveSnapshots(database: ShelfPostgresDatabase): LiveSnapshotRepo
             content_hash: manifest.contentHash,
             byte_count: String(manifest.byteCount),
             total_byte_count: String(
-              entries.reduce((total, entry) => total + entry.content.byteCount, 0),
+              files.reduce((total, entry) => total + entry.content.byteCount, 0),
             ),
-            file_count: entries.length,
+            file_count: files.length,
             original_file_name: 'content.json',
             media_type: LIVE_SNAPSHOT_MEDIA_TYPE,
             provenance_classification:
@@ -144,7 +149,6 @@ export function liveSnapshots(database: ShelfPostgresDatabase): LiveSnapshotRepo
               ...(snapshotDescription === undefined || snapshotDescription === null
                 ? {}
                 : { description: snapshotDescription }),
-              liveContentHash: contentHash,
               liveContributors: JSON.stringify(contributors ?? [actorId]),
             },
             source_revision_id: sourceRevisionId ?? null,
@@ -157,11 +161,20 @@ export function liveSnapshots(database: ShelfPostgresDatabase): LiveSnapshotRepo
             entries.map((entry) => ({
               ...scope,
               path: entry.path,
-              kind: 'file',
-              media_type: entry.mediaType,
-              content_id: entry.content.contentId,
-              content_hash: entry.content.contentHash,
-              byte_count: String(entry.content.byteCount),
+              kind: entry.kind,
+              ...(entry.kind === 'file'
+                ? {
+                    media_type: entry.mediaType,
+                    content_id: entry.content.contentId,
+                    content_hash: entry.content.contentHash,
+                    byte_count: String(entry.content.byteCount),
+                  }
+                : {
+                    media_type: null,
+                    content_id: null,
+                    content_hash: null,
+                    byte_count: null,
+                  }),
             })),
           )
           .execute();

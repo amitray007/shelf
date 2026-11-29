@@ -29,8 +29,9 @@ export interface LiveGroupingService extends LiveUpdateSink {
   /** Use inside the same transaction as the engine update. Notify the sink after commit. */
   recordUpdate(repositories: LiveRepositories, update: CommittedLiveUpdate): Promise<void>;
   checkpoint(input: LiveEpoch): Promise<string | null>;
+  /** Gateway port for sealing when the last writer leaves. */
   lastEditorDisconnected(input: LiveEpoch): Promise<string | null>;
-  sweepOrphans(installationId: string): Promise<string[]>;
+  sweepOrphans(installationId: string, options?: { offline?: boolean }): Promise<string[]>;
   close(): void;
 }
 
@@ -186,10 +187,27 @@ export function createLiveGroupingService(
     },
     checkpoint,
     lastEditorDisconnected: checkpoint,
-    async sweepOrphans(installationId) {
+    async sweepOrphans(installationId, sweepOptions) {
+      const offline = sweepOptions?.offline === true;
       const revisions: string[] = [];
-      for (const group of await repositories.listOpenGroups(installationId)) {
-        const revision = await checkpoint(group);
+      for (const group of await repositories.listOpenGroups(installationId, {
+        includeTrashed: offline,
+      })) {
+        const revision = await repositories.transaction(
+          group.artifactId,
+          async (transaction) => {
+            const current = await transaction.getOpenGroup(group.artifactId);
+            if (current?.groupId !== group.groupId) return null;
+            const at = now();
+            const idleRemaining = current.lastEditAt.getTime() + options.idleMs - at.getTime();
+            if (!offline && idleRemaining > 0) {
+              armTimer(current, idleRemaining);
+              return null;
+            }
+            return sealer.seal(transaction, current, at);
+          },
+          { offlineSeal: offline },
+        );
         if (revision !== null) revisions.push(revision);
       }
       return revisions;

@@ -64,11 +64,15 @@ function invalidSlot(message: string): ShelfCoreError {
 
 async function pruneSlotVersions(database: ShelfPostgresDatabase, slot: LiveSlot): Promise<void> {
   const { artifactId, slotName, retainVersions } = slot;
-  // Pinned revisions own independent sealed copies, so eviction never removes their payloads.
+  // An open group can reference any version still available when it opened, including older versions.
   await sql`
     with expired as (
       delete from shelf_live_slot_versions
       where artifact_id = ${artifactId} and slot_name = ${slotName}
+        and not exists (
+          select 1 from shelf_live_groups
+          where artifact_id = ${artifactId} and sealed_at is null
+        )
         and version < (
           select version from shelf_live_slot_versions
           where artifact_id = ${artifactId} and slot_name = ${slotName}

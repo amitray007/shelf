@@ -102,7 +102,10 @@ export interface LiveEditOperationRepository {
 
 export interface LiveGroupRepository {
   openGroup(input: LiveEpoch & { groupId: string; openedAt: Date }): Promise<LiveGroup>;
-  listOpenGroups(installationId: string): Promise<LiveGroup[]>;
+  listOpenGroups(
+    installationId: string,
+    options?: { includeTrashed?: boolean },
+  ): Promise<LiveGroup[]>;
   lastGroupedSequence(input: LiveEpoch): Promise<number>;
   getOpenGroup(artifactId: string): Promise<LiveGroup | undefined>;
   extendGroup(
@@ -134,5 +137,6 @@ export interface LiveRepositories
   transaction<Result>(
     artifactId: string,
     work: (repositories: LiveRepositories) => Promise<Result>,
+    options?: { offlineSeal?: boolean },
   ): Promise<Result>;
 }

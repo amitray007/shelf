@@ -38,12 +38,12 @@ export function liveGroups(database: ShelfPostgresDatabase): LiveGroupRepository
         return group(row);
       });
     },
-    async listOpenGroups(installationId) {
+    async listOpenGroups(installationId, options) {
       const result = await sql<GroupRow>`
         select ${groupColumns} from shelf_live_groups
         where sealed_at is null and artifact_id in (
           select artifact_id from shelf_artifacts where installation_id = ${installationId}
-            and deleted_at is null
+            ${options?.includeTrashed === true ? sql`` : sql`and deleted_at is null`}
         )
         order by opened_at, artifact_id
       `.execute(database);

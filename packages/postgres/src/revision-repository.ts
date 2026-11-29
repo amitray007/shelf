@@ -285,12 +285,13 @@ function storedFolderPublish(row: RevisionRow): StoredFolderPublish {
 
 function storedFolderRevision(row: RevisionRow): StoredFolderRevision {
   const provenance = storedProvenance(row);
-  if (row.kind !== 'folder') {
+  if (row.kind !== 'folder' && row.kind !== 'live') {
     throw new Error('Stored folder revision kind is invalid.');
   }
   const common = {
     apiVersion: 'v1' as const,
     kind: 'folder' as const,
+    ...(row.kind === 'live' ? { liveSnapshot: true as const } : {}),
     installationId: row.installation_id,
     workspaceId: row.workspace_id,
     artifactId: row.artifact_id,
@@ -970,7 +971,7 @@ export class PostgresRevisionRepository
       )
       .selectAll('revision')
       .where('revision.revision_id', '=', revisionId)
-      .where('revision.kind', '=', 'folder')
+      .where('revision.kind', 'in', ['folder', 'live'])
       .where('artifact.deleted_at', 'is', null)
       .executeTakeFirst();
     return row === undefined ? undefined : storedFolderRevision(row);
@@ -1012,7 +1013,7 @@ export class PostgresRevisionRepository
       .where('artifact.deleted_at', 'is', null)
       .executeTakeFirst();
     if (row === undefined) return undefined;
-    return row.kind === 'folder'
+    return row.kind === 'folder' || row.kind === 'live'
       ? storedFolderRevision(row)
       : { ...storedRevision(row), kind: 'file' as const };
   }

@@ -78,7 +78,7 @@ export function createLiveRestoreService(
         }
         const source = await transaction.readLiveSnapshot(artifactId, sourceRevisionId);
         const stateFile = source?.entries.find(({ path }) => path === 'state.bin');
-        if (source === undefined || stateFile === undefined) {
+        if (source === undefined || stateFile?.kind !== 'file') {
           throw new ShelfCoreError('REVISION_NOT_FOUND', 'The live revision was not found.', {
             retryable: false,
           });
@@ -86,6 +86,7 @@ export function createLiveRestoreService(
         const state = await readState(contentReader, stateFile.content);
         const group = await transaction.getOpenGroup(artifactId);
         if (group !== undefined) await sealer.seal(transaction, group, now());
+        // Restore copies the chosen revision under D4. The live slot tables keep current data.
         const nextEpoch = await transaction.bumpEpoch({ artifactId, epoch, state });
         const revisionId = generateRevisionId();
         await transaction.insertLiveSnapshot({

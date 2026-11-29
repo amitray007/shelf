@@ -29,13 +29,30 @@ export function inTransaction<Result>(
   return database.isTransaction ? work(database) : database.transaction().execute(work);
 }
 
+// The offline operator may seal one trashed artifact under its transaction's normal row lock.
+const offlineSeals = new WeakMap<ShelfPostgresDatabase, string>();
+
+export async function withOfflineSeal<Result>(
+  transaction: ShelfPostgresDatabase,
+  artifactId: string,
+  work: () => Promise<Result>,
+): Promise<Result> {
+  offlineSeals.set(transaction, artifactId);
+  try {
+    return await work();
+  } finally {
+    offlineSeals.delete(transaction);
+  }
+}
+
 export async function lockArtifact(
   database: ShelfPostgresDatabase,
   artifactId: string,
 ): Promise<void> {
   const result = await sql`
     select artifact_id from shelf_artifacts
-    where artifact_id = ${artifactId} and kind = 'live' and deleted_at is null
+    where artifact_id = ${artifactId} and kind = 'live'
+      ${offlineSeals.get(database) === artifactId ? sql`` : sql`and deleted_at is null`}
     for update
   `.execute(database);
   if (result.rows.length === 0) {

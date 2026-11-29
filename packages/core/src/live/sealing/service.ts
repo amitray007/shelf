@@ -3,9 +3,11 @@ import { createHash } from 'node:crypto';
 import { FOLDER_LIMITS, LIVE_LIMITS, type LiveType } from '@shelf/contracts';
 
 import { ShelfCoreError } from '../../errors.js';
+import { sealFolderManifest } from '../../folders/publish.js';
 import {
   canonicalFolderManifest,
   normalizePortableFolderPath,
+  type StoredFolderDirectoryEntry,
   type StoredFolderFileEntry,
 } from '../../folders/snapshot.js';
 import type { ContentReader, ContentStore, SealedContent } from '../../publishing/ports.js';
@@ -13,7 +15,8 @@ import { createOpaqueId } from '../../publishing/publish.js';
 import type { LiveGroup, LiveRepositories } from '../model.js';
 import type { LiveSnapshot, LiveSnapshotSource, StoredLiveSnapshot } from './ports.js';
 
-export const LIVE_SNAPSHOT_VERSION = 'shelf-live-snapshot/v1';
+export { FOLDER_MANIFEST_VERSION as LIVE_SNAPSHOT_VERSION } from '@shelf/contracts';
+// Live revisions keep the media type required by existing database constraints.
 export const LIVE_SNAPSHOT_MEDIA_TYPE = 'application/vnd.shelf.live-snapshot+json';
 
 export interface LiveSealer {
@@ -43,7 +46,7 @@ function digest(bytes: Uint8Array): string {
 }
 
 function encode(value: unknown): Uint8Array {
-  return new TextEncoder().encode(JSON.stringify(value));
+  return Buffer.from(JSON.stringify(value));
 }
 
 function sortedJson(value: unknown): unknown {
@@ -146,21 +149,30 @@ async function snapshotAsset(repositories: LiveRepositories, artifactId: string,
   return file;
 }
 
-function checkPaths(files: readonly SnapshotFile[]): void {
+function snapshotDirectories(files: readonly SnapshotFile[]): StoredFolderDirectoryEntry[] {
   const paths = new Set<string>();
   for (const { path } of files) {
     const key = normalizePortableFolderPath(path).toLowerCase();
     if (paths.has(key)) throw unavailable('Live snapshot paths collide.');
     paths.add(key);
   }
-  for (const key of paths) {
-    const segments = key.split('/');
+  const directories = new Map<string, StoredFolderDirectoryEntry>();
+  for (const { path } of files) {
+    const segments = path.split('/');
     for (let length = 1; length < segments.length; length += 1) {
-      if (paths.has(segments.slice(0, length).join('/'))) {
+      const parent = segments.slice(0, length).join('/');
+      const key = parent.toLowerCase();
+      if (paths.has(key)) {
         throw unavailable('A live snapshot file cannot contain other files.');
       }
+      const existing = directories.get(key);
+      if (existing !== undefined && existing.path !== parent) {
+        throw unavailable('Live snapshot directories collide.');
+      }
+      directories.set(key, { kind: 'directory', path: parent });
     }
   }
+  return [...directories.values()];
 }
 
 async function writeFile({
@@ -192,51 +204,39 @@ async function writeSnapshot(
   const slots = snapshot.slots.toSorted((a, b) =>
     a.slotName < b.slotName ? -1 : Number(a.slotName > b.slotName),
   );
+  const slotFiles: SnapshotFile[] = [];
+  for (const slot of slots) {
+    slotFiles.push(await snapshotSlot(dependencies, repositories, artifactId, slot));
+  }
+  const slotIndex = slotFiles.map(({ path, content: { contentHash, byteCount } }, index) => ({
+    ...slots[index],
+    path,
+    contentHash,
+    byteCount,
+  }));
   const files = [
     jsonFile(contentStore, 'content.json', snapshot.content),
-    ...(await Promise.all(
-      slots.map((slot) => snapshotSlot(dependencies, repositories, artifactId, slot)),
-    )),
-    ...(await Promise.all(
-      snapshot.assets.map((path) => snapshotAsset(repositories, artifactId, path)),
-    )),
+    jsonFile(contentStore, 'state.bin', snapshot.state, 'application/octet-stream'),
+    jsonFile(contentStore, 'slots.json', encode(slotIndex)),
+    ...slotFiles,
   ];
-  checkPaths(files);
-  const { contentHash } = canonicalFolderManifest(files);
-  if (contentHash === previousHash) return undefined;
+  for (const path of snapshot.assets) {
+    files.push(await snapshotAsset(repositories, artifactId, path));
+  }
+  const directories = snapshotDirectories(files);
+  const canonical = canonicalFolderManifest([...directories, ...files]);
+  if (canonical.contentHash === previousHash) return undefined;
+
   const entries: StoredFolderFileEntry[] = [];
   for (const file of files) entries.push(await writeFile(file));
-  const slotEntries = entries.slice(1, 1 + slots.length);
-  entries.push(
-    await writeFile(
-      jsonFile(contentStore, 'state.bin', snapshot.state, 'application/octet-stream'),
-    ),
-    await writeFile(
-      jsonFile(
-        contentStore,
-        'slots.json',
-        encode(
-          slots.map((slot, index) => ({
-            ...slot,
-            path: slotEntries[index]?.path,
-            content: slotEntries[index]?.content,
-          })),
-        ),
-      ),
-    ),
-  );
-  entries.sort((left, right) => Buffer.compare(Buffer.from(left.path), Buffer.from(right.path)));
-  const manifest = (
-    await writeFile(
-      jsonFile(
-        contentStore,
-        'manifest.json',
-        encode({ version: LIVE_SNAPSHOT_VERSION, entries }),
-        LIVE_SNAPSHOT_MEDIA_TYPE,
-      ),
-    )
-  ).content;
-  return { artifactId, revisionId: generateRevisionId(), contentHash, manifest, entries };
+  const manifest = await sealFolderManifest(contentStore, canonical);
+  return {
+    artifactId,
+    revisionId: generateRevisionId(),
+    contentHash: canonical.contentHash,
+    manifest,
+    entries: [...directories, ...entries],
+  };
 }
 
 export function createLiveInitialSeal(
@@ -328,6 +328,7 @@ export function createLiveSealer(dependencies: LiveSealerDependencies): LiveSeal
           contributors: [...new Set(steps.map(({ actorId }) => actorId))],
         });
       }
+      // When bytes match the prior revision, the closed group retains its own contributor steps.
       const revisionId = sealed?.revisionId ?? null;
       await repositories.compact({ artifactId, epoch, state: snapshot.state, throughSequence });
       await close(revisionId);
