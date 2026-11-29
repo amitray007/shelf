@@ -1,5 +1,9 @@
 .viewer-controlled {
   position: relative;
+  --viewer-details-offset: 0px;
+}
+.viewer-controlled[data-board] {
+  --viewer-details-offset: 56px;
 }
 .viewer-launcher,
 .viewer-sidebar-launcher-group {
@@ -13,6 +17,7 @@
   box-shadow: 0 4px 6px rgb(0 0 0 / 20%);
 }
 .viewer-launcher {
+  bottom: calc(max(16px, env(safe-area-inset-bottom)) + var(--viewer-details-offset, 0px));
   right: max(16px, env(safe-area-inset-right));
   display: inline-flex;
   min-height: 48px;
@@ -68,11 +73,11 @@
 .viewer-details-window {
   position: absolute;
   right: max(16px, env(safe-area-inset-right));
-  bottom: max(80px, calc(env(safe-area-inset-bottom) + 64px));
+  bottom: calc(max(80px, calc(env(safe-area-inset-bottom) + 64px)) + var(--viewer-details-offset));
   display: flex;
   flex-direction: column;
   width: min(384px, calc(100% - 32px));
-  height: min(640px, calc(100% - 96px));
+  height: min(640px, calc(100% - 96px - var(--viewer-details-offset)));
   min-height: 0;
   overflow: hidden;
   z-index: 31;
@@ -370,7 +375,6 @@ body:has(.viewer-controlled) [role='listbox']:has(> .viewer-revision-option) {
   .viewer-details-window {
     right: 8px;
     width: calc(100% - 16px);
-    height: min(640px, calc(100% - 96px));
   }
   .viewer-details-body {
     padding: 16px;

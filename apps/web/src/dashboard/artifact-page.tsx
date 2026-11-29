@@ -595,6 +595,8 @@ export function ArtifactPage() {
   const live = artifact.kind === 'live';
   const liveTypeLabel = liveArtifactTypes.find(({ value }) => value === artifact.liveType)?.label;
   const viewingLatest = viewedRevision.revisionId === latest.revisionId;
+  const canViewHistory = !live || artifact.liveType === 'sheet';
+  const previewRevision = canViewHistory ? viewedRevision : latest;
   const artifactTitle = viewedRevision.publisherMetadata.title?.trim() || artifact.name;
   const artifactDescription = viewedRevision.publisherMetadata.description?.trim();
   return (
@@ -685,12 +687,12 @@ export function ArtifactPage() {
               <div className="managed-stage-actions">
                 <span>
                   {live
-                    ? `${ordinal(latest.revisionNumber)} Revision · Sealed`
+                    ? `${ordinal(previewRevision.revisionNumber)} Revision · Sealed`
                     : viewingLatest
                       ? `${ordinal(viewedRevision.revisionNumber)} Revision`
                       : `Viewing ${ordinal(viewedRevision.revisionNumber)} Revision`}
                 </span>
-                {live || viewingLatest ? null : (
+                {!canViewHistory || viewingLatest ? null : (
                   <Button
                     onClick={() => viewRevision(latest)}
                     size="sm"
@@ -717,9 +719,9 @@ export function ArtifactPage() {
               <>
                 <LiveArtifactPreview
                   artifactId={artifact.artifactId}
-                  key={latest.revisionId}
+                  key={previewRevision.revisionId}
                   liveType={artifact.liveType}
-                  revisionId={latest.revisionId}
+                  revisionId={previewRevision.revisionId}
                 />
                 {payload.editMode !== undefined && (
                   <LiveEditModeControl
@@ -862,7 +864,7 @@ export function ArtifactPage() {
                                       <span aria-hidden="true" className="status-dot" />
                                       Latest
                                     </span>
-                                  ) : live ? null : isViewed ? (
+                                  ) : !canViewHistory ? null : isViewed ? (
                                     <span className="ledger-status" data-viewed="true">
                                       <span aria-hidden="true" className="status-dot" />
                                       Viewing

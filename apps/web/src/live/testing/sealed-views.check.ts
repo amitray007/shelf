@@ -1,4 +1,5 @@
 import { randomUUID } from 'node:crypto';
+import { join } from 'node:path';
 import {
   expect,
   test,
@@ -10,6 +11,7 @@ import {
 const origin = process.env.SHELF_SEALED_VIEWS_ORIGIN;
 const headers = { authorization: `Bearer ${process.env.SHELF_TOKEN ?? ''}` };
 const workspace = 'workspace-main';
+const fx15Screenshots = 'test-results/fx15';
 const slot = {
   slotName: 'metrics',
   mode: 'replace',
@@ -58,7 +60,17 @@ async function createFixture(
   const live = `/api/v1/live/artifacts/${artifactId}`;
   const editor = `/app/w/${workspace}/artifacts/${artifactId}/live`;
   return {
+    detail: editor.slice(0, -'/live'.length),
     editor,
+    async exportBoard() {
+      const response = await request.get(`${live}/content?format=tldr`, { headers });
+      await requireSuccess(response);
+      return (
+        (await response.json()) as {
+          content: { records: { typeName: string; props?: { src?: string } }[] };
+        }
+      ).content;
+    },
     async edit(operations: object[]) {
       await requireSuccess(
         await request.post(`${live}/edits`, {
@@ -176,6 +188,21 @@ test('pinned board renders crisp text and revision-scoped images', async ({
   expect((await upload).status()).toBe(201);
   await expect(page.locator('img.tl-image[src^="/api/v1/live/"]:visible').first()).toBeVisible();
   await expect(page.getByLabel('Connection and save status')).toHaveText('Saved');
+  const exported = await board.exportBoard();
+  const source = exported.records.find((record) => record.typeName === 'asset')?.props?.src;
+  expect(source).toMatch(/^data:image\/png;base64,/u);
+  const offline = await browser.newPage({ offline: true });
+  try {
+    const width = await offline.evaluate(async (src) => {
+      const image = new Image();
+      image.src = src ?? '';
+      await image.decode();
+      return image.naturalWidth;
+    }, source);
+    expect(width).toBe(160);
+  } finally {
+    await offline.close();
+  }
   const revisionId = await board.checkpoint();
   const link = await board.share({
     accessType: 'protected',
@@ -205,7 +232,26 @@ test('pinned board renders crisp text and revision-scoped images', async ({
     await expect(pinned.getByText('Sealed revision', { exact: true })).toBeVisible();
     await expect(pinned.getByText('Read-only', { exact: true }).first()).toBeVisible();
     expect(liveRequests).toEqual([]);
-    await pinned.screenshot({ path: info.outputPath('pinned-board.png') });
+    const watermark = pinned.locator('.tl-watermark_SEE-LICENSE');
+    const details = pinned.getByRole('button', { name: 'Open artifact details' });
+    await expect(watermark).toBeVisible();
+    await expect(details).toBeVisible();
+    const watermarkBox = await watermark.boundingBox();
+    const detailsBox = await details.boundingBox();
+    if (watermarkBox === null || detailsBox === null) throw new Error('Missing board controls.');
+    expect(detailsBox.y + detailsBox.height).toBeLessThan(watermarkBox.y);
+    await pinned.screenshot({
+      path: join(fx15Screenshots, info.project.name, 'pinned-board-corner.png'),
+      clip: {
+        x: Math.max(0, Math.min(detailsBox.x, watermarkBox.x) - 24),
+        y: Math.max(0, detailsBox.y - 16),
+        width:
+          Math.max(detailsBox.x + detailsBox.width, watermarkBox.x + watermarkBox.width) -
+          Math.min(detailsBox.x, watermarkBox.x) +
+          24,
+        height: watermarkBox.y + watermarkBox.height - detailsBox.y + 24,
+      },
+    });
     await pinned.route('**/api/v1/public/config', (route) =>
       route.fulfill({ json: { boardsEnabled: false } }),
     );
@@ -241,6 +287,88 @@ test('pinned sheet calculates formulas from sealed cells and slot values', async
   await expect(page.getByRole('textbox', { name: 'Formula bar' })).toHaveAttribute('readonly', '');
   expect(liveRequests).toEqual([]);
   await page.screenshot({ path: info.outputPath('pinned-sheet.png') });
+});
+
+test('the dashboard shows the sheet cells sealed in the selected revision', async ({
+  page,
+  request,
+}) => {
+  const sheet = await createFixture(request, 'sheet', 'Owner revision sheet');
+  await sheet.edit([{ op: 'setCells', cells: [{ cell: 'A1', input: 'First value' }] }]);
+  const earlier = await sheet.checkpoint();
+  await sheet.edit([{ op: 'setCells', cells: [{ cell: 'A1', input: 'Second value' }] }]);
+  const latest = await sheet.checkpoint();
+  expect(latest).not.toBe(earlier);
+  await sheet.edit([{ op: 'setCells', cells: [{ cell: 'A1', input: 'Working value' }] }]);
+  await signIn(page);
+  const liveRequests = watchLiveRequests(page);
+  await page.goto(sheet.detail);
+  const preview = page.getByRole('region', { name: 'Sealed revision preview' });
+  const grid = preview.getByRole('grid', { name: 'Sheet grid' });
+  await expect(grid).toHaveAttribute('aria-readonly', 'true');
+  await expect(grid.getByRole('gridcell', { name: 'Second value' })).toBeVisible();
+  await page.getByRole('tab', { name: 'History' }).click();
+  const historical = page.getByRole('listitem').filter({ hasText: earlier });
+  await historical.getByRole('button', { name: 'View', exact: true }).click();
+  await expect(page).toHaveURL(new RegExp(`revision=${earlier}`, 'u'));
+  await expect(grid.getByRole('gridcell', { name: 'First value' })).toBeVisible();
+  await expect(grid.getByText('Working value', { exact: true })).toHaveCount(0);
+  expect(liveRequests.filter((url) => url.includes('/live/tickets'))).toEqual([]);
+  await page.getByRole('button', { name: 'View latest' }).click();
+  await expect(grid.getByRole('gridcell', { name: 'Second value' })).toBeVisible();
+});
+
+test('Latest target-only link shows discussion and only the current seal', async ({
+  page,
+  request,
+}, info) => {
+  const doc = await createFixture(request, 'doc', 'Release discussion');
+  const add = (blockId: string, content: string) =>
+    doc.edit([
+      {
+        op: 'insertBlock',
+        afterBlockId: null,
+        blockId,
+        block: { type: 'paragraph', content: [{ type: 'text', text: content }] },
+      },
+    ]);
+  await add('previous', 'Previous release');
+  const earlier = await doc.checkpoint();
+  await add('current', 'Current release');
+  const sealed = await doc.checkpoint();
+  await add('working', 'Unsealed release notes');
+  const link = await doc.share({
+    accessType: 'public',
+    target: { mode: 'latest' },
+    commentPolicy: 'shared',
+  });
+  await page.goto(link);
+  const content = page.getByRole('document', { name: 'Document' });
+  await expect(content).toContainText('Unsealed release notes');
+  const discussion = page.getByRole('complementary', { name: 'Discussion' });
+  const composer = discussion.getByPlaceholder('Start a discussion…');
+  if (!(await composer.isVisible()))
+    await page.getByRole('button', { name: 'Open discussion' }).click();
+  await expect(composer).toBeVisible();
+  await page.getByRole('button', { name: 'Open artifact details' }).click();
+  await page.getByRole('tab', { name: 'View & actions' }).click();
+  const control = page.getByRole('combobox', { name: 'Select revision' });
+  await expect(control).toHaveText('Live');
+  await control.click();
+  await expect(page.getByRole('option')).toHaveCount(2);
+  await page.screenshot({
+    path: join(fx15Screenshots, info.project.name, 'latest-discussion-revision.png'),
+  });
+  await page.getByRole('option', { name: '3rd Revision' }).click();
+  await expect(page).toHaveURL(new RegExp(`revision=${sealed}`, 'u'));
+  await expect(content).toContainText('Current release');
+  await expect(content).not.toContainText('Unsealed release notes');
+  await expect(discussion).toBeVisible();
+  await expect(page.getByRole('button', { name: 'View previous revision' })).toBeDisabled();
+  const unauthorized = new URL(link, origin);
+  unauthorized.searchParams.set('revision', earlier);
+  await page.goto(unauthorized.href);
+  await expect(page.getByRole('heading', { name: 'This artifact is unavailable' })).toBeVisible();
 });
 
 test('Latest deck navigates to historical charts and their revision discussion', async ({
@@ -301,7 +429,7 @@ test('Latest deck navigates to historical charts and their revision discussion',
   await page.getByRole('option', { name: 'Live', exact: true }).click();
   await expect(page).toHaveURL(new URL(link, origin).href);
   await expect(chartLabel(page, 'February')).toBeVisible();
-  await expect(page.getByRole('complementary', { name: 'Discussion' })).toHaveCount(0);
+  await expect(page.getByRole('complementary', { name: 'Discussion' })).toBeVisible();
 });
 
 test('document chart updates in Latest and survives eviction in a pin', async ({
