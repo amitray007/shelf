@@ -1,11 +1,14 @@
+import { execFile } from 'node:child_process';
 import { randomBytes } from 'node:crypto';
 import { once } from 'node:events';
+import { existsSync } from 'node:fs';
 import { copyFile, mkdir, mkdtemp, rm } from 'node:fs/promises';
 import { createRequire } from 'node:module';
 import { createServer } from 'node:net';
 import { tmpdir } from 'node:os';
 import { join } from 'node:path';
 import { fileURLToPath } from 'node:url';
+import { promisify } from 'node:util';
 
 import { chromium, expect as browserExpect, webkit } from '@playwright/test';
 import { createLiveGroupingService, createLiveSealer } from '@shelf/core';
@@ -29,8 +32,14 @@ import {
 
 const requireApi = createRequire(new URL('../../../../../../api/package.json', import.meta.url));
 const { Pool } = requireApi('pg');
-const testUrl = process.env.SHELF_BOARD_BROWSER_POSTGRES_URL;
-const describeBrowser = testUrl === undefined ? describe.skip : describe;
+const testUrl = process.env.SHELF_BOARD_BROWSER_POSTGRES_URL ?? process.env.SHELF_TEST_POSTGRES_URL;
+const chromiumPath = process.env.SHELF_BOARD_CHROMIUM ?? chromium.executablePath();
+const skipReason = !testUrl
+  ? 'set SHELF_TEST_POSTGRES_URL to run'
+  : [chromiumPath, webkit.executablePath()].every(existsSync)
+    ? undefined
+    : 'install Chromium and WebKit to run';
+const describeBrowser = skipReason ? describe.skip : describe;
 const artifactId = 'art_0123456789abcdefghijkl';
 const selector = 'boardshare01';
 const scope = { installationId: 'installation', workspaceId: 'workspace' };
@@ -98,8 +107,13 @@ async function pasteImage(page) {
   });
 }
 
-describeBrowser('Live board canvas on PostgreSQL', () => {
+describeBrowser(skipReason ?? 'Live board canvas on PostgreSQL', () => {
   it('shares editor changes, images and agent cursors with Chromium and WebKit', async () => {
+    await promisify(execFile)(
+      'pnpm',
+      ['exec', 'vite', 'build', '--config', 'src/live/editors/board/testing/vite.config.mjs'],
+      { cwd: join(build, '../..') },
+    );
     const url = new URL(testUrl);
     const admin = new Pool({ connectionString: url.href });
     const db = `shelf_board_web_${randomBytes(6).toString('hex')}`;
@@ -386,5 +400,5 @@ describeBrowser('Live board canvas on PostgreSQL', () => {
       await admin.end();
       await rm(root, { recursive: true, force: true });
     }
-  }, 45_000);
+  }, 120_000);
 });

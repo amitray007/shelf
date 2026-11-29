@@ -14,8 +14,7 @@ export default defineConfig({
     { name: 'webkit', use: { ...devices['Desktop Safari'] } },
   ],
   webServer: {
-    command:
-      'pnpm -w build && pnpm exec vite build --config src/live/editors/doc/testing/vite.config.mjs && node ../api/test/fixtures/live-doc-browser.mjs',
+    command: `${process.env.SHELF_BROWSER_PREBUILT === '1' ? '' : 'pnpm -w build && '}pnpm exec vite build --config src/live/editors/doc/testing/vite.config.mjs && node ../api/test/fixtures/live-doc-browser.mjs`,
     cwd: fileURLToPath(new URL('../../../../../', import.meta.url)),
     url: `${baseURL}/health`,
     reuseExistingServer: false,
