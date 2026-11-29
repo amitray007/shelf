@@ -1,35 +1,33 @@
 import { Select } from '@cloudflare/kumo/components/select';
 import { getAssetUrlsByImport } from '@tldraw/assets/imports.vite.js';
-import type { RoomSnapshot } from '@tldraw/sync-core';
 import { useMemo, useState } from 'react';
-import { TldrawImage, type TLRecord, type TLStoreSnapshot } from 'tldraw';
+import { createTLSchema, TldrawImage, type TLRecord, type TLStoreSnapshot } from 'tldraw';
 
 import { boardAssetName } from './assets.js';
 import 'tldraw/tldraw.css';
 import './editor.css';
 
 const assetUrls = getAssetUrlsByImport();
+const exportSchema = createTLSchema().serialize();
 
 export function SealedBoard({
   artifactId,
-  room,
+  records,
+  schema = exportSchema,
   licenseKey,
   entryUrl,
 }: {
   artifactId: string;
-  room: RoomSnapshot;
+  records: readonly TLRecord[];
+  schema?: TLStoreSnapshot['schema'];
   licenseKey: string;
   entryUrl: (path: string) => string;
 }) {
   const [pageId, setPageId] = useState<string>();
-  const snapshot = useMemo<TLStoreSnapshot | undefined>(() => {
-    if (!room.schema || !Array.isArray(room.documents)) return undefined;
-    const records = room.documents.map(({ state }) => state as TLRecord);
-    return {
-      schema: room.schema,
-      store: Object.fromEntries(records.map((record) => [record.id, record])),
-    };
-  }, [room]);
+  const snapshot = useMemo<TLStoreSnapshot>(
+    () => ({ schema, store: Object.fromEntries(records.map((record) => [record.id, record])) }),
+    [records, schema],
+  );
   const assets = useMemo(
     () => ({
       async upload() {
@@ -43,8 +41,6 @@ export function SealedBoard({
     [artifactId, entryUrl],
   );
 
-  if (snapshot === undefined) return <output>The sealed preview is unavailable.</output>;
-  const records = Object.values(snapshot.store);
   const pages = records
     .filter((record) => record.typeName === 'page')
     .sort((a, b) => (a.index < b.index ? -1 : Number(a.index > b.index)));

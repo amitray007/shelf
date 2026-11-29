@@ -108,12 +108,13 @@ export async function loadViewerPayload(
     if (liveType !== undefined) {
       if (!sealed || liveType === 'data')
         return { kind: 'live', resolution, authority, liveType, sealed };
-      const path = liveType === 'board' ? 'state.bin' : 'content.json';
-      const snapshot: unknown = JSON.parse(
+      const content: unknown = JSON.parse(
         new TextDecoder().decode(
-          await loadViewerFolderEntryBytes(resolution, authority, path, signal),
+          await loadViewerFolderEntryBytes(resolution, authority, 'content.json', signal),
         ),
       );
+      const snapshot =
+        liveType === 'board' && Array.isArray(content) ? { records: content } : content;
       if (typeof snapshot !== 'object' || snapshot === null || Array.isArray(snapshot))
         throw new PublicShareUnavailableError();
       return {

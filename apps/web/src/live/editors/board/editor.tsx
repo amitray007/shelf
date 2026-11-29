@@ -1,5 +1,4 @@
 import { getAssetUrlsByImport } from '@tldraw/assets/imports.vite.js';
-import type { RoomSnapshot } from '@tldraw/sync-core';
 import { useSync } from '@tldraw/sync';
 import { useCallback, useEffect, useMemo, useState, type CSSProperties } from 'react';
 import { createRoot } from 'react-dom/client';
@@ -147,11 +146,11 @@ function Board(props: LiveEditorProps) {
     setSession(({ generation }) => ({ generation: generation + 1, lost }));
   }, []);
   if (props.boardLicenseKey === undefined) return null;
-  if (props.snapshot !== undefined && props.sealedSource !== undefined)
+  if (Array.isArray(props.snapshot?.records) && props.sealedSource !== undefined)
     return (
       <SealedBoard
         artifactId={props.artifactId}
-        room={props.snapshot as unknown as RoomSnapshot}
+        records={props.snapshot.records}
         licenseKey={props.boardLicenseKey}
         entryUrl={props.sealedSource.entryUrl}
       />

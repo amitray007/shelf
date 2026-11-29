@@ -1,5 +1,6 @@
 import type { RoomSnapshot } from '@tldraw/sync-core';
 import { useEffect, useState } from 'react';
+import type { TLRecord } from 'tldraw';
 
 import { SealedBoard } from '../live/editors/board/preview.js';
 import { folderEntryDownloadUrl } from './api.js';
@@ -39,12 +40,13 @@ export default function LiveBoardPreview({
   const room = useSealedJson<RoomSnapshot>(revisionId, 'state.bin');
   const licenseKey = useBoardLicense();
   if (room === undefined || licenseKey === undefined) return <output>Loading whiteboard…</output>;
-  if (room === null || licenseKey === null)
+  if (!room?.schema || !Array.isArray(room.documents) || licenseKey === null)
     return <output>The sealed preview is unavailable.</output>;
   return (
     <SealedBoard
       artifactId={artifactId}
-      room={room}
+      records={room.documents.map(({ state }) => state as TLRecord)}
+      schema={room.schema}
       licenseKey={licenseKey}
       entryUrl={(path) => folderEntryDownloadUrl(revisionId, path)}
     />
