@@ -1,5 +1,4 @@
-import type { RendererApp } from './app.js';
-import { type CreateRendererAppOptions, createRendererApp } from './app.js';
+import { type RendererApp, type CreateRendererAppOptions, createRendererApp } from './app.js';
 
 export interface CreateRendererServerOptions extends CreateRendererAppOptions {
   host: string;

@@ -31,6 +31,7 @@ export async function retryViewerRequest<T>(
         recoveryNeeded = true;
         throw error;
       }
+      const currentDelay = delay;
       await new Promise<void>((resolve, reject) => {
         const abort = () => {
           clearTimeout(timer);
@@ -41,7 +42,7 @@ export async function retryViewerRequest<T>(
             signal?.removeEventListener('abort', abort);
             resolve();
           },
-          Math.min(remaining, delay * (0.8 + Math.random() * 0.4)),
+          Math.min(remaining, currentDelay * (0.8 + Math.random() * 0.4)),
         );
         signal?.addEventListener('abort', abort, { once: true });
       });

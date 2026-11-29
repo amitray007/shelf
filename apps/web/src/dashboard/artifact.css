@@ -1,5 +1,3 @@
-/* biome-ignore-all lint/complexity/noImportantStyles: Mobile reflow must override the panel library's inline flex dimensions. */
-
 .artifact-detail {
   width: min(100%, 1360px);
 }

@@ -384,7 +384,7 @@ async function cancelResponseBody(response: Response): Promise<void> {
 }
 
 async function requestApiJson<T>(
-  url: URL,
+  initialUrl: URL,
   options: {
     token: string;
     allowInsecureLoopback: boolean;
@@ -397,6 +397,7 @@ async function requestApiJson<T>(
   dependencies: Pick<ShelfClientDependencies, 'fetch'>,
   validate: (value: unknown) => value is T,
 ): Promise<T> {
+  let url = initialUrl;
   for (let redirects = 0; redirects <= 5; redirects += 1) {
     let response: Response;
     try {

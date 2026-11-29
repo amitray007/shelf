@@ -256,6 +256,7 @@ test('artifact detail keeps revision and share controls compact and explicit', a
   const artifactTitle = page.getByRole('heading', { level: 1, name: longArtifactName });
   await expect(artifactTitle).toBeVisible();
   expect(
+    // oxlint-disable-next-line unicorn/prefer-number-coercion -- CSS lengths or durations include units, so the test reads the numeric prefix.
     Number.parseFloat(
       await artifactTitle.evaluate((element) => getComputedStyle(element).fontSize),
     ),
@@ -396,7 +397,9 @@ test('private file preview reuses the canonical file surface', async ({ page }) 
   await expect(revisionSelector).toContainText('Latest Revision');
   const refreshButton = page.locator('.viewer-update-check');
   await page.route(`**/api/v1/artifacts/${artifactId}`, async (route) => {
-    await new Promise((resolve) => setTimeout(resolve, 250));
+    await new Promise((resolve) => {
+      setTimeout(resolve, 250);
+    });
     await route.continue();
   });
   await refreshButton.click();
@@ -409,7 +412,9 @@ test('private file preview reuses the canonical file surface', async ({ page }) 
   await page.unroute(`**/api/v1/artifacts/${artifactId}`);
 
   await page.route(`**/api/v1/revisions/${previousRevisionId}/content`, async (route) => {
-    await new Promise((resolve) => setTimeout(resolve, 250));
+    await new Promise((resolve) => {
+      setTimeout(resolve, 250);
+    });
     await route.continue();
   });
   await revisionSelector.click();
@@ -815,9 +820,11 @@ test('the public viewer scrubs its capability and reloads from tab-local state',
   await expect(fileViewTabs.getByRole('tab', { name: 'Preview' })).toBeVisible();
   await expect(fileViewTabs.getByRole('tab', { name: 'Source' })).toBeVisible();
   const mobileHeadingSizes = await page.locator('.markdown-body').evaluate((element) => ({
+    // oxlint-disable-next-line unicorn/prefer-number-coercion -- CSS lengths or durations include units, so the test reads the numeric prefix.
     document: Number.parseFloat(
       getComputedStyle(element.querySelector('h1') as HTMLElement).fontSize,
     ),
+    // oxlint-disable-next-line unicorn/prefer-number-coercion -- CSS lengths or durations include units, so the test reads the numeric prefix.
     section: Number.parseFloat(
       getComputedStyle(element.querySelector('h2') as HTMLElement).fontSize,
     ),
@@ -877,7 +884,9 @@ test('a shared-history viewer moves between revisions and returns to Latest', as
   await expect(refreshButton).toHaveAccessibleName('Refresh');
   const refreshResolvePattern = `**/api/v1/public/shares/${markdownShareId}/resolve`;
   await page.route(refreshResolvePattern, async (route) => {
-    await new Promise((resolve) => setTimeout(resolve, 250));
+    await new Promise((resolve) => {
+      setTimeout(resolve, 250);
+    });
     await route.continue();
   });
   await refreshButton.click();
@@ -1258,12 +1267,14 @@ test('reduced motion and the 200 percent layout equivalent preserve utility', as
     return { duration: style.transitionDuration, property: style.transitionProperty };
   });
   expect(reducedTransition.property).toBe('opacity');
+  // oxlint-disable-next-line unicorn/prefer-number-coercion -- CSS lengths or durations include units, so the test reads the numeric prefix.
   const reducedSeconds = Number.parseFloat(reducedTransition.duration);
   expect(reducedSeconds).toBeLessThanOrEqual(0.25);
   await page.keyboard.press('Escape');
   await expect(dialog).toHaveCount(0);
   await page.emulateMedia({ reducedMotion: 'no-preference', colorScheme: 'dark' });
   await issue.click();
+  // oxlint-disable-next-line unicorn/prefer-number-coercion -- CSS lengths or durations include units, so the test reads the numeric prefix.
   const defaultSeconds = Number.parseFloat(
     await dialog.evaluate((element) => getComputedStyle(element).transitionDuration),
   );
@@ -1434,6 +1445,8 @@ test('the active renderer cannot escape its opaque sandbox', async ({
           appApiRequests.push(entry);
         }
         if (entry.url === `${rendererOrigin}/render`) rendererRequests.push(entry);
+
+        return undefined;
       }),
     );
   });

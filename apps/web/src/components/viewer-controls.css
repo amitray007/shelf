@@ -360,7 +360,6 @@ body:has(.viewer-controlled) [data-base-ui-portal]:has(.viewer-revision-option) 
   z-index: 40;
 }
 body:has(.viewer-controlled) [role='listbox']:has(> .viewer-revision-option) {
-  /* biome-ignore lint/complexity/noImportantStyles: The select sets an inline max-height. */
   max-height: min(320px, calc(100dvh - 96px)) !important;
 }
 @media (max-width: 640px) {

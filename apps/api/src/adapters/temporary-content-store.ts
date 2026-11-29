@@ -68,9 +68,11 @@ export class TemporaryContentStore implements ContentStore, ContentReader {
     const path = this.#stagePath(stageId);
     const handle = await open(path, 'wx', 0o600);
     try {
-      await pipeline(Readable.from(content), handle.createWriteStream(), {
-        ...(options.signal === undefined ? {} : { signal: options.signal }),
-      });
+      await pipeline(
+        Readable.from(content),
+        handle.createWriteStream(),
+        options.signal === undefined ? {} : { signal: options.signal },
+      );
       return { stageId };
     } catch (error) {
       await handle.close().catch(() => undefined);

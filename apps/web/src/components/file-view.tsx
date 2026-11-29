@@ -1,5 +1,3 @@
-// biome-ignore-all lint/a11y/noNoninteractiveTabindex: Scrollable file content must be keyboard reachable.
-
 import { Button } from '@cloudflare/kumo/components/button';
 import { Tabs } from '@cloudflare/kumo/components/tabs';
 import { ChatCircleDotsIcon } from '@phosphor-icons/react/ChatCircleDots';
@@ -441,6 +439,7 @@ export function CodeView({
   readonly source: string;
 }) {
   return (
+    // oxlint-disable-next-line jsx-a11y/no-noninteractive-tabindex -- Keyboard users need to focus and scroll this preview region.
     <section aria-label={label} className="artifact-surface artifact-code" tabIndex={0}>
       <PierreCode fileName={fileName} lineNumbers={false} source={source} wrap={false} />
     </section>
@@ -448,6 +447,7 @@ export function CodeView({
 }
 
 export function SourceView({
+  // oxlint-disable-next-line react/no-object-type-as-default-prop -- Keep the current per-render fallback and its identity.
   annotations = [],
   fileName = 'source.txt',
   focusLine,
@@ -529,11 +529,13 @@ export function SourceView({
   }, [settingsOpen]);
 
   useEffect(() => {
+    // oxlint-disable-next-line react/set-state-in-effect -- Clear the selection when line selection is turned off.
     if (!settings.enableLineSelection) setSelectedLines(null);
   }, [settings.enableLineSelection]);
 
   useEffect(() => {
     if (!commentsVisible) {
+      // oxlint-disable-next-line react/set-state-in-effect -- Clear the expanded thread and line selection when comments are hidden.
       setSelectedLines(null);
       setExpandedLineNumber(undefined);
     }
@@ -550,6 +552,7 @@ export function SourceView({
 
   useEffect(() => {
     if (focusLine === undefined || !Number.isInteger(focusLine) || focusLine < 1) return;
+    // oxlint-disable-next-line react/set-state-in-effect -- An external focus request reveals annotations before scrolling to the line.
     setSettings((current) =>
       sourceCommentsVisible(current) ? current : { ...current, annotations: true, comments: true },
     );
@@ -721,6 +724,7 @@ export function SourceView({
                 <div
                   aria-label="Source view settings"
                   className="source-view-settings-popover"
+                  // oxlint-disable-next-line jsx-a11y/prefer-tag-over-role -- The existing panel controls visibility and focus without native dialog behavior.
                   role="dialog"
                 >
                   <div className="source-view-settings-heading">
@@ -855,6 +859,7 @@ export function SourceView({
           </div>
         </div>
       </ViewerToolbarContent>
+      {/* oxlint-disable-next-line jsx-a11y/no-noninteractive-element-interactions -- The region handles focus or keyboard events for its existing controls. */}
       <section
         aria-label="Source code"
         className="source-view-content"
@@ -972,6 +977,7 @@ export function FileView({
   }, [sidebarOpen]);
 
   useEffect(() => {
+    // oxlint-disable-next-line react/set-state-in-effect -- A focus request switches to the source view once its content exists.
     if (requestedFocusLine !== undefined && source !== undefined) setMode('source');
   }, [requestedFocusLine, source]);
 

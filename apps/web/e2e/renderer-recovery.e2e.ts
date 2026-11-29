@@ -12,8 +12,9 @@ for (const fault of ['503', 'reset', 'persistent'] as const) {
       nonces.add(fields.get('nonce') ?? '');
       expect(route.request().url()).not.toContain(shareSecret);
       if (requests === 1 || fault === 'persistent') {
-        if (fault === 'reset') await route.abort('connectionreset');
-        else await route.fulfill({ status: 503, contentType: 'text/plain', body: 'Unavailable' });
+        await (fault === 'reset'
+          ? route.abort('connectionreset')
+          : route.fulfill({ status: 503, contentType: 'text/plain', body: 'Unavailable' }));
         return;
       }
       const response = await route.fetch();

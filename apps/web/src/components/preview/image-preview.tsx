@@ -1,5 +1,3 @@
-// biome-ignore-all lint/a11y/noNoninteractiveTabindex: Scrollable image previews must be keyboard reachable.
-
 import { MagnifyingGlassMinusIcon } from '@phosphor-icons/react/MagnifyingGlassMinus';
 import { MagnifyingGlassPlusIcon } from '@phosphor-icons/react/MagnifyingGlassPlus';
 import { useEffect, useLayoutEffect, useRef, useState } from 'react';
@@ -87,6 +85,7 @@ export function ImagePreview({ alt, src }: { readonly alt: string; readonly src:
   }
 
   return (
+    // oxlint-disable-next-line jsx-a11y/no-noninteractive-element-interactions -- The preview handles image panning and zoom within its focusable region.
     <section
       aria-label="Image preview"
       className="artifact-surface image-preview"
@@ -152,6 +151,7 @@ export function ImagePreview({ alt, src }: { readonly alt: string; readonly src:
         aria-label="Image canvas"
         className="artifact-image image-preview-viewport"
         ref={viewport}
+        // oxlint-disable-next-line jsx-a11y/no-noninteractive-tabindex -- Keyboard users need to focus and scroll this preview region.
         tabIndex={0}
       >
         {failed ? (

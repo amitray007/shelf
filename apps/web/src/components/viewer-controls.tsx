@@ -52,6 +52,7 @@ export function ViewerControls({
   children,
   actions,
   title,
+  // oxlint-disable-next-line react/no-object-type-as-default-prop -- Keep the current per-render fallback and its identity.
   metadata = {},
   revision,
   privatePreview = false,
@@ -152,6 +153,7 @@ export function ViewerControls({
           hidden={!open}
           id={id}
           ref={panelRef}
+          // oxlint-disable-next-line jsx-a11y/prefer-tag-over-role -- The existing panel controls visibility and focus without native dialog behavior.
           role="dialog"
           tabIndex={-1}
         >
@@ -168,6 +170,7 @@ export function ViewerControls({
               <XIcon aria-hidden="true" size={18} />
             </button>
           </div>
+          {/* oxlint-disable-next-line jsx-a11y/interactive-supports-focus -- Keyboard focus belongs on the active tab, with no extra tab stop on the tab list. */}
           <div
             aria-label="Artifact panel"
             className="viewer-details-tabs"
@@ -184,7 +187,7 @@ export function ViewerControls({
                       ? 'actions'
                       : 'details';
               setTab(next);
-              document.getElementById(`${id}-${next}-tab`)?.focus();
+              document.querySelector<HTMLElement>(`#${CSS.escape(`${id}-${next}-tab`)}`)?.focus();
             }}
           >
             <button
@@ -364,6 +367,7 @@ export function ViewerSidebarLauncher({
   useEffect(() => {
     if (!sidebarCloser) return;
     const closer = open ? onToggle : null;
+    // oxlint-disable-next-line react/immutability -- The provider shares a mutable ref to install and remove the active sidebar closer.
     sidebarCloser.current = closer;
     return () => {
       if (sidebarCloser.current === closer) sidebarCloser.current = null;

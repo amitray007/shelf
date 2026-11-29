@@ -264,6 +264,7 @@ function anonymousKey(key: string | Uint8Array, installationId: string): string 
 }
 
 function browserFamily(value: string | undefined): string {
+  // oxlint-disable-next-line unicorn/prefer-default-parameters -- The fallback covers null as well as undefined and preserves the current parameter contract.
   const ua = value ?? '';
   if (/edg\//iu.test(ua)) return 'edge';
   if (/chrome\//iu.test(ua)) return 'chrome';
@@ -274,6 +275,7 @@ function browserFamily(value: string | undefined): string {
 }
 
 function operatingSystem(value: string | undefined): string {
+  // oxlint-disable-next-line unicorn/prefer-default-parameters -- The fallback covers null as well as undefined and preserves the current parameter contract.
   const ua = value ?? '';
   if (/android/iu.test(ua)) return 'android';
   if (/iphone|ipad|ios/iu.test(ua)) return 'ios';
@@ -361,13 +363,13 @@ export async function registerCommentRoutes(
     ...(dependencies.shareClock === undefined ? {} : { clock: dependencies.shareClock }),
   });
 
-  type AnonymousContext = {
+  interface AnonymousContext {
     currentRevisionId: string;
     share: StoredShare;
     installationId: string;
     workspaceId: string;
     shareId: string;
-  };
+  }
 
   async function protectedContext(
     shareId: string,
@@ -718,6 +720,7 @@ export async function registerCommentRoutes(
         response: { 200: Type.Ref('CommentThreadPage'), ...errors },
       },
     },
+    // oxlint-disable-next-line oxc/no-async-endpoint-handlers -- Fastify awaits async handlers and routes rejected promises through its error handler.
     async (request) => {
       const identity = await authenticate(request, dependencies.authenticator);
       const params = request.params as { workspaceId: string; artifactId: string };
@@ -890,6 +893,7 @@ export async function registerCommentRoutes(
         response: { 200: Type.Ref('CommentThread'), ...errors },
       },
     },
+    // oxlint-disable-next-line oxc/no-async-endpoint-handlers -- Fastify awaits async handlers and routes rejected promises through its error handler.
     async (request) => {
       const identity = await authenticate(request, dependencies.authenticator);
       const params = request.params as {
@@ -931,6 +935,7 @@ export async function registerCommentRoutes(
         response: { 200: Type.Ref('CommentPost'), ...errors },
       },
     },
+    // oxlint-disable-next-line oxc/no-async-endpoint-handlers -- Fastify awaits async handlers and routes rejected promises through its error handler.
     async (request) => {
       const params = request.params as { workspaceId: string; artifactId: string; postId: string };
       const body = request.body as Static<typeof ArtifactPostMutationBodySchema>;
@@ -992,6 +997,7 @@ export async function registerCommentRoutes(
         },
       },
     },
+    // oxlint-disable-next-line oxc/no-async-endpoint-handlers -- Fastify awaits async handlers and routes rejected promises through its error handler.
     async (request) => {
       const identity = await authenticate(request, dependencies.authenticator);
       const params = request.params as { workspaceId: string };

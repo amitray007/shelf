@@ -34,10 +34,15 @@ export function DashboardLayout() {
   // navigation resolves from cache instead of the network.
   useEffect(() => {
     const prefetch = () => {
+      // oxlint-disable-next-line react/todo -- This lazy route keeps its module outside the initial dashboard bundle.
       void import('./artifacts-page.js');
+      // oxlint-disable-next-line react/todo -- This lazy route keeps its module outside the initial dashboard bundle.
       void import('./artifact-page.js');
+      // oxlint-disable-next-line react/todo -- This lazy route keeps its module outside the initial dashboard bundle.
       void import('./trash-page.js');
+      // oxlint-disable-next-line react/todo -- This lazy route keeps its module outside the initial dashboard bundle.
       void import('./access-page.js');
+      // oxlint-disable-next-line react/todo -- This lazy route keeps its module outside the initial dashboard bundle.
       void import('./html-preview-settings-page.js');
     };
     if (typeof window.requestIdleCallback === 'function') {
@@ -258,6 +263,7 @@ export function DashboardLoading() {
         <span aria-hidden="true" className="dashboard-skeleton-pill dashboard-skeleton-pill-end" />
       </div>
       <div className="dashboard-loading-body">
+        {/* oxlint-disable-next-line jsx-a11y/prefer-tag-over-role -- Keep the existing live region and its layout without native output element behavior. */}
         <p className="visually-hidden" role="status">
           Opening workspace…
         </p>

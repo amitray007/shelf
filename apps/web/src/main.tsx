@@ -196,7 +196,7 @@ window.addEventListener('hashchange', () => {
   if (captureCurrentCapability() !== null) void router.revalidate();
 });
 
-const root = document.getElementById('root');
+const root = document.querySelector('#root');
 if (root === null) throw new Error('Viewer root is unavailable');
 
 createRoot(root).render(<RouterProvider router={router} />);

@@ -3,6 +3,7 @@ import { ShelfCoreError } from '@shelf/core';
 import type { FastifyError, FastifyInstance } from 'fastify';
 
 export class AuthenticationRequiredError extends ShelfCoreError {
+  // oxlint-disable-next-line unicorn/custom-error-definition -- Preserve the error name used by existing diagnostic output.
   constructor() {
     super('AUTHENTICATION_REQUIRED', 'Authentication is required.', { retryable: false });
   }
@@ -37,6 +38,7 @@ function statusFor(code: ErrorCode): number {
       return 503;
     case 'INTERNAL_ERROR':
       return 500;
+    // no default
   }
 }
 

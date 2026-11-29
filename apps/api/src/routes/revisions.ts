@@ -231,7 +231,7 @@ function matchesEntityTag(value: string | undefined, entityTag: string): boolean
 function encodedFileName(value: string): string {
   return encodeURIComponent(value).replace(
     /['()*]/gu,
-    (character) => `%${character.charCodeAt(0).toString(16).toUpperCase()}`,
+    (character) => `%${(character.codePointAt(0) ?? 0).toString(16).toUpperCase()}`,
   );
 }
 
@@ -248,7 +248,7 @@ function attachmentDisposition(originalFileName: string, revisionId: string): st
   if (unicodeName === '' || unicodeName === '.' || unicodeName === '..') {
     unicodeName = `revision-${revisionId}.bin`;
   }
-  let asciiName = unicodeName.replace(/[^\x20-\x7e]/gu, '_').replace(/["\\;]/gu, '_');
+  let asciiName = unicodeName.replace(/[^\u0020-\u007E]/gu, '_').replace(/["\\;]/gu, '_');
   if (asciiName === '' || asciiName === '.' || asciiName === '..') {
     asciiName = `revision-${revisionId}.bin`;
   }

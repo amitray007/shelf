@@ -36,9 +36,12 @@ for (const [format, shareId, resolution] of [
     await page.goto(`/s/${shareId}#${shareSecret}`);
     const preview =
       format === 'Markdown' ? page.locator('.markdown-body') : page.locator('.renderer-stage');
-    if (format === 'Markdown') await expect(preview).toContainText('One useful idea');
-    else await expect(preview).toHaveAttribute('data-status', 'ready');
-    await preview.evaluate((element) => element.setAttribute('data-preserved', 'yes'));
+    await (format === 'Markdown'
+      ? expect(preview).toContainText('One useful idea')
+      : expect(preview).toHaveAttribute('data-status', 'ready'));
+    await preview.evaluate((element: HTMLElement) => {
+      element.dataset.preserved = 'yes';
+    });
     const initialContentRequests = contentRequests;
     const initialRendererRequests = rendererRequests;
     const newerRevision = {
@@ -117,7 +120,9 @@ test('unchanged and failed background checks leave content and controls quiet', 
   await page.goto(`/s/${markdownShareId}#${shareSecret}`);
   const preview = page.locator('.markdown-body');
   await expect(preview).toContainText('One useful idea');
-  await preview.evaluate((element) => element.setAttribute('data-preserved', 'yes'));
+  await preview.evaluate((element: HTMLElement) => {
+    element.dataset.preserved = 'yes';
+  });
   for (const status of [200, 503]) {
     await page.route(`**/shares/${markdownShareId}/resolve`, (route) =>
       route.fulfill({ status, json: status === 200 ? markdownResolution : {} }),

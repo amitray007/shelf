@@ -8,6 +8,7 @@ import {
 
 export type CanonicalErrorEnvelope = ErrorEnvelope;
 
+// oxlint-disable-next-line unicorn/custom-error-definition -- Preserve the error name used by existing diagnostic output.
 export class CliFailure extends Error {
   readonly envelope: CanonicalErrorEnvelope;
   readonly exitCode: CliExitCode;
@@ -41,7 +42,9 @@ export function redactValue(value: unknown, secrets: readonly (string | undefine
     (secret): secret is string => secret !== undefined && secret.length > 0,
   );
   if (typeof value === 'string') {
-    return present.reduce((text, secret) => text.replaceAll(secret, '[REDACTED]'), value);
+    let text = value;
+    for (const secret of present) text = text.replaceAll(secret, '[REDACTED]');
+    return text;
   }
   if (Array.isArray(value)) return value.map((item) => redactValue(item, present));
   if (typeof value === 'object' && value !== null) {

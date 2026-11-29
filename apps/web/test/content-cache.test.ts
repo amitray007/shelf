@@ -32,7 +32,7 @@ describe('ContentCache', () => {
     };
 
     const first = await cache.getOrLoad(key('a.md'), load);
-    new Uint8Array(first)[0] = 'x'.charCodeAt(0);
+    new Uint8Array(first)[0] = 0x78;
     const second = await cache.getOrLoad(key('a.md'), load);
 
     expect(loads).toBe(1);

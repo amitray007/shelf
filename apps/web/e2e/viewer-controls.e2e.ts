@@ -28,6 +28,7 @@ for (const [kind, shareId] of [
         if (content === null) throw new Error('Markdown content is missing');
         const styles = getComputedStyle(element);
         const horizontalPadding =
+          // oxlint-disable-next-line unicorn/prefer-number-coercion -- CSS lengths or durations include units, so the test reads the numeric prefix.
           Number.parseFloat(styles.paddingInlineStart) + Number.parseFloat(styles.paddingInlineEnd);
         return {
           actual: content.getBoundingClientRect().width,
@@ -283,8 +284,9 @@ test('folder discussion stays open and preserves a reply while details changes',
   await page.goto(`/s/${folderShareId}#${shareSecret}`);
   const discussionTab = page.getByRole('tab', { name: 'Show discussion', exact: true });
   await expect(page.getByRole('region', { name: 'Folder browser' })).toBeVisible();
-  if (await discussionTab.isVisible()) await discussionTab.click();
-  else await page.getByRole('button', { name: 'Open discussion' }).click();
+  await ((await discussionTab.isVisible())
+    ? discussionTab.click()
+    : page.getByRole('button', { name: 'Open discussion' }).click());
   await page.getByRole('button', { name: 'Discussion started by Ada' }).click();
   const reply = page.getByRole('textbox', { name: 'Reply to this discussion…' });
   await reply.fill('Keep reviewing while details is open.');

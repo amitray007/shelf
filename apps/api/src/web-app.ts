@@ -169,11 +169,11 @@ export async function registerWebApp(app: FastifyInstance, options: WebAppOption
     preCompressed: true,
   });
 
-  for (const favicon of ['favicon.svg', 'favicon.ico']) {
-    app.get(`/${favicon}`, { schema: { hide: true } }, async (_request, reply) => {
+  for (const faviconFile of ['favicon.svg', 'favicon.ico']) {
+    app.get(`/${faviconFile}`, { schema: { hide: true } }, async (_request, reply) => {
       void reply.header('Cache-Control', 'public, max-age=86400');
       void reply.header('X-Content-Type-Options', 'nosniff');
-      return reply.sendFile(favicon, root, {
+      return reply.sendFile(faviconFile, root, {
         cacheControl: false,
         immutable: false,
         maxAge: 0,

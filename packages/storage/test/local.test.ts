@@ -42,14 +42,14 @@ describe('LocalContentStorage', () => {
     roots.push(root);
     const storage = new LocalContentStorage({ root });
     const staged = await storage.stage((async function* empty() {})(), {});
-    const descriptor = {
+    const stagedDescriptor = {
       contentHash: `sha256:${createHash('sha256').update('').digest('hex')}`,
       byteCount: 0,
     };
-    const sealed = await storage.seal(staged, descriptor);
-    const chunks: Uint8Array[] = [];
-    for await (const chunk of await storage.read(sealed, {})) chunks.push(chunk);
-    expect(Buffer.concat(chunks)).toEqual(Buffer.alloc(0));
+    const sealed = await storage.seal(staged, stagedDescriptor);
+    const bodyChunks: Uint8Array[] = [];
+    for await (const chunk of await storage.read(sealed, {})) bodyChunks.push(chunk);
+    expect(Buffer.concat(bodyChunks)).toEqual(Buffer.alloc(0));
     await expect(storage.read(sealed, { range: { start: 0, end: 0 } })).rejects.toThrow(
       'Invalid content byte range',
     );

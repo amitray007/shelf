@@ -1,5 +1,3 @@
-// biome-ignore-all lint/a11y/noNoninteractiveTabindex: Scrollable preview panes must be keyboard reachable.
-
 import { type KeyboardEvent, type ReactNode, useId, useRef } from 'react';
 
 import './structured-data-preview.css';
@@ -22,7 +20,7 @@ export function PreviewModeTabs({
   sourceLabel = 'Source',
 }: PreviewModeTabsProps) {
   const id = useId().replaceAll(':', '');
-  const tabRefs = useRef<Partial<Record<PreviewMode, HTMLButtonElement>>>({});
+  const tabRefs = useRef(new Map<PreviewMode, HTMLButtonElement>());
   const modes: readonly PreviewMode[] = ['preview', 'source'];
 
   const handleKeyDown = (event: KeyboardEvent<HTMLButtonElement>) => {
@@ -44,7 +42,7 @@ export function PreviewModeTabs({
           : (currentIndex + (event.key === 'ArrowRight' ? 1 : -1) + modes.length) % modes.length;
     const nextMode = modes[nextIndex] ?? 'preview';
     onModeChange(nextMode);
-    tabRefs.current[nextMode]?.focus();
+    tabRefs.current.get(nextMode)?.focus();
   };
 
   return (
@@ -62,8 +60,8 @@ export function PreviewModeTabs({
             onClick={() => onModeChange(mode)}
             onKeyDown={handleKeyDown}
             ref={(element) => {
-              if (element === null) delete tabRefs.current[mode];
-              else tabRefs.current[mode] = element;
+              if (element === null) tabRefs.current.delete(mode);
+              else tabRefs.current.set(mode, element);
             }}
             role="tab"
             tabIndex={selected ? 0 : -1}
@@ -100,6 +98,7 @@ export function SourcePane({
 }) {
   return (
     <section aria-label={label} className="preview-source-shell">
+      {/* oxlint-disable-next-line jsx-a11y/no-noninteractive-tabindex -- Keyboard users need to focus and scroll this preview region. */}
       <pre className="preview-source" tabIndex={0}>
         {source}
       </pre>

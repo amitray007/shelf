@@ -156,5 +156,7 @@ try {
   if (!passed) process.exitCode = 1;
 } finally {
   child.send({ type: 'stop' });
-  await new Promise((resolve) => child.once('exit', resolve));
+  await new Promise((resolve) => {
+    child.once('exit', resolve);
+  });
 }

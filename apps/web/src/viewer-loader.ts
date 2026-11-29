@@ -110,9 +110,12 @@ export async function loadViewerPayload(
         // file now so the browser finds it in the content cache instead of starting then.
         const landing = folderLandingFile(page.items);
         if (landing !== undefined)
+          // oxlint-disable-next-line promise/no-nesting -- The landing request is detached from the first-page promise so it does not extend its lifetime.
           void loadViewerFolderEntryBytes(resolution, authority, landing, signal).catch(
             () => undefined,
           );
+
+        return undefined;
       })
       .catch(() => undefined);
     if (typeof window !== 'undefined') prefetchRendererModules({ kind: 'folder' });

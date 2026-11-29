@@ -736,7 +736,7 @@ describe('share access policies', () => {
       }),
       capabilityCodec,
       clock: () => new Date('2026-08-18T00:00:00.000Z'),
-      generateShareId: () => `shr_${String.fromCharCode(65 + suffix++).repeat(22)}`,
+      generateShareId: () => `shr_${String.fromCodePoint(65 + suffix++).repeat(22)}`,
       generatePublicCode: () => 'PublicCode12',
     });
     const base = {

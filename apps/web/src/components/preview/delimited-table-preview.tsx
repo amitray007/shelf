@@ -1,5 +1,3 @@
-// biome-ignore-all lint/a11y/noNoninteractiveTabindex: Scrollable table previews must be keyboard reachable.
-
 import { useEffect, useId, useMemo, useRef, useState } from 'react';
 import { ViewerToolbarContent } from '../viewer-controls.js';
 
@@ -133,7 +131,8 @@ export function parseDelimitedSource(
     return null;
   };
 
-  for (let index = 0; index < normalizedSource.length && !stopped; index += 1) {
+  for (let index = 0; index < normalizedSource.length; index += 1) {
+    if (stopped) break;
     const character = normalizedSource[index] ?? '';
     if (quoted) {
       if (character === '"') {
@@ -271,6 +270,7 @@ function CellInspector({
         aria-labelledby={titleId}
         aria-modal="true"
         className="preview-inspector"
+        // oxlint-disable-next-line jsx-a11y/prefer-tag-over-role -- The existing panel controls visibility and focus without native dialog behavior.
         role="dialog"
       >
         <div className="preview-inspector-header">
@@ -345,6 +345,7 @@ export function DelimitedTablePreview({
   const hasMoreVisibleRows = matchingRows.length > visibleRows.length;
 
   useEffect(() => {
+    // oxlint-disable-next-line react/set-state-in-effect -- Clear the cell inspector selection when the user switches to source.
     if (mode === 'source') setSelectedCell(null);
   }, [mode]);
 
@@ -399,6 +400,7 @@ export function DelimitedTablePreview({
             <section
               aria-label={`${fileName} horizontally scrollable table`}
               className="delimited-table-scroll"
+              // oxlint-disable-next-line jsx-a11y/no-noninteractive-tabindex -- Keyboard users need to focus and scroll this preview region.
               tabIndex={0}
             >
               <table className="delimited-table">

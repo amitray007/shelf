@@ -21,7 +21,7 @@ const { canonicalFolderManifest, validateFolderManifestInput } = await import(
 const sampleArgument = process.argv.find((value) => value.startsWith('--samples='));
 const samples =
   sampleArgument === undefined ? 9 : Number(sampleArgument.slice('--samples='.length));
-assert(Number.isInteger(samples) && samples > 0, '--samples must be a positive integer');
+assert.ok(Number.isInteger(samples) && samples > 0, '--samples must be a positive integer');
 const iterations = 1_000;
 
 async function measure(run) {
@@ -325,8 +325,8 @@ async function rendererBenchmarks() {
       publicCode: authority.publicCode,
       sessionPath: '/f/synthetic.signature/',
     });
-    assert(result.includes('src="/f/synthetic.signature/image.png"'));
-    assert(!result.includes(prefix));
+    assert.ok(result.includes('src="/f/synthetic.signature/image.png"'));
+    assert.ok(!result.includes(prefix));
   });
   console.log(
     JSON.stringify({

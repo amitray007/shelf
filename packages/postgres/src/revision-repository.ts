@@ -1520,7 +1520,8 @@ export class PostgresRevisionRepository
         .where('installation_id', '=', request.namespace.installationId)
         .where('workspace_id', '=', request.namespace.workspaceId)
         .executeTakeFirst();
-      if (workspace?.deleted_at != null) {
+      const deletedAt = workspace?.deleted_at;
+      if (deletedAt !== null && deletedAt !== undefined) {
         return { status: 'not-found' as const };
       }
 

@@ -119,6 +119,7 @@ export function ReviewComposer({
       setBody('');
     } catch (cause) {
       setError(cause instanceof Error ? cause.message : 'Could not save this comment.');
+      // oxlint-disable-next-line react/todo -- Keep the cleanup and error propagation of this try/finally block.
     } finally {
       setPending(false);
     }

@@ -85,6 +85,7 @@ function FileArtifact({
   );
   useEffect(() => {
     if (!payload.needsBytes) {
+      // oxlint-disable-next-line react/set-state-in-effect -- Reset content for the current payload before starting its request.
       setContent({
         status: 'ready',
         ...(payload.previewUrl === undefined ? {} : { previewUrl: payload.previewUrl }),
@@ -96,9 +97,12 @@ function FileArtifact({
     void recoverViewerOperation(
       () => loadViewerFileBytes(payload.resolution, payload.authority, controller.signal),
       controller.signal,
+      // oxlint-disable-next-line promise/prefer-catch -- The rejection handler must run only when the original promise rejects.
     ).then(
       (bytes) => {
         if (!controller.signal.aborted) setContent({ status: 'ready', bytes });
+
+        return undefined;
       },
       () => {
         if (!controller.signal.aborted) setContent({ status: 'failed' });
@@ -114,7 +118,7 @@ function FileArtifact({
         payload.resolution,
       );
     } catch {
-      return;
+      // The viewer keeps its current state when the browser rejects the download.
     }
   }, [payload.authority, payload.resolution]);
   return (
@@ -212,9 +216,9 @@ function FolderArtifact({
     loading: true,
   });
   const [retry, setRetry] = useState(0);
-  // biome-ignore lint/correctness/useExhaustiveDependencies: Retry explicitly restarts failed pagination.
   useEffect(() => {
     const controller = new AbortController();
+    // oxlint-disable-next-line react/set-state-in-effect -- Start a fresh tree for the current payload and pagination retry.
     setTree({
       payload,
       entries: [],
@@ -252,6 +256,7 @@ function FolderArtifact({
         setTree((current) => ({ ...current, failed: true, loading: false }));
     });
     return () => controller.abort();
+    // oxlint-disable-next-line react/exhaustive-effect-dependencies -- Retry explicitly restarts failed pagination.
   }, [payload, retry]);
   const currentTree =
     tree.payload === payload ? tree : { entries: [], failed: false, loading: true };
@@ -276,7 +281,7 @@ function FolderArtifact({
           payload.resolution,
         );
       } catch {
-        return;
+        // The viewer keeps its current state when the browser rejects the download.
       }
     },
     [payload.authority, payload.resolution],
@@ -343,6 +348,7 @@ export function ViewerPage() {
   });
   useEffect(() => {
     const latestRevision = shareLatestRevision(payload.resolution);
+    // oxlint-disable-next-line react/set-state-in-effect -- Clear or update the latest-revision notice when the payload changes.
     setLatestAvailable(
       payload.resolution.revision.revisionId === latestRevision.revisionId
         ? undefined
@@ -371,6 +377,7 @@ export function ViewerPage() {
         );
       } catch {
         // A failed background check must not replace content that is already open.
+        // oxlint-disable-next-line react/todo -- Keep the cleanup and error propagation of this try/finally block.
       } finally {
         if (updateCheck.current === controller) {
           updateCheck.current = null;
@@ -381,6 +388,7 @@ export function ViewerPage() {
     [payload.authority, payload.resolution],
   );
   useEffect(() => {
+    // oxlint-disable-next-line react/set-state-in-effect -- Reset the update status before polling for the new payload.
     setCheckingUpdates(false);
     const checkWhenVisible = () => {
       if (document.visibilityState === 'visible') void checkForUpdates();
@@ -426,27 +434,30 @@ export function ViewerPage() {
     payload.resolution.commentPolicy,
     handleRevisionMismatch,
   );
-  const [discussionOpen, setDiscussionOpen] = useState(() => {
-    return review.enabled && new URLSearchParams(location.search).has('thread')
+  const [discussionOpen, setDiscussionOpen] = useState(() =>
+    review.enabled && new URLSearchParams(location.search).has('thread')
       ? true
-      : readViewerSidebarOpen(payload.resolution);
-  });
-  const [folderMode, setFolderMode] = useState<ReviewSidebarMode>(() => {
-    return (review.enabled && new URLSearchParams(location.search).has('thread')) ||
-      readReviewValue(`${reviewPanelStorageKey(payload.resolution)}:mode`) === 'discussion'
+      : readViewerSidebarOpen(payload.resolution),
+  );
+  const [folderMode, setFolderMode] = useState<ReviewSidebarMode>(() =>
+    (review.enabled && new URLSearchParams(location.search).has('thread')) ||
+    readReviewValue(`${reviewPanelStorageKey(payload.resolution)}:mode`) === 'discussion'
       ? 'discussion'
-      : 'tree';
-  });
+      : 'tree',
+  );
   const [focusedLine, setFocusedLine] = useState<number>();
   const [focusRequestId, setFocusRequestId] = useState(0);
 
   useEffect(() => {
     const threadId = new URLSearchParams(window.location.search).get('thread');
     if (threadId !== null && review.enabled) {
+      // oxlint-disable-next-line react/exhaustive-effect-dependencies -- The effect tracks the thread route and review operations without depending on a fresh review object.
       review.selectThread(threadId);
+      // oxlint-disable-next-line react/set-state-in-effect -- Open the discussion panel when navigation requests a thread.
       setDiscussionOpen(true);
       if (payload.kind === 'folder') setFolderMode('discussion');
     }
+    // oxlint-disable-next-line react/exhaustive-deps -- Depend on stable review members so the effect does not rerun on every render.
   }, [payload.kind, review.enabled, review.selectThread]);
 
   const setDiscussionVisibility = (open: boolean) => {

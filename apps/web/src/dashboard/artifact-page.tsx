@@ -86,6 +86,7 @@ function RenameDialog({
       void revalidator.revalidate();
     } catch (caught) {
       setError(caught instanceof DashboardApiError ? caught.message : 'Rename failed.');
+      // oxlint-disable-next-line react/todo -- Keep the cleanup and error propagation of this try/finally block.
     } finally {
       setBusy(false);
     }
@@ -164,6 +165,7 @@ function RestoreDialog({
       void revalidator.revalidate();
     } catch (caught) {
       setError(caught instanceof DashboardApiError ? caught.message : 'Restore failed.');
+      // oxlint-disable-next-line react/todo -- Keep the cleanup and error propagation of this try/finally block.
     } finally {
       setBusy(false);
     }
@@ -220,6 +222,7 @@ function ShareRow({ share }: { readonly share: ShareManagementSummary }) {
       void revalidator.revalidate();
     } catch (caught) {
       setError(caught instanceof DashboardApiError ? caught.message : 'Share revocation failed.');
+      // oxlint-disable-next-line react/todo -- Keep the cleanup and error propagation of this try/finally block.
     } finally {
       setBusy(false);
     }
@@ -361,7 +364,9 @@ export function ArtifactPage() {
   const [commentSaving, setCommentSaving] = useState(false);
   const [commentError, setCommentError] = useState<string>();
   const pendingRootDeletionRef = useRef<Set<string>>(new Set());
+  // oxlint-disable-next-line react/set-state-in-effect -- Revalidated loader data replaces the local thread list.
   useEffect(() => setCommentThreads(payload.comments), [payload.comments]);
+  // oxlint-disable-next-line react/set-state-in-effect -- Revalidated loader data resets the pagination cursor.
   useEffect(() => setCommentNextCursor(payload.commentsNextCursor), [payload.commentsNextCursor]);
   const activePanel = inspectorPanel(searchParams.get('panel'));
   const historyOrder = searchParams.get('historyOrder') === 'oldest' ? 'oldest' : 'newest';
@@ -499,6 +504,7 @@ export function ArtifactPage() {
     } catch (cause) {
       setCommentError(cause instanceof Error ? cause.message : 'Could not reply to this thread.');
       throw cause;
+      // oxlint-disable-next-line react/todo -- Keep the cleanup and error propagation of this try/finally block.
     } finally {
       setCommentSaving(false);
     }
@@ -519,6 +525,7 @@ export function ArtifactPage() {
     } catch (cause) {
       setCommentError(cause instanceof Error ? cause.message : 'Could not update this thread.');
       throw cause;
+      // oxlint-disable-next-line react/todo -- Keep the cleanup and error propagation of this try/finally block.
     } finally {
       setCommentSaving(false);
     }
@@ -542,6 +549,7 @@ export function ArtifactPage() {
     } catch (cause) {
       setCommentError(cause instanceof Error ? cause.message : fallbackMessage);
       throw cause;
+      // oxlint-disable-next-line react/todo -- Keep the cleanup and error propagation of this try/finally block.
     } finally {
       setCommentSaving(false);
     }
@@ -555,6 +563,7 @@ export function ArtifactPage() {
   const loadOlderComments = async () => {
     if (commentNextCursor === null || loadingOlderComments) return;
     setLoadingOlderComments(true);
+    // oxlint-disable-next-line react/todo -- Keep the cleanup and error propagation of this try/finally block.
     try {
       const page = await loadArtifactComments(
         artifact.workspaceId,

@@ -124,7 +124,8 @@ function artifactCursor(
 ) {
   if (value === undefined) return undefined;
   const cursor = decodeCursor(value, 'artifacts');
-  const timestamp = typeof cursor.timestamp === 'string' ? Date.parse(cursor.timestamp) : NaN;
+  const timestamp =
+    typeof cursor.timestamp === 'string' ? Date.parse(cursor.timestamp) : Number.NaN;
   if (
     cursor.sort !== sort ||
     cursor.order !== order ||

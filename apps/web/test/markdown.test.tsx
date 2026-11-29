@@ -142,13 +142,10 @@ describe('Markdown rendering', () => {
 
   it('rejects unsafe link protocols and does not fetch remote Markdown images', () => {
     const html = renderToStaticMarkup(
-      <MarkdownView
-        source={
-          '[unsafe](javascript:alert(1)) [safe](https://example.com) ![track](https://evil.test/x.png)'
-        }
-      />,
+      <MarkdownView source="[unsafe](javascript:alert(1)) [safe](https://example.com) ![track](https://evil.test/x.png)" />,
     );
 
+    // oxlint-disable-next-line eslint/no-script-url -- This fixture checks that the preview rejects unsafe link schemes.
     expect(html).not.toContain('javascript:');
     expect(html).toContain('href="https://example.com"');
     expect(html).toContain('rel="noreferrer noopener"');
@@ -238,7 +235,7 @@ describe('viewer document properties', () => {
   );
   it('renders panel properties as labelled rows with escaped values', () => {
     const html = renderToStaticMarkup(
-      <MarkdownFrontMatter panel format="yaml" source={'status: "<script>alert(1)</script>"'} />,
+      <MarkdownFrontMatter panel format="yaml" source='status: "<script>alert(1)</script>"' />,
     );
     expect(html).toContain('Document properties');
     expect(html).toContain('<dt title="status">Status</dt>');

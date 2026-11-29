@@ -73,7 +73,11 @@ function publish(revisionId: string, contentHashCharacter: string): StoredPublis
   };
 }
 
-function share(shareId: string, target: StoredShare['target'] = { mode: 'latest' }): StoredShare {
+function share(
+  shareId: string,
+  providedTarget: StoredShare['target'] | undefined = undefined,
+): StoredShare {
+  const target = providedTarget === undefined ? { mode: 'latest' } : providedTarget;
   return {
     apiVersion: 'v1',
     installationId: 'installation-main',

@@ -94,6 +94,7 @@ export function createOperatorService(options: {
         await workspaces.assertOwnerHolds({ owner: installedOwner, grants: input.grants });
       } catch (error) {
         if (error instanceof OwnerGrantDeniedError) {
+          // oxlint-disable-next-line eslint/preserve-caught-error, unicorn/prefer-type-error -- Do not attach a different error to the failure exposed by this boundary. Keep the existing Error class at this boundary.
           throw new Error('The owner does not hold that workspace action.');
         }
         throw error;

@@ -192,7 +192,9 @@ describe('renderer module prefetching', () => {
     const rendering = await import('../src/rendering.js');
     rendering.prefetchRendererModules(revision);
     // The prefetch fires a floating dynamic import, so let the module graph settle first.
-    await new Promise((resolve) => setTimeout(resolve, 0));
+    await new Promise((resolve) => {
+      setTimeout(resolve, 0);
+    });
     return prefetchedModules;
   }
 

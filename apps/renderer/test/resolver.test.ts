@@ -201,7 +201,7 @@ describe('core HTML resolver', () => {
 
   it('reads sibling files and nested HTML from the granted revision', async () => {
     const script = new TextEncoder().encode('export const ready = true;');
-    const resolver = folderResolver(
+    const testResolver = folderResolver(
       rendererFolderDependencies({
         'index.html': { mediaType: 'text/html', content: new TextEncoder().encode(html) },
         'js/app.js': { mediaType: 'text/javascript', content: script },
@@ -213,7 +213,7 @@ describe('core HTML resolver', () => {
       sessionId: rendererIds.sessionId,
     };
 
-    const file = await resolver.readFolderFile?.({
+    const file = await testResolver.readFolderFile?.({
       authority,
       revisionId: rendererIds.revision,
       path: 'js/app.js',
@@ -229,21 +229,21 @@ describe('core HTML resolver', () => {
     expect(Buffer.concat(chunks).toString()).toBe('const');
 
     await expect(
-      resolver.readFolderFile?.({
+      testResolver.readFolderFile?.({
         authority,
         revisionId: rendererIds.revision,
         path: 'index.html',
       }),
     ).resolves.toEqual({ kind: 'html', html });
     await expect(
-      resolver.readFolderFile?.({
+      testResolver.readFolderFile?.({
         authority,
         revisionId: rendererIds.revision,
         path: 'missing.js',
       }),
     ).resolves.toBeUndefined();
     await expect(
-      resolver.readFolderFile?.({
+      testResolver.readFolderFile?.({
         authority,
         revisionId: 'rev_CCCCCCCCCCCCCCCCCCCCCC',
         path: 'js/app.js',
@@ -297,7 +297,7 @@ describe('core HTML resolver', () => {
         lookups += 1;
         return find(...args);
       };
-      const resolver = folderResolver(dependencies);
+      const testResolver = folderResolver(dependencies);
       const authority =
         type === 'public'
           ? { type, publicCode: rendererIds.publicCode }
@@ -305,11 +305,14 @@ describe('core HTML resolver', () => {
       const request = { authority, revisionId: rendererIds.revision, path: 'index.html' };
 
       for (let index = 0; index < 2; index += 1) {
-        await expect(resolver.readFolderFile?.(request)).resolves.toEqual({ kind: 'html', html });
+        await expect(testResolver.readFolderFile?.(request)).resolves.toEqual({
+          kind: 'html',
+          html,
+        });
       }
       expect({ reads, resolutions, lookups }).toEqual({ reads: 1, resolutions: 2, lookups: 2 });
       await expect(
-        resolver.readFolderFile?.({
+        testResolver.readFolderFile?.({
           ...request,
           authority:
             type === 'public'
@@ -318,19 +321,19 @@ describe('core HTML resolver', () => {
         }),
       ).resolves.toBeUndefined();
       await expect(
-        resolver.readFolderFile?.({ ...request, path: 'missing.html' }),
+        testResolver.readFolderFile?.({ ...request, path: 'missing.html' }),
       ).resolves.toBeUndefined();
       await expect(
-        resolver.readFolderFile?.({ ...request, revisionId: 'rev_CCCCCCCCCCCCCCCCCCCCCC' }),
+        testResolver.readFolderFile?.({ ...request, revisionId: 'rev_CCCCCCCCCCCCCCCCCCCCCC' }),
       ).resolves.toBeUndefined();
       unavailable = true;
-      await expect(resolver.readFolderFile?.(request)).resolves.toBeUndefined();
+      await expect(testResolver.readFolderFile?.(request)).resolves.toBeUndefined();
       expect(reads).toBe(1);
     },
   );
 
   it('keeps same-size folder HTML entries separate by their content hashes', async () => {
-    const resolver = folderResolver(
+    const testResolver = folderResolver(
       rendererFolderDependencies({
         'one.html': { mediaType: 'text/html', content: new TextEncoder().encode('<p>one</p>') },
         'two.html': { mediaType: 'text/html', content: new TextEncoder().encode('<p>two</p>') },
@@ -346,7 +349,7 @@ describe('core HTML resolver', () => {
     };
     for (const name of ['one', 'two', 'one']) {
       await expect(
-        resolver.readFolderFile?.({ ...request, path: `${name}.html` }),
+        testResolver.readFolderFile?.({ ...request, path: `${name}.html` }),
       ).resolves.toEqual({ kind: 'html', html: `<p>${name}</p>` });
     }
   });
@@ -355,7 +358,7 @@ describe('core HTML resolver', () => {
     const dependencies = rendererFolderDependencies({
       'index.html': { mediaType: 'text/html', content: new TextEncoder().encode(html) },
     });
-    const resolver = folderResolver(dependencies);
+    const testResolver = folderResolver(dependencies);
     const request = {
       authority: {
         type: 'protected-session' as const,
@@ -365,7 +368,7 @@ describe('core HTML resolver', () => {
       revisionId: rendererIds.revision,
       path: 'index.html',
     };
-    await expect(resolver.readFolderFile?.(request)).resolves.toEqual({ kind: 'html', html });
+    await expect(testResolver.readFolderFile?.(request)).resolves.toEqual({ kind: 'html', html });
     const controller = new AbortController();
     const find = dependencies.folders.findFolderEntry;
     dependencies.folders.findFolderEntry = async (...args) => {
@@ -374,7 +377,7 @@ describe('core HTML resolver', () => {
       return result;
     };
     await expect(
-      resolver.readFolderFile?.({ ...request, signal: controller.signal }),
+      testResolver.readFolderFile?.({ ...request, signal: controller.signal }),
     ).rejects.toMatchObject({ code: 'CONTENT_UNAVAILABLE' });
   });
 
@@ -401,7 +404,7 @@ describe('core HTML resolver', () => {
         }
         return read(...args);
       };
-      const resolver = folderResolver(dependencies);
+      const testResolver = folderResolver(dependencies);
       const request = {
         authority: {
           type: 'protected-session' as const,
@@ -412,7 +415,7 @@ describe('core HTML resolver', () => {
         path: 'index.html',
       };
       for (let index = 0; index < 2; index += 1) {
-        const result = await resolver.readFolderFile?.(request);
+        const result = await testResolver.readFolderFile?.(request);
         if (scenario === 'above cache limit') expect(result?.kind).toBe('html');
         else expect(result).toBeUndefined();
       }
@@ -457,7 +460,7 @@ describe('core HTML resolver', () => {
   });
 
   it('stops serving folder files once the share is revoked', async () => {
-    const resolver = folderResolver(
+    const testResolver = folderResolver(
       rendererFolderDependencies(
         { 'app.js': { mediaType: 'text/javascript', content: new TextEncoder().encode('1') } },
         { share: rendererStoredShare({ revokedAt: '2026-08-17T12:10:00.000Z' }) },
@@ -465,7 +468,7 @@ describe('core HTML resolver', () => {
     );
 
     await expect(
-      resolver.readFolderFile?.({
+      testResolver.readFolderFile?.({
         authority: {
           type: 'protected-session',
           shareId: rendererIds.share,

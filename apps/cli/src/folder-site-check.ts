@@ -91,7 +91,7 @@ const NO_ROOT_INDEX_MESSAGE =
 function extension(path: string): string {
   const name = path.slice(path.lastIndexOf('/') + 1);
   const dot = name.lastIndexOf('.');
-  return dot < 0 ? '' : name.slice(dot).toLowerCase();
+  return dot === -1 ? '' : name.slice(dot).toLowerCase();
 }
 
 function compare(left: string, right: string): number {

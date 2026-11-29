@@ -103,7 +103,9 @@ describe('CachedContentReader', () => {
     await collect(await reader.read(content, {}));
     const chunks: Uint8Array[] = [];
     for await (const chunk of await reader.read(content, {})) chunks.push(chunk);
-    expect(chunks.map((chunk) => chunk.length)).toEqual(Array(4).fill(256 * 1024));
+    expect(chunks.map((chunk) => chunk.length)).toEqual(
+      Array.from({ length: 4 }, () => 256 * 1024),
+    );
     // Buffer.equals keeps the 1 MiB comparison fast; toEqual walks every byte.
     expect(Buffer.concat(chunks).equals(expected)).toBe(true);
     chunks[0]?.fill(0);
@@ -228,7 +230,9 @@ describe('CachedContentReader', () => {
     await rejected;
     expect(read.mock.calls[0]?.[1].signal?.aborted).toBe(true);
     gate.resolve();
-    await new Promise<void>((resolve) => setImmediate(resolve));
+    await new Promise<void>((resolve) => {
+      setImmediate(resolve);
+    });
     expect(cache.get(cache.key(descriptor()))).toBeUndefined();
     expect(await collect(await reader.read(descriptor(), {}))).toBe('abcdefgh');
     expect(read).toHaveBeenCalledTimes(2);
@@ -333,7 +337,9 @@ describe('progressive cache fills', () => {
     await iterator.return?.();
     expect(read.mock.calls[0]?.[1].signal?.aborted).toBe(true);
     gate.resolve();
-    await new Promise<void>((resolve) => setImmediate(resolve));
+    await new Promise<void>((resolve) => {
+      setImmediate(resolve);
+    });
     expect(cache.get(cache.key(large()))).toBeUndefined();
   });
 });

@@ -1,3 +1,4 @@
+// oxlint-disable-next-line oxc/no-barrel-file -- This export preserves the package or module entry point used by callers.
 export * from './artifacts.js';
 export * from './comments.js';
 export * from './comparisons.js';

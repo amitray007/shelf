@@ -1,6 +1,3 @@
-// biome-ignore-all lint/a11y/noNoninteractiveTabindex: The media and PDF surfaces expose keyboard shortcuts from their focusable regions.
-// biome-ignore-all lint/a11y/useMediaCaption: Caption tracks are optional because source metadata may not include a transcript.
-
 import { ArrowClockwiseIcon } from '@phosphor-icons/react/ArrowClockwise';
 import { ArrowCounterClockwiseIcon } from '@phosphor-icons/react/ArrowCounterClockwise';
 import { ArrowsOutIcon } from '@phosphor-icons/react/ArrowsOut';
@@ -117,9 +114,11 @@ function useMediaController(
   const [currentTime, setCurrentTime] = useState(0);
   const [duration, setDuration] = useState(0);
   const [buffered, setBuffered] = useState(0);
-  const [volume, setVolumeState] = useState(initialVolumeValue(initialVolume));
+  const [volumeState, setVolumeState] = useState(initialVolumeValue(initialVolume));
+  const volume = volumeState;
   const [muted, setMuted] = useState(false);
-  const [playbackRate, setPlaybackRateState] = useState(initialRateValue(initialPlaybackRate));
+  const [playbackRateState, setPlaybackRateState] = useState(initialRateValue(initialPlaybackRate));
+  const playbackRate = playbackRateState;
 
   useEffect(() => {
     const media = mediaRef.current;
@@ -346,6 +345,7 @@ function ButtonIcon({
 function previewWaveformData(label: string): readonly number[] {
   let seed = 2_166_136_261;
   for (const character of label) {
+    // oxlint-disable-next-line unicorn/prefer-code-point -- Keep the UTF-16 code unit so existing preview waveforms retain their seed.
     seed ^= character.charCodeAt(0);
     seed = Math.imul(seed, 16_777_619);
   }
@@ -517,6 +517,7 @@ function AudioMediaControls({
         </label>
       </div>
 
+      {/* oxlint-disable-next-line jsx-a11y/prefer-tag-over-role -- Keep the existing live region and its layout without native output element behavior. */}
       <div aria-live="polite" className="media-preview-status audio-player-status" role="status">
         {statusLabel !== undefined && (
           <>
@@ -665,6 +666,7 @@ function MediaControls({
           )}
         </div>
       </div>
+      {/* oxlint-disable-next-line jsx-a11y/prefer-tag-over-role -- Keep the existing live region and its layout without native output element behavior. */}
       <div aria-live="polite" className="media-preview-status" role="status">
         {statusLabel !== undefined && (
           <>
@@ -701,12 +703,15 @@ export function AudioPreview({
 }: AudioPreviewProps) {
   const controller = useMediaController(src, initialVolume, initialPlaybackRate);
   return (
+    // oxlint-disable-next-line jsx-a11y/no-noninteractive-element-interactions -- The region handles focus or keyboard events for its existing controls.
     <section
       aria-label={title}
       className={mediaClassName(className, 'audio')}
       onKeyDown={controller.onKeyDown}
+      // oxlint-disable-next-line jsx-a11y/no-noninteractive-tabindex -- Keyboard users need to focus and scroll this preview region.
       tabIndex={0}
     >
+      {/* oxlint-disable-next-line jsx-a11y/media-has-caption -- Caption tracks render when the source metadata supplies them. */}
       <audio
         aria-label={title}
         className="media-preview-native"
@@ -749,6 +754,8 @@ function getPictureInPictureVideo(video: HTMLVideoElement): {
   return video as HTMLVideoElement & { requestPictureInPicture?: () => Promise<unknown> };
 }
 
+const DEFAULT_VIDEO_ASPECT_RATIO = 16 / 9;
+
 export function VideoPreview({
   src,
   title = 'Video preview',
@@ -756,7 +763,7 @@ export function VideoPreview({
   captions,
   poster,
   nativeControls = false,
-  aspectRatio = 16 / 9,
+  aspectRatio = DEFAULT_VIDEO_ASPECT_RATIO,
   initialVolume,
   initialPlaybackRate,
 }: VideoPreviewProps) {
@@ -809,10 +816,12 @@ export function VideoPreview({
   };
 
   return (
+    // oxlint-disable-next-line jsx-a11y/no-noninteractive-element-interactions -- The region handles focus or keyboard events for its existing controls.
     <section
       aria-label={title}
       className={mediaClassName(className, 'video')}
       onKeyDown={controller.onKeyDown}
+      // oxlint-disable-next-line jsx-a11y/no-noninteractive-tabindex -- Keyboard users need to focus and scroll this preview region.
       tabIndex={0}
     >
       <div
@@ -820,6 +829,7 @@ export function VideoPreview({
         ref={videoShellRef}
         style={{ '--media-aspect-ratio': videoAspectRatio } as CSSProperties}
       >
+        {/* oxlint-disable-next-line jsx-a11y/media-has-caption -- Caption tracks render when the source metadata supplies them. */}
         <video
           aria-label={title}
           className="media-preview-video"

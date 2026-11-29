@@ -90,7 +90,7 @@ const markdownFixture = [
 ].join('\n');
 
 const fixtureRoot = resolve(fileURLToPath(new URL('../dist/', import.meta.url)));
-const e2eAssetRoot = resolve(fileURLToPath(new URL('./assets/', import.meta.url)));
+const e2eAssetRoot = resolve(fileURLToPath(new URL('assets/', import.meta.url)));
 const richFixturesByShareId = new Map(
   richPreviewFixtures
     .filter((fixture) => fixture.accessType === 'protected')
@@ -568,7 +568,7 @@ async function api(request, response, url) {
       history !== undefined &&
       url.searchParams.get('order') === 'oldest'
     ) {
-      value = { ...history, items: [...history.items].reverse() };
+      value = { ...history, items: history.items.toReversed() };
     }
     if (value !== undefined) {
       json(response, 200, value);
@@ -847,7 +847,9 @@ async function api(request, response, url) {
       return;
     }
     if (selectedPrevious) {
-      await new Promise((resolveDelay) => setTimeout(resolveDelay, 250));
+      await new Promise((resolveDelay) => {
+        setTimeout(resolveDelay, 250);
+      });
     }
     json(
       response,
@@ -921,7 +923,9 @@ async function api(request, response, url) {
       return;
     }
     if (selectedPrevious) {
-      await new Promise((resolveDelay) => setTimeout(resolveDelay, 250));
+      await new Promise((resolveDelay) => {
+        setTimeout(resolveDelay, 250);
+      });
     }
     json(
       response,

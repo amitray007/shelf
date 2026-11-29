@@ -153,21 +153,25 @@ export function createFolderEntryContentService(dependencies: {
       },
       request.signal,
     );
-    const entry = await dependencies.folders.findFolderEntry({
+    const folderEntry = await dependencies.folders.findFolderEntry({
       installationId: request.installationId,
       revisionId: request.revisionId,
       path: request.path,
     });
-    if (entry === undefined || entry.kind !== 'file' || entry.path !== request.path) {
+    if (
+      folderEntry === undefined ||
+      folderEntry.kind !== 'file' ||
+      folderEntry.path !== request.path
+    ) {
       throw new RevisionNotFoundError();
     }
     return {
-      path: entry.path,
-      mediaType: entry.mediaType,
-      byteCount: entry.content.byteCount,
-      contentHash: entry.content.contentHash,
+      path: folderEntry.path,
+      mediaType: folderEntry.mediaType,
+      byteCount: folderEntry.content.byteCount,
+      contentHash: folderEntry.content.contentHash,
       read: (range?: ContentByteRange) =>
-        dependencies.contentReader.read(entry.content, {
+        dependencies.contentReader.read(folderEntry.content, {
           ...(range === undefined ? {} : { range }),
           ...(request.signal === undefined ? {} : { signal: request.signal }),
         }),
