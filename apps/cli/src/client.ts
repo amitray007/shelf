@@ -808,6 +808,8 @@ async function requestContentStream(
         redirect: 'manual',
         headers: {
           accept: 'application/octet-stream',
+          // The file writer verifies the streamed bytes against Content-Length.
+          'accept-encoding': 'identity',
           authorization: `Bearer ${options.token}`,
         },
       });

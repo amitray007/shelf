@@ -1,7 +1,7 @@
 import { execFile } from 'node:child_process';
 import { randomBytes } from 'node:crypto';
 import { once } from 'node:events';
-import { mkdtemp, rm, writeFile } from 'node:fs/promises';
+import { mkdtemp, readFile, rm, writeFile } from 'node:fs/promises';
 import { tmpdir } from 'node:os';
 import { join, resolve } from 'node:path';
 import { promisify } from 'node:util';
@@ -513,16 +513,26 @@ it.skipIf(adminUrl === undefined)(
       expect(sealed).not.toBe(online);
       const readSnapshotFile = async (id: string | undefined, path: string) => {
         if (id === undefined) throw new Error('Missing sealed sheet revision.');
-        const downloadUrl = new URL(`/api/v1/revisions/${id}/tree/content`, baseUrl);
-        downloadUrl.searchParams.set('path', path);
-        const response = await fetch(downloadUrl, {
-          headers: {
-            authorization: `Bearer ${String(credential.token)}`,
-            'accept-encoding': 'identity',
-          },
+        const output = join(root, 'downloaded-sheet-snapshot');
+        const result = await cli([
+          'folders',
+          'download',
+          '--revision',
+          id,
+          '--path',
+          path,
+          '--output',
+          output,
+          '--overwrite',
+        ]);
+        const content = await readFile(output, 'utf8');
+        expect(result).toMatchObject({
+          operation: 'folders.download',
+          revisionId: id,
+          path,
+          byteCount: Buffer.byteLength(content),
         });
-        expect(response.status).toBe(200);
-        return response.text();
+        return content;
       };
       const content = await readSnapshotFile(online, 'content.json');
       expect(JSON.parse(content)).toMatchObject({

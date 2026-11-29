@@ -317,7 +317,10 @@ describe('shelf folders', () => {
     );
     expect(fetch.mock.calls[0]?.[1]).toMatchObject({
       method: 'GET',
-      headers: expect.objectContaining({ authorization: 'Bearer secret-token' }),
+      headers: expect.objectContaining({
+        authorization: 'Bearer secret-token',
+        'accept-encoding': 'identity',
+      }),
     });
   });
 
