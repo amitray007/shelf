@@ -218,6 +218,16 @@ export async function createShelfApp(options: CreateShelfAppOptions): Promise<Fa
       typeof trustProxy === 'number' ? (_address, hop) => hop < trustProxy : (trustProxy ?? false),
     genReqId: () => randomUUID(),
   });
+  let closing = false;
+  app.addHook('preClose', (done) => {
+    closing = true;
+    done();
+  });
+  app.addHook('onResponse', (_request, _reply, done) => {
+    // Node closes sockets idle at shutdown. Reap keep-alive sockets as active replies finish.
+    if (closing) app.server.closeIdleConnections();
+    done();
+  });
   // Before any route: share JSON, documents, and text content all leave compressed.
   registerResponseCompression(app);
   const limits = { ...DEFAULT_MULTIPART_LIMITS, ...options.multipartLimits };

@@ -3,8 +3,9 @@ import { tmpdir } from 'node:os';
 import { join } from 'node:path';
 
 import type { FastifyInstance } from 'fastify';
-import { afterEach, describe, expect, it } from 'vitest';
+import { afterEach, describe, expect, it, vi } from 'vitest';
 
+import { TemporaryContentStore } from '../src/adapters/temporary-content-store.js';
 import { createShelfApp } from '../src/app.js';
 
 const roots: string[] = [];
@@ -15,11 +16,20 @@ afterEach(async () => {
   await Promise.all(roots.splice(0).map((root) => rm(root, { force: true, recursive: true })));
 });
 
-async function fixture() {
+async function fixture(
+  wrapRead?: (source: AsyncIterable<Uint8Array>) => AsyncIterable<Uint8Array>,
+) {
   const root = await mkdtemp(join(tmpdir(), 'shelf-folder-api-'));
   roots.push(root);
+  const store = new TemporaryContentStore(root);
   const app = await createShelfApp({
-    stagingRoot: root,
+    contentStore: store,
+    contentReader: {
+      async read(content, options) {
+        const source = await store.read(content, options);
+        return wrapRead?.(source) ?? source;
+      },
+    },
     authenticator: {
       async authenticate() {
         return { installationId: 'installation-main', actorId: 'actor-agent' };
@@ -66,6 +76,48 @@ function folderMultipart({ readme = '# Shelf', index = '<h1>Shelf</h1>' } = {}) 
 }
 
 describe('folder snapshot HTTP API', () => {
+  it('closes a keep-alive connection after a download drains during shutdown', async () => {
+    const finishRead = Promise.withResolvers<undefined>();
+    const app = await fixture(async function* (source) {
+      yield* source;
+      // The client can finish reading Content-Length bytes before the server sees EOF.
+      await finishRead.promise;
+    });
+    const body = folderMultipart();
+    const published = await app.inject({
+      method: 'POST',
+      url: '/api/v1/workspaces/workspace-main/folders',
+      headers: { ...body.headers, authorization: 'Bearer test', 'idempotency-key': 'folder-drain' },
+      payload: body.payload,
+    });
+    expect(published.statusCode).toBe(201);
+    const origin = await app.listen({ host: '127.0.0.1', port: 0 });
+    let closed = false;
+    let shutdown: Promise<undefined> | undefined;
+    try {
+      const response = await fetch(
+        `${origin}/api/v1/revisions/${published.json().revisionId}/tree/content?path=docs%2FREADME.md`,
+        { headers: { authorization: 'Bearer test' }, signal: AbortSignal.timeout(2_000) },
+      );
+      expect(response.status).toBe(200);
+      expect(response.headers.get('connection')).toBe('keep-alive');
+      expect(await response.text()).toBe('# Shelf');
+
+      shutdown = app.close().then(() => {
+        closed = true;
+        return undefined;
+      });
+      await vi.waitFor(() => expect(app.server.listening).toBe(false));
+      expect(closed).toBe(false);
+      finishRead.resolve(undefined);
+      await vi.waitFor(() => expect(closed).toBe(true));
+    } finally {
+      finishRead.resolve(undefined);
+      app.server.closeAllConnections();
+      await shutdown;
+    }
+  });
+
   it('publishes, pages, and restores one atomic portable tree', async () => {
     const app = await fixture();
     const body = folderMultipart();
