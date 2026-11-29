@@ -13,4 +13,4 @@ export {
   createPostgresLiveRepositories,
 } from './live/repositories.js';
 export { createPostgresLiveArtifacts } from './live/create.js';
-export { acquireLiveAdmissionLease } from './live/admissions.js';
+export { acquireLiveAdmissionLease, LiveAdmissionsBusyError } from './live/admissions.js';

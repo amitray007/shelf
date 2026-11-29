@@ -14,6 +14,7 @@ import { createReconciliationService, type LiveSnapshotSource } from '@shelf/cor
 import {
   acquireLiveAdmissionLease,
   createPostgresDatabase,
+  LiveAdmissionsBusyError,
   migratePostgresToLatest,
 } from '@shelf/postgres';
 import { Command } from 'commander';
@@ -367,10 +368,10 @@ export async function runShelfAdmin(
     if (result === undefined) throw new Error('A command is required.');
     runtime.stdout(`${JSON.stringify(result)}\n`);
     return 0;
-  } catch {
-    runtime.stderr(
-      `${JSON.stringify({ error: { code: 'ADMIN_FAILED', message: 'Shelf administration failed.' } })}\n`,
-    );
+  } catch (error) {
+    const message =
+      error instanceof LiveAdmissionsBusyError ? error.message : 'Shelf administration failed.';
+    runtime.stderr(`${JSON.stringify({ error: { code: 'ADMIN_FAILED', message } })}\n`);
     return 1;
   }
 }
