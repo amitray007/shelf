@@ -52,6 +52,7 @@ const rowHeader = 56;
 const columnWidth = 112;
 const clampWidth = (width: number) => Math.max(64, Math.min(600, width));
 const noBindingInputs: [string, SheetInput][] = [];
+const emptyBindingProjection = { cells: noBindingInputs, error: '' };
 
 function cellKey(rows: string[], columns: string[], { row, column }: Position) {
   return sheetCellId(rows[row] ?? '', columns[column] ?? '');
@@ -99,7 +100,7 @@ function useBindingInputs(
   bindingKey: string,
   provider: HocuspocusProvider | undefined,
 ) {
-  const [data, setData] = useState<[string, SheetInput][]>([]);
+  const [data, setData] = useState(emptyBindingProjection);
   const path =
     sync?.kind === 'protected'
       ? `/api/v1/public/shares/${encodeURIComponent(sync.shareId)}/live/sheet-bindings`
@@ -118,9 +119,16 @@ function useBindingInputs(
           cache: 'no-store',
           signal: controller.signal,
         });
-        if (!response.ok) return;
+        if (!response.ok) {
+          const { error } = (await response.json()) as {
+            error?: { code: string; message: string };
+          };
+          if (!controller.signal.aborted && error?.code === 'LIVE_STATE_TOO_LARGE')
+            setData({ cells: noBindingInputs, error: error.message });
+          return;
+        }
         const result = (await response.json()) as { cells: [string, SheetInput][] };
-        if (!controller.signal.aborted) setData(result.cells);
+        if (!controller.signal.aborted) setData({ cells: result.cells, error: '' });
       } catch {
         // A reconnect or slot update will refresh the projection.
       }
@@ -140,7 +148,7 @@ function useBindingInputs(
       provider?.off('synced', onSynced);
     };
   }, [bindingKey, path, provider, sync]);
-  return bindingKey === '[]' ? noBindingInputs : data;
+  return bindingKey === '[]' ? emptyBindingProjection : data;
 }
 
 interface Cursor {
@@ -308,7 +316,12 @@ function Grid({
       ),
     [columns, projection.inputs, rows],
   );
-  const boundInputs = useBindingInputs(artifactId, sync, projection.bindingKey, provider);
+  const { cells: boundInputs, error: bindingError } = useBindingInputs(
+    artifactId,
+    sync,
+    projection.bindingKey,
+    provider,
+  );
   const inputs = useMemo(
     () => [
       ...projection.inputs,
@@ -539,7 +552,9 @@ function Grid({
         />
         {bound.has(activeId) && <span>Slot {bound.get(activeId)}</span>}
       </div>
-      {(issue || computed.error) && <p role="alert">{issue || computed.error}</p>}
+      {(issue || bindingError || computed.error) && (
+        <p role="alert">{issue || bindingError || computed.error}</p>
+      )}
       <div
         className="sheet-viewport"
         role="grid"

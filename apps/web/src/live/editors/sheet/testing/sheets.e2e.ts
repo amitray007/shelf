@@ -117,6 +117,15 @@ test('sheets recalculate across peers, show agent presence and project slot push
       error: { code: 'INVALID_REQUEST', message: 'Deleting rows and columns is disabled.' },
     });
     await visitor.screenshot({ path: info.outputPath('sheet-visitor.png') });
+    const projectionError = 'The sheet projection exceeds 32 MiB.';
+    await visitor.route('**/sheet-bindings', (route) =>
+      route.fulfill({
+        status: 413,
+        json: { error: { code: 'LIVE_STATE_TOO_LARGE', message: projectionError } },
+      }),
+    );
+    await visitor.reload();
+    await expect(visitor.getByRole('alert').filter({ hasText: projectionError })).toBeVisible();
     expect(errors).toEqual([]);
   } finally {
     await Promise.all([left.close(), right.close(), visitor.close()]);
