@@ -20,10 +20,14 @@ try {
     'live_checkpoint',
     'live_create',
     'live_edit',
+    'live_export',
+    'live_history',
     'live_lock',
     'live_push',
     'live_read',
     'live_restore',
+    'live_slots_set',
+    'live_unlock',
   ]);
   const call = (name, args) => client.callTool({ name, arguments: args });
   const result = (value) => {
@@ -31,7 +35,7 @@ try {
     return JSON.parse(value.content[0].text);
   };
   const { artifactId } = result(
-    await call('live_create', { title: 'MCP doc', description: 'MCP test' }),
+    await call('live_create', { liveType: 'doc', title: 'MCP doc', description: 'MCP test' }),
   );
   const edit = await call('live_edit', {
     artifactId,
