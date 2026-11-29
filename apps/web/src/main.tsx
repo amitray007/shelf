@@ -145,6 +145,13 @@ const router = createBrowserRouter([
         },
       },
       {
+        path: 'w/:workspaceId/artifacts/:artifactId/live',
+        lazy: async () => {
+          const live = await import('./live/live-route.js');
+          return { Component: live.LiveArtifactRoute, loader: live.liveArtifactLoader };
+        },
+      },
+      {
         path: 'w/:workspaceId/trash',
         lazy: async () => {
           const [page, routes] = await Promise.all([
