@@ -1,0 +1,902 @@
+[
+  {
+    "name": "SUM",
+    "expr": "SUM(1,2,3)",
+    "expected": "6",
+    "iron": "6",
+    "formula": "6",
+    "ironPass": true,
+    "formulaPass": true
+  },
+  {
+    "name": "AVERAGE",
+    "expr": "AVERAGE(2,4,6)",
+    "expected": "4",
+    "iron": "4",
+    "formula": "4",
+    "ironPass": true,
+    "formulaPass": true
+  },
+  {
+    "name": "IF",
+    "expr": "IF(2>1,7,9)",
+    "expected": "7",
+    "iron": "7",
+    "formula": "7",
+    "ironPass": true,
+    "formulaPass": true
+  },
+  {
+    "name": "IFERROR",
+    "expr": "IFERROR(1/0,8)",
+    "expected": "8",
+    "iron": "8",
+    "formula": "#DIV/0!",
+    "ironPass": true,
+    "formulaPass": false
+  },
+  {
+    "name": "IFNA",
+    "expr": "IFNA(NA(),8)",
+    "expected": "8",
+    "iron": "8",
+    "formula": "8",
+    "ironPass": true,
+    "formulaPass": true
+  },
+  {
+    "name": "IFS",
+    "expr": "IFS(1=2,1,2=2,3)",
+    "expected": "3",
+    "iron": "3",
+    "formula": "3",
+    "ironPass": true,
+    "formulaPass": true
+  },
+  {
+    "name": "AND",
+    "expr": "AND(TRUE,TRUE)",
+    "expected": "TRUE",
+    "iron": "TRUE",
+    "formula": "TRUE",
+    "ironPass": true,
+    "formulaPass": true
+  },
+  {
+    "name": "OR",
+    "expr": "OR(FALSE,TRUE)",
+    "expected": "TRUE",
+    "iron": "TRUE",
+    "formula": "TRUE",
+    "ironPass": true,
+    "formulaPass": true
+  },
+  {
+    "name": "NOT",
+    "expr": "NOT(FALSE)",
+    "expected": "TRUE",
+    "iron": "TRUE",
+    "formula": "TRUE",
+    "ironPass": true,
+    "formulaPass": true
+  },
+  {
+    "name": "TRUE",
+    "expr": "TRUE()",
+    "expected": "TRUE",
+    "iron": "TRUE",
+    "formula": "TRUE",
+    "ironPass": true,
+    "formulaPass": true
+  },
+  {
+    "name": "FALSE",
+    "expr": "FALSE()",
+    "expected": "FALSE",
+    "iron": "FALSE",
+    "formula": "FALSE",
+    "ironPass": true,
+    "formulaPass": true
+  },
+  {
+    "name": "COUNT",
+    "expr": "COUNT(1,2,3)",
+    "expected": "3",
+    "iron": "3",
+    "formula": "3",
+    "ironPass": true,
+    "formulaPass": true
+  },
+  {
+    "name": "COUNTA",
+    "expr": "COUNTA(1,\"x\")",
+    "expected": "2",
+    "iron": "2",
+    "formula": "2",
+    "ironPass": true,
+    "formulaPass": true
+  },
+  {
+    "name": "COUNTBLANK",
+    "expr": "COUNTBLANK(A10:A11)",
+    "expected": "2",
+    "iron": "2",
+    "formula": "0",
+    "ironPass": true,
+    "formulaPass": false
+  },
+  {
+    "name": "COUNTIF",
+    "expr": "COUNTIF(A1:A3,\">1\")",
+    "expected": "2",
+    "iron": "2",
+    "formula": "2",
+    "ironPass": true,
+    "formulaPass": true
+  },
+  {
+    "name": "COUNTIFS",
+    "expr": "COUNTIFS(A1:A3,\">1\",A1:A3,\"<3\")",
+    "expected": "1",
+    "iron": "1",
+    "formula": "1",
+    "ironPass": true,
+    "formulaPass": true
+  },
+  {
+    "name": "SUMIF",
+    "expr": "SUMIF(A1:A3,\">1\")",
+    "expected": "5",
+    "iron": "5",
+    "formula": "5",
+    "ironPass": true,
+    "formulaPass": true
+  },
+  {
+    "name": "SUMIFS",
+    "expr": "SUMIFS(A1:A3,A1:A3,\">1\")",
+    "expected": "5",
+    "iron": "5",
+    "formula": "5",
+    "ironPass": true,
+    "formulaPass": true
+  },
+  {
+    "name": "AVERAGEIF",
+    "expr": "AVERAGEIF(A1:A3,\">1\")",
+    "expected": "2.5",
+    "iron": "2.5",
+    "formula": "2.5",
+    "ironPass": true,
+    "formulaPass": true
+  },
+  {
+    "name": "AVERAGEIFS",
+    "expr": "AVERAGEIFS(A1:A3,A1:A3,\">1\")",
+    "expected": "2.5",
+    "iron": "2.5",
+    "formula": "2.5",
+    "ironPass": true,
+    "formulaPass": true
+  },
+  {
+    "name": "MIN",
+    "expr": "MIN(1,2,3)",
+    "expected": "1",
+    "iron": "1",
+    "formula": "1",
+    "ironPass": true,
+    "formulaPass": true
+  },
+  {
+    "name": "MAX",
+    "expr": "MAX(1,2,3)",
+    "expected": "3",
+    "iron": "3",
+    "formula": "3",
+    "ironPass": true,
+    "formulaPass": true
+  },
+  {
+    "name": "MEDIAN",
+    "expr": "MEDIAN(1,2,3)",
+    "expected": "2",
+    "iron": "2",
+    "formula": "2",
+    "ironPass": true,
+    "formulaPass": true
+  },
+  {
+    "name": "MODE",
+    "expr": "MODE(1,2,2)",
+    "expected": "2",
+    "iron": "2",
+    "formula": "#ERROR!",
+    "ironPass": true,
+    "formulaPass": false
+  },
+  {
+    "name": "LARGE",
+    "expr": "LARGE(A1:A3,2)",
+    "expected": "2",
+    "iron": "2",
+    "formula": "2",
+    "ironPass": true,
+    "formulaPass": true
+  },
+  {
+    "name": "SMALL",
+    "expr": "SMALL(A1:A3,2)",
+    "expected": "2",
+    "iron": "2",
+    "formula": "2",
+    "ironPass": true,
+    "formulaPass": true
+  },
+  {
+    "name": "RANK",
+    "expr": "RANK(2,A1:A3)",
+    "expected": "2",
+    "iron": "2",
+    "formula": "#ERROR!",
+    "ironPass": true,
+    "formulaPass": false
+  },
+  {
+    "name": "ROUND",
+    "expr": "ROUND(2.345,2)",
+    "expected": "2.35",
+    "iron": "2.35",
+    "formula": "2.35",
+    "ironPass": true,
+    "formulaPass": true
+  },
+  {
+    "name": "ROUNDUP",
+    "expr": "ROUNDUP(2.341,2)",
+    "expected": "2.35",
+    "iron": "2.35",
+    "formula": "2.35",
+    "ironPass": true,
+    "formulaPass": true
+  },
+  {
+    "name": "ROUNDDOWN",
+    "expr": "ROUNDDOWN(2.349,2)",
+    "expected": "2.34",
+    "iron": "2.34",
+    "formula": "2.34",
+    "ironPass": true,
+    "formulaPass": true
+  },
+  {
+    "name": "INT",
+    "expr": "INT(2.9)",
+    "expected": "2",
+    "iron": "2",
+    "formula": "2",
+    "ironPass": true,
+    "formulaPass": true
+  },
+  {
+    "name": "TRUNC",
+    "expr": "TRUNC(2.9)",
+    "expected": "2",
+    "iron": "2",
+    "formula": "2",
+    "ironPass": true,
+    "formulaPass": true
+  },
+  {
+    "name": "ABS",
+    "expr": "ABS(-4)",
+    "expected": "4",
+    "iron": "4",
+    "formula": "4",
+    "ironPass": true,
+    "formulaPass": true
+  },
+  {
+    "name": "MOD",
+    "expr": "MOD(7,3)",
+    "expected": "1",
+    "iron": "1",
+    "formula": "1",
+    "ironPass": true,
+    "formulaPass": true
+  },
+  {
+    "name": "POWER",
+    "expr": "POWER(2,3)",
+    "expected": "8",
+    "iron": "8",
+    "formula": "8",
+    "ironPass": true,
+    "formulaPass": true
+  },
+  {
+    "name": "SQRT",
+    "expr": "SQRT(9)",
+    "expected": "3",
+    "iron": "3",
+    "formula": "3",
+    "ironPass": true,
+    "formulaPass": true
+  },
+  {
+    "name": "PRODUCT",
+    "expr": "PRODUCT(2,3)",
+    "expected": "6",
+    "iron": "6",
+    "formula": "6",
+    "ironPass": true,
+    "formulaPass": true
+  },
+  {
+    "name": "SUMPRODUCT",
+    "expr": "SUMPRODUCT(A1:A3,A1:A3)",
+    "expected": "14",
+    "iron": "14",
+    "formula": "14",
+    "ironPass": true,
+    "formulaPass": true
+  },
+  {
+    "name": "SUMSQ",
+    "expr": "SUMSQ(2,3)",
+    "expected": "13",
+    "iron": "13",
+    "formula": "13",
+    "ironPass": true,
+    "formulaPass": true
+  },
+  {
+    "name": "CEILING",
+    "expr": "CEILING(2.2,1)",
+    "expected": "3",
+    "iron": "3",
+    "formula": "3",
+    "ironPass": true,
+    "formulaPass": true
+  },
+  {
+    "name": "FLOOR",
+    "expr": "FLOOR(2.9,1)",
+    "expected": "2",
+    "iron": "2",
+    "formula": "2",
+    "ironPass": true,
+    "formulaPass": true
+  },
+  {
+    "name": "MROUND",
+    "expr": "MROUND(10,3)",
+    "expected": "9",
+    "iron": "9",
+    "formula": "9",
+    "ironPass": true,
+    "formulaPass": true
+  },
+  {
+    "name": "EVEN",
+    "expr": "EVEN(3)",
+    "expected": "4",
+    "iron": "4",
+    "formula": "4",
+    "ironPass": true,
+    "formulaPass": true
+  },
+  {
+    "name": "ODD",
+    "expr": "ODD(4)",
+    "expected": "5",
+    "iron": "5",
+    "formula": "5",
+    "ironPass": true,
+    "formulaPass": true
+  },
+  {
+    "name": "SIGN",
+    "expr": "SIGN(-3)",
+    "expected": "-1",
+    "iron": "-1",
+    "formula": "-1",
+    "ironPass": true,
+    "formulaPass": true
+  },
+  {
+    "name": "QUOTIENT",
+    "expr": "QUOTIENT(7,3)",
+    "expected": "2",
+    "iron": "2",
+    "formula": "2",
+    "ironPass": true,
+    "formulaPass": true
+  },
+  {
+    "name": "PI",
+    "expr": "ROUND(PI(),2)",
+    "expected": "3.14",
+    "iron": "3.14",
+    "formula": "3.14",
+    "ironPass": true,
+    "formulaPass": true
+  },
+  {
+    "name": "VLOOKUP",
+    "expr": "VLOOKUP(2,A1:B3,2,FALSE)",
+    "expected": "20",
+    "iron": "20",
+    "formula": "20",
+    "ironPass": true,
+    "formulaPass": true
+  },
+  {
+    "name": "HLOOKUP",
+    "expr": "HLOOKUP(2,{1,2;10,20},2,FALSE)",
+    "expected": "20",
+    "iron": "20",
+    "formula": "20",
+    "ironPass": true,
+    "formulaPass": true
+  },
+  {
+    "name": "INDEX",
+    "expr": "INDEX(B1:B3,2)",
+    "expected": "20",
+    "iron": "20",
+    "formula": "20",
+    "ironPass": true,
+    "formulaPass": true
+  },
+  {
+    "name": "MATCH",
+    "expr": "MATCH(2,A1:A3,0)",
+    "expected": "2",
+    "iron": "2",
+    "formula": "2",
+    "ironPass": true,
+    "formulaPass": true
+  },
+  {
+    "name": "XLOOKUP",
+    "expr": "XLOOKUP(2,A1:A3,B1:B3)",
+    "expected": "20",
+    "iron": "20",
+    "formula": "#ERROR!",
+    "ironPass": true,
+    "formulaPass": false
+  },
+  {
+    "name": "XMATCH",
+    "expr": "XMATCH(2,A1:A3,0)",
+    "expected": "2",
+    "iron": "2",
+    "formula": "#ERROR!",
+    "ironPass": true,
+    "formulaPass": false
+  },
+  {
+    "name": "LOOKUP",
+    "expr": "LOOKUP(2,A1:A3,B1:B3)",
+    "expected": "20",
+    "iron": "20",
+    "formula": "20",
+    "ironPass": true,
+    "formulaPass": true
+  },
+  {
+    "name": "CHOOSE",
+    "expr": "CHOOSE(2,5,6)",
+    "expected": "6",
+    "iron": "6",
+    "formula": "#ERROR!",
+    "ironPass": true,
+    "formulaPass": false
+  },
+  {
+    "name": "ROW",
+    "expr": "ROW(A2)",
+    "expected": "2",
+    "iron": "2",
+    "formula": "2",
+    "ironPass": true,
+    "formulaPass": true
+  },
+  {
+    "name": "COLUMN",
+    "expr": "COLUMN(B1)",
+    "expected": "2",
+    "iron": "2",
+    "formula": "2",
+    "ironPass": true,
+    "formulaPass": true
+  },
+  {
+    "name": "ROWS",
+    "expr": "ROWS(A1:A3)",
+    "expected": "3",
+    "iron": "3",
+    "formula": "3",
+    "ironPass": true,
+    "formulaPass": true
+  },
+  {
+    "name": "COLUMNS",
+    "expr": "COLUMNS(A1:B3)",
+    "expected": "2",
+    "iron": "2",
+    "formula": "2",
+    "ironPass": true,
+    "formulaPass": true
+  },
+  {
+    "name": "LEFT",
+    "expr": "LEFT(\"hello\",2)",
+    "expected": "he",
+    "iron": "he",
+    "formula": "he",
+    "ironPass": true,
+    "formulaPass": true
+  },
+  {
+    "name": "RIGHT",
+    "expr": "RIGHT(\"hello\",2)",
+    "expected": "lo",
+    "iron": "lo",
+    "formula": "lo",
+    "ironPass": true,
+    "formulaPass": true
+  },
+  {
+    "name": "MID",
+    "expr": "MID(\"hello\",2,2)",
+    "expected": "el",
+    "iron": "el",
+    "formula": "el",
+    "ironPass": true,
+    "formulaPass": true
+  },
+  {
+    "name": "LEN",
+    "expr": "LEN(\"hello\")",
+    "expected": "5",
+    "iron": "5",
+    "formula": "5",
+    "ironPass": true,
+    "formulaPass": true
+  },
+  {
+    "name": "TRIM",
+    "expr": "TRIM(\" a  b \")",
+    "expected": "a b",
+    "iron": "a b",
+    "formula": "a b",
+    "ironPass": true,
+    "formulaPass": true
+  },
+  {
+    "name": "UPPER",
+    "expr": "UPPER(\"ab\")",
+    "expected": "AB",
+    "iron": "AB",
+    "formula": "AB",
+    "ironPass": true,
+    "formulaPass": true
+  },
+  {
+    "name": "LOWER",
+    "expr": "LOWER(\"AB\")",
+    "expected": "ab",
+    "iron": "ab",
+    "formula": "ab",
+    "ironPass": true,
+    "formulaPass": true
+  },
+  {
+    "name": "PROPER",
+    "expr": "PROPER(\"hello world\")",
+    "expected": "Hello World",
+    "iron": "Hello World",
+    "formula": "Hello World",
+    "ironPass": true,
+    "formulaPass": true
+  },
+  {
+    "name": "CONCATENATE",
+    "expr": "CONCATENATE(\"a\",\"b\")",
+    "expected": "ab",
+    "iron": "ab",
+    "formula": "ab",
+    "ironPass": true,
+    "formulaPass": true
+  },
+  {
+    "name": "CONCAT",
+    "expr": "CONCAT(\"a\",\"b\")",
+    "expected": "ab",
+    "iron": "ab",
+    "formula": "ab",
+    "ironPass": true,
+    "formulaPass": true
+  },
+  {
+    "name": "TEXTJOIN",
+    "expr": "TEXTJOIN(\",\",TRUE,\"a\",\"b\")",
+    "expected": "a,b",
+    "iron": "a,b",
+    "formula": "a,b",
+    "ironPass": true,
+    "formulaPass": true
+  },
+  {
+    "name": "TEXT",
+    "expr": "TEXT(2,\"0.00\")",
+    "expected": "2.00",
+    "iron": "2.00",
+    "formula": "2.00",
+    "ironPass": true,
+    "formulaPass": true
+  },
+  {
+    "name": "VALUE",
+    "expr": "VALUE(\"12\")",
+    "expected": "12",
+    "iron": "12",
+    "formula": "12",
+    "ironPass": true,
+    "formulaPass": true
+  },
+  {
+    "name": "FIND",
+    "expr": "FIND(\"b\",\"abc\")",
+    "expected": "2",
+    "iron": "2",
+    "formula": "2",
+    "ironPass": true,
+    "formulaPass": true
+  },
+  {
+    "name": "SEARCH",
+    "expr": "SEARCH(\"B\",\"abc\")",
+    "expected": "2",
+    "iron": "2",
+    "formula": "2",
+    "ironPass": true,
+    "formulaPass": true
+  },
+  {
+    "name": "SUBSTITUTE",
+    "expr": "SUBSTITUTE(\"aba\",\"a\",\"x\")",
+    "expected": "xbx",
+    "iron": "xbx",
+    "formula": "xbx",
+    "ironPass": true,
+    "formulaPass": true
+  },
+  {
+    "name": "REPLACE",
+    "expr": "REPLACE(\"abc\",2,1,\"x\")",
+    "expected": "axc",
+    "iron": "axc",
+    "formula": "axc",
+    "ironPass": true,
+    "formulaPass": true
+  },
+  {
+    "name": "REPT",
+    "expr": "REPT(\"a\",3)",
+    "expected": "aaa",
+    "iron": "aaa",
+    "formula": "aaa",
+    "ironPass": true,
+    "formulaPass": true
+  },
+  {
+    "name": "EXACT",
+    "expr": "EXACT(\"a\",\"a\")",
+    "expected": "TRUE",
+    "iron": "TRUE",
+    "formula": "TRUE",
+    "ironPass": true,
+    "formulaPass": true
+  },
+  {
+    "name": "CLEAN",
+    "expr": "CLEAN(\"abc\")",
+    "expected": "abc",
+    "iron": "abc",
+    "formula": "abc",
+    "ironPass": true,
+    "formulaPass": true
+  },
+  {
+    "name": "CHAR",
+    "expr": "CHAR(65)",
+    "expected": "A",
+    "iron": "A",
+    "formula": "A",
+    "ironPass": true,
+    "formulaPass": true
+  },
+  {
+    "name": "CODE",
+    "expr": "CODE(\"A\")",
+    "expected": "65",
+    "iron": "65",
+    "formula": "65",
+    "ironPass": true,
+    "formulaPass": true
+  },
+  {
+    "name": "DATE",
+    "expr": "YEAR(DATE(2020,1,2))",
+    "expected": "2020",
+    "iron": "2020",
+    "formula": "2020",
+    "ironPass": true,
+    "formulaPass": true
+  },
+  {
+    "name": "YEAR",
+    "expr": "YEAR(DATE(2020,1,2))",
+    "expected": "2020",
+    "iron": "2020",
+    "formula": "2020",
+    "ironPass": true,
+    "formulaPass": true
+  },
+  {
+    "name": "MONTH",
+    "expr": "MONTH(DATE(2020,2,3))",
+    "expected": "2",
+    "iron": "2",
+    "formula": "2",
+    "ironPass": true,
+    "formulaPass": true
+  },
+  {
+    "name": "DAY",
+    "expr": "DAY(DATE(2020,2,3))",
+    "expected": "3",
+    "iron": "3",
+    "formula": "3",
+    "ironPass": true,
+    "formulaPass": true
+  },
+  {
+    "name": "HOUR",
+    "expr": "HOUR(TIME(13,2,3))",
+    "expected": "13",
+    "iron": "13",
+    "formula": "13",
+    "ironPass": true,
+    "formulaPass": true
+  },
+  {
+    "name": "MINUTE",
+    "expr": "MINUTE(TIME(13,2,3))",
+    "expected": "2",
+    "iron": "2",
+    "formula": "2",
+    "ironPass": true,
+    "formulaPass": true
+  },
+  {
+    "name": "SECOND",
+    "expr": "SECOND(TIME(13,2,3))",
+    "expected": "3",
+    "iron": "3",
+    "formula": "3",
+    "ironPass": true,
+    "formulaPass": true
+  },
+  {
+    "name": "TIME",
+    "expr": "HOUR(TIME(13,2,3))",
+    "expected": "13",
+    "iron": "13",
+    "formula": "13",
+    "ironPass": true,
+    "formulaPass": true
+  },
+  {
+    "name": "WEEKDAY",
+    "expr": "WEEKDAY(DATE(2020,1,5))",
+    "expected": "1",
+    "iron": "1",
+    "formula": "1",
+    "ironPass": true,
+    "formulaPass": true
+  },
+  {
+    "name": "DAYS",
+    "expr": "DAYS(DATE(2020,1,3),DATE(2020,1,1))",
+    "expected": "2",
+    "iron": "2",
+    "formula": "2",
+    "ironPass": true,
+    "formulaPass": true
+  },
+  {
+    "name": "DATEDIF",
+    "expr": "DATEDIF(DATE(2020,1,1),DATE(2020,1,3),\"d\")",
+    "expected": "2",
+    "iron": "2",
+    "formula": "2",
+    "ironPass": true,
+    "formulaPass": true
+  },
+  {
+    "name": "EOMONTH",
+    "expr": "DAY(EOMONTH(DATE(2020,2,1),0))",
+    "expected": "29",
+    "iron": "29",
+    "formula": "29",
+    "ironPass": true,
+    "formulaPass": true
+  },
+  {
+    "name": "EDATE",
+    "expr": "MONTH(EDATE(DATE(2020,1,1),1))",
+    "expected": "2",
+    "iron": "2",
+    "formula": "2",
+    "ironPass": true,
+    "formulaPass": true
+  },
+  {
+    "name": "ISNUMBER",
+    "expr": "ISNUMBER(3)",
+    "expected": "TRUE",
+    "iron": "TRUE",
+    "formula": "TRUE",
+    "ironPass": true,
+    "formulaPass": true
+  },
+  {
+    "name": "ISTEXT",
+    "expr": "ISTEXT(\"a\")",
+    "expected": "TRUE",
+    "iron": "TRUE",
+    "formula": "TRUE",
+    "ironPass": true,
+    "formulaPass": true
+  },
+  {
+    "name": "ISBLANK",
+    "expr": "ISBLANK(A10)",
+    "expected": "TRUE",
+    "iron": "TRUE",
+    "formula": "FALSE",
+    "ironPass": true,
+    "formulaPass": false
+  },
+  {
+    "name": "ISERROR",
+    "expr": "ISERROR(1/0)",
+    "expected": "TRUE",
+    "iron": "TRUE",
+    "formula": "FALSE",
+    "ironPass": true,
+    "formulaPass": false
+  },
+  {
+    "name": "ISNA",
+    "expr": "ISNA(NA())",
+    "expected": "TRUE",
+    "iron": "TRUE",
+    "formula": "TRUE",
+    "ironPass": true,
+    "formulaPass": true
+  },
+  {
+    "name": "NA",
+    "expr": "IFNA(NA(),9)",
+    "expected": "9",
+    "iron": "9",
+    "formula": "9",
+    "ironPass": true,
+    "formulaPass": true
+  }
+]

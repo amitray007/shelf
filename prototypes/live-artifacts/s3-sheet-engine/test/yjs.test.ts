@@ -1,0 +1,7 @@
+import {test} from 'node:test'; import assert from 'node:assert/strict'; import * as Y from 'yjs'; import {Cells} from '../model.ts';
+function pair(){const a=new Cells(); a.rows.push(['r0']); a.columns.push(['c0','c1']); const b=new Cells(); Y.applyUpdate(b.doc,Y.encodeStateAsUpdate(a.doc)); return [a,b] as const;}
+function sync(a:Cells,b:Cells){const au=Y.encodeStateAsUpdate(a.doc), bu=Y.encodeStateAsUpdate(b.doc); Y.applyUpdate(a.doc,bu); Y.applyUpdate(b.doc,au);}
+test('concurrent different cells',()=>{const [a,b]=pair(); a.set('r0','c0','1');b.set('r0','c1','=2+2');sync(a,b);for(const x of [a,b]){assert.equal(x.get('r0','c0'),'1');assert.equal(x.get('r0','c1'),'=2+2');}});
+test('concurrent rows converge and survive',()=>{const [a,b]=pair();a.rows.insert(0,['ra']);b.rows.insert(0,['rb']);sync(a,b);assert.deepEqual(a.rows.toArray(),b.rows.toArray());assert.deepEqual(new Set(a.rows.toArray()),new Set(['ra','rb','r0']));});
+test('row deletion wins visibility over concurrent cell edit',()=>{const [a,b]=pair();a.rows.delete(0);b.set('r0','c0','42');sync(a,b);for(const x of [a,b]){assert.equal(x.get('r0','c0'),undefined);assert.equal(x.cells.get(JSON.stringify(['r0','c0'])),'42');}});
+test('agent writes 200 inputs in one transaction',()=>{const [a,b]=pair();let updates=0;a.doc.on('update',()=>updates++);a.doc.transact(()=>{for(let i=0;i<200;i++)a.set('r0',`c${i}`,String(i));});assert.equal(updates,1);sync(a,b);assert.equal(b.cells.size,200);assert.equal(b.cells.get(JSON.stringify(['r0','c199'])),'199');});

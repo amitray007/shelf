@@ -1,0 +1,3 @@
+import {test} from 'node:test';import assert from 'node:assert/strict';import {readFileSync} from 'node:fs';import {createRequire} from 'node:module';import {initSync,Model} from '@ironcalc/wasm-xlsx';
+const require=createRequire(import.meta.url);initSync({module:readFileSync(require.resolve('@ironcalc/wasm-xlsx').replace(/wasm\.js$/,'wasm_bg.wasm'))});
+test('XLSX import/export round trip preserves inputs and formula',()=>{const m=new Model('Book','en','UTC','en');m.setUserInput(0,1,1,'7');m.setUserInput(0,2,1,'=A1+2');const bytes=m.toXlsx();const n=Model.fromXlsx(bytes,'Imported','en','UTC','en');assert.equal(n.getFormattedCellValue(0,1,1),'7');assert.equal(n.getFormattedCellValue(0,2,1),'9');assert.equal(n.getCellContent(0,2,1),'=A1+2');m.free();n.free();});
