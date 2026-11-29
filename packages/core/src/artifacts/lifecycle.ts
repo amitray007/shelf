@@ -111,6 +111,7 @@ export interface ArtifactDeletionRepository {
     deletedAt: string;
     recoverableUntil: string;
     reason: 'manual' | 'retention';
+    liveSeal?: LiveArtifactLifecycleHooks['beforeTrash'];
   }): Promise<DeleteArtifactOutcome>;
   recoverArtifact(request: {
     namespace: ArtifactRecoveryIdempotencyNamespace;
@@ -118,6 +119,14 @@ export interface ArtifactDeletionRepository {
     artifactId: string;
     recoveredAt: string;
   }): Promise<RecoverArtifactOutcome>;
+}
+
+export interface LiveArtifactLifecycleHooks {
+  beforeTrash: {
+    seal(repositories: LiveRepositories, artifactId: string): Promise<void>;
+    onError(error: unknown): void;
+  };
+  afterRecovery(artifactId: string): Promise<void>;
 }
 
 export interface RestoreIdempotencyNamespace {
@@ -304,6 +313,7 @@ export function createArtifactLifecycleService(dependencies: {
   artifacts: ArtifactLifecycleRepository;
   deletions?: ArtifactDeletionRepository;
   live?: { repositories: Pick<LiveRepositories, 'getSettings'>; restore: LiveRestoreService };
+  liveLifecycle?: LiveArtifactLifecycleHooks;
   generateId?: OpaqueIdGenerator;
   clock?: () => Date;
 }) {
@@ -375,6 +385,9 @@ export function createArtifactLifecycleService(dependencies: {
           deletedAt,
           recoverableUntil,
           reason: 'manual',
+          ...(state.artifact.kind === 'live' && dependencies.liveLifecycle !== undefined
+            ? { liveSeal: dependencies.liveLifecycle.beforeTrash }
+            : {}),
         });
       } catch (error) {
         throw boundaryFailure('SERVICE_UNAVAILABLE', 'Artifact deletion failed.', error);
@@ -432,6 +445,9 @@ export function createArtifactLifecycleService(dependencies: {
           'Artifact recovery returned invalid scope.',
           new Error('Artifact recovery adapter crossed its requested scope.'),
         );
+      }
+      if (outcome.artifact.kind === 'live' && dependencies.liveLifecycle !== undefined) {
+        await dependencies.liveLifecycle.afterRecovery(request.artifactId);
       }
       return storedArtifactToArtifact(outcome.artifact);
     },
@@ -560,6 +576,7 @@ export function createArtifactLifecycleService(dependencies: {
           epoch: settings.epoch,
           revisionId: request.sourceRevisionId,
           idempotencyKey: request.idempotencyKey,
+          requireOpen: request.isAccessCredential !== true,
         });
         const restored = await dependencies.artifacts.findFolderRevision?.(outcome.revisionId);
         if (

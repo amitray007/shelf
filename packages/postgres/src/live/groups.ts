@@ -2,18 +2,27 @@ import type { LiveGroup, LiveGroupRepository, LiveStep } from '@shelf/core';
 import { sql } from 'kysely';
 
 import type { ShelfPostgresDatabase } from '../database.js';
+import { pruneSlotVersions } from './slots.js';
 import { activeArtifactPredicate, liveConflict, writeLive } from './transaction.js';
 
-type GroupRow = Omit<LiveGroup, 'throughSequence'> & { throughSequence: number | null };
+type GroupRow = Omit<LiveGroup, 'throughSequence' | 'frozenSlots'> & {
+  throughSequence: number | null;
+  frozenSlots: NonNullable<LiveGroup['frozenSlots']> | null;
+};
 type StepRow = Omit<LiveStep, 'firstSequence'> & { firstSequence: number | null };
 
 const groupColumns = sql`
   artifact_id as "artifactId", epoch, group_id as "groupId", opened_at as "openedAt",
-  last_edit_at as "lastEditAt", through_sequence::float8 as "throughSequence", sealed_at as "sealedAt", sealed_revision_id as "sealedRevisionId"
+  last_edit_at as "lastEditAt", through_sequence::float8 as "throughSequence",
+  sealed_at as "sealedAt", sealed_revision_id as "sealedRevisionId", frozen_slots as "frozenSlots"
 `;
 function group(row: GroupRow): LiveGroup {
-  const { throughSequence, ...fields } = row;
-  return throughSequence === null ? fields : { ...fields, throughSequence };
+  const { throughSequence, frozenSlots, ...fields } = row;
+  return {
+    ...fields,
+    ...(throughSequence === null ? {} : { throughSequence }),
+    ...(frozenSlots === null ? {} : { frozenSlots }),
+  };
 }
 
 const stepColumns = sql`
@@ -83,23 +92,27 @@ export function liveGroups(database: ShelfPostgresDatabase): LiveGroupRepository
       const row = result.rows[0];
       return row === undefined ? undefined : group(row);
     },
-    freezeGroup(input) {
+    freezeGroup(input, slots) {
       const { artifactId, epoch, groupId } = input;
       return writeLive(database, input, async (transaction) => {
-        const result = await sql`
-          update shelf_live_groups set frozen = true
+        const {
+          rows: [row],
+        } = await sql<GroupRow>`
+          update shelf_live_groups set frozen = true, frozen_slots = ${JSON.stringify(slots)}::jsonb
           where artifact_id = ${artifactId} and epoch = ${epoch} and group_id = ${groupId}
             and sealed_at is null and not frozen
-          returning group_id
+          returning ${groupColumns}
         `.execute(transaction);
-        if (result.rows.length === 0) throw liveConflict('The live group boundary changed.');
+        if (row === undefined) throw liveConflict('The live group boundary changed.');
+        return group(row);
       });
     },
     reopenLatestGroup(input) {
       const { artifactId, epoch, groupId } = input;
       return writeLive(database, input, async (transaction) => {
         const result = await sql`
-          update shelf_live_groups as candidate set frozen = false, frozen_board_state = null
+          update shelf_live_groups as candidate
+          set frozen = false, frozen_board_state = null, frozen_slots = null
           where candidate.artifact_id = ${artifactId} and candidate.epoch = ${epoch}
             and candidate.group_id = ${groupId} and candidate.sealed_at is null and candidate.frozen
             and not exists (
@@ -145,7 +158,7 @@ export function liveGroups(database: ShelfPostgresDatabase): LiveGroupRepository
           rows: [row],
         } = await sql<GroupRow>`
           update shelf_live_groups set sealed_at = ${sealedAt}, sealed_revision_id = ${revisionId},
-            frozen_board_state = null
+            frozen_board_state = null, frozen_slots = null
           where artifact_id = ${artifactId} and epoch = ${epoch} and group_id = ${groupId}
             and sealed_at is null and last_edit_at <= ${sealedAt}
             and (${revisionId}::text is null or exists (
@@ -154,6 +167,7 @@ export function liveGroups(database: ShelfPostgresDatabase): LiveGroupRepository
           returning ${groupColumns}
         `.execute(transaction);
         if (row === undefined) throw liveConflict('The live group could not be sealed.');
+        await pruneSlotVersions(transaction, artifactId);
         return group(row);
       });
     },

@@ -48,10 +48,11 @@ async function readBindings(
   bindings: ReturnType<typeof sheetBindings>,
   artifactId: string,
   options: SheetSlots,
+  signal = new AbortController().signal,
 ) {
   const slots: { slotName: string; version: number }[] = [];
-  const signal = new AbortController().signal;
   const overrides = await projectSheetBindings(bindings, async (slotName) => {
+    signal.throwIfAborted();
     const latest = await options.repositories.readSlotVersion({ artifactId, slotName });
     if (!latest) return [];
     slots.push({ slotName, version: latest.version });
@@ -76,9 +77,7 @@ export async function projectSheet(doc: Y.Doc, artifactId: string, options: Shee
   };
 }
 
-export function createSheetSnapshotSource(options?: {
-  repositories: Pick<LiveRepositories, 'readSlotVersion'>;
-}): LiveSnapshotSource {
+export function createSheetSnapshotSource(): LiveSnapshotSource {
   return {
     async snapshot({ settings, state, tail, sequence, slots: slotReader }) {
       const doc = new Y.Doc();
@@ -89,10 +88,9 @@ export function createSheetSnapshotSource(options?: {
         const { rows, columns, bindings } = projection;
         const cells = sheetInputs(rows, columns, model.cells, model.inserted);
         const slots: { slotName: string; version: number }[] = [];
-        const reader = slotReader ?? options?.repositories;
-        if (reader !== undefined) {
+        if (slotReader !== undefined) {
           for (const slotName of new Set(bindings.map(([, binding]) => binding.slot))) {
-            const version = await reader.readSlotVersion({
+            const version = await slotReader.readSlotVersion({
               artifactId: settings.artifactId,
               slotName,
             });
@@ -139,22 +137,33 @@ export function sheetCsv(cells: readonly { row: number; column: number; value: s
 
 export async function readSheetBindings(
   options: {
-    repositories: Pick<LiveRepositories, 'readState' | 'readSlotVersion' | 'getSettings'>;
+    repositories: Pick<LiveRepositories, 'withSlotRead'>;
     contentReader: ContentReader;
   },
   artifactId: string,
   epoch: number,
+  signal: AbortSignal = new AbortController().signal,
 ) {
-  const [settings, committed] = await Promise.all([
-    options.repositories.getSettings(artifactId),
-    options.repositories.readState(artifactId),
-  ]);
-  if (settings?.liveType !== 'sheet' || committed?.state.epoch !== epoch) return undefined;
-  const doc = new Y.Doc();
-  try {
-    replayYjsState(doc, committed);
-    return (await readBindings(sheetBindings(sheetModel(doc)), artifactId, options)).overrides;
-  } finally {
-    doc.destroy();
-  }
+  return options.repositories.withSlotRead(
+    async (snapshot) => {
+      const settings = await snapshot.getSettings(artifactId);
+      if (settings?.liveType !== 'sheet' || settings.epoch !== epoch) return undefined;
+      const committed = await snapshot.readState(artifactId);
+      if (committed?.state.epoch !== epoch) return undefined;
+      const doc = new Y.Doc();
+      try {
+        replayYjsState(doc, committed);
+        const { overrides } = await readBindings(
+          sheetBindings(sheetModel(doc)),
+          artifactId,
+          { ...options, repositories: snapshot },
+          signal,
+        );
+        return overrides;
+      } finally {
+        doc.destroy();
+      }
+    },
+    async (cells) => cells,
+  );
 }

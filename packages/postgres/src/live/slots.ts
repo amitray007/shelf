@@ -3,6 +3,7 @@ import {
   type LiveSlot,
   type LiveSlotKey,
   type LiveSlotPayload,
+  type LiveSlotReference,
   type LiveSlotRepository,
   type LiveSlotVersion,
   ShelfCoreError,
@@ -63,23 +64,37 @@ function invalidSlot(message: string): ShelfCoreError {
   return new ShelfCoreError('INVALID_REQUEST', message, { retryable: false });
 }
 
-async function pruneSlotVersions(database: ShelfPostgresDatabase, slot: LiveSlot): Promise<void> {
-  const { artifactId, slotName, retainVersions } = slot;
-  // An open group can reference any version still available when it opened, including older versions.
+export async function pruneSlotVersions(
+  database: ShelfPostgresDatabase,
+  artifactId: string,
+  slotName?: string,
+): Promise<void> {
   await sql`
-    with expired as (
-      delete from shelf_live_slot_versions
-      where artifact_id = ${artifactId} and slot_name = ${slotName}
+    with candidates as (
+      select version.slot_name, version.version
+      from shelf_live_slots as slot
+      cross join lateral (
+        select version from shelf_live_slot_versions
+        where artifact_id = slot.artifact_id and slot_name = slot.slot_name
+        order by version desc offset (slot.retain_versions - 1) limit 1
+      ) as cutoff
+      join shelf_live_slot_versions as version on version.artifact_id = slot.artifact_id
+        and version.slot_name = slot.slot_name and version.version < cutoff.version
+      where slot.artifact_id = ${artifactId}
+        ${slotName === undefined ? sql`` : sql`and slot.slot_name = ${slotName}`}
         and not exists (
-          select 1 from shelf_live_groups
-          where artifact_id = ${artifactId} and sealed_at is null
+          select 1 from shelf_live_groups as pending
+          where pending.artifact_id = slot.artifact_id and pending.sealed_at is null and pending.frozen
+            and (pending.frozen_slots is null or pending.frozen_slots @> jsonb_build_array(
+              jsonb_build_object('slotName', version.slot_name, 'version', version.version)
+            ))
         )
-        and version < (
-          select version from shelf_live_slot_versions
-          where artifact_id = ${artifactId} and slot_name = ${slotName}
-          order by version desc offset ${retainVersions - 1} limit 1
-        )
-      returning artifact_id, slot_name, actor_id, idempotency_key, request_hash, content_id
+      for update of version skip locked
+    ), expired as (
+      delete from shelf_live_slot_versions as version using candidates
+      where version.artifact_id = ${artifactId} and version.slot_name = candidates.slot_name
+        and version.version = candidates.version
+      returning version.artifact_id, version.slot_name, actor_id, idempotency_key, request_hash, content_id
     ), recorded as (
       insert into shelf_live_expired_slot_keys (artifact_id, slot_name, actor_id, idempotency_key, request_hash)
       select artifact_id, slot_name, actor_id, idempotency_key, request_hash from expired
@@ -121,7 +136,7 @@ async function findSlotPush(
   return undefined;
 }
 
-export function liveSlots(database: ShelfPostgresDatabase): LiveSlotRepository {
+export function liveSlots(database: ShelfPostgresDatabase, leaseReads = false): LiveSlotRepository {
   return {
     declareSlot(input) {
       const { artifactId, slotName, schema, mode, rowCap = 10_000, retainVersions = 50 } = input;
@@ -149,7 +164,7 @@ export function liveSlots(database: ShelfPostgresDatabase): LiveSlotRepository {
           returning ${slotColumns}
         `.execute(transaction);
         const slot = requireRow(result.rows[0]);
-        await pruneSlotVersions(transaction, slot);
+        await pruneSlotVersions(transaction, artifactId, slotName);
         return slot;
       });
     },
@@ -207,7 +222,7 @@ export function liveSlots(database: ShelfPostgresDatabase): LiveSlotRepository {
           )
           returning ${versionColumns}
         `.execute(transaction);
-        await pruneSlotVersions(transaction, slot);
+        await pruneSlotVersions(transaction, artifactId, slotName);
         await touchArtifact(transaction, artifactId);
         return { version: slotVersion(requireRow(result.rows[0])), replayed: false };
       });
@@ -223,8 +238,22 @@ export function liveSlots(database: ShelfPostgresDatabase): LiveSlotRepository {
         where artifact_id = ${artifactId} and slot_name = ${slotName}
           ${version === undefined ? sql`` : sql`and version = ${version}`}
         order by version desc limit 1
+        ${leaseReads ? sql`for key share` : sql``}
       `.execute(database);
       return row === undefined ? undefined : slotVersion(row);
+    },
+    async readSlotReferences(artifactId, slotNames) {
+      if (slotNames.length === 0) return [];
+      const result = await sql<LiveSlotReference>`
+        select names.slot_name as "slotName", latest.version::float8 as version
+        from unnest(${slotNames}::text[]) as names(slot_name)
+        cross join lateral (
+          select version from shelf_live_slot_versions
+          where artifact_id = ${artifactId} and slot_name = names.slot_name
+          order by version desc limit 1
+        ) as latest
+      `.execute(database);
+      return result.rows;
     },
   };
 }

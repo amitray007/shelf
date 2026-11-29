@@ -74,7 +74,10 @@ type StateRow = Omit<LiveState, 'committedSequence' | 'compactedThroughSequence'
   compactedThroughSequence: string;
 };
 
-export function liveState(database: ShelfPostgresDatabase): LiveStateRepository {
+export function liveState(
+  database: ShelfPostgresDatabase,
+  snapshotRead = false,
+): LiveStateRepository {
   return {
     async append(input) {
       const { artifactId, epoch, actorId, update } = input;
@@ -101,10 +104,10 @@ export function liveState(database: ShelfPostgresDatabase): LiveStateRepository 
     },
     readState(artifactId, throughSequence) {
       return inTransaction(database, async (transaction) => {
-        // The same parent lock covers reads, appends, compaction, and epoch changes.
+        // A repeatable-read transaction already sees state and journal from the same snapshot.
         const locked = await sql`
           select artifact_id from shelf_artifacts where artifact_id = ${artifactId} ${activeArtifactPredicate(transaction, artifactId)}
-          for share
+          ${snapshotRead ? sql`` : sql`for share`}
         `.execute(transaction);
         if (locked.rows.length === 0) return undefined;
         const {

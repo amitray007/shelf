@@ -374,9 +374,14 @@ export async function createShelfApp(options: CreateShelfAppOptions): Promise<Fa
     dependencies,
     options.liveArtifacts?.persistence.repositories,
     options.liveArtifacts?.restore,
+    options.liveArtifacts?.lifecycle,
   );
   await registerRevisionRoutes(app, dependencies);
-  const shareReader = await registerShareRoutes(app, dependencies);
+  const shareReader = await registerShareRoutes(
+    app,
+    dependencies,
+    options.liveArtifacts?.lifecycle,
+  );
   await registerCommentRoutes(app, dependencies);
   if (options.dashboardAccess !== undefined) {
     registerDashboardRoutes(app, {

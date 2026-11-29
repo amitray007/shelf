@@ -19,6 +19,7 @@ import {
   createArtifactCatalogService,
   createArtifactLifecycleService,
   createArtifactRetentionService,
+  type LiveArtifactLifecycleHooks,
   type LiveRepositories,
   type LiveRestoreService,
 } from '@shelf/core';
@@ -127,6 +128,7 @@ export async function registerArtifactRoutes(
   dependencies: ShelfAppDependencies,
   live?: Pick<LiveRepositories, 'readLiveSnapshot' | 'getSettings'>,
   restore?: LiveRestoreService,
+  liveLifecycle?: LiveArtifactLifecycleHooks,
 ): Promise<void> {
   const catalog = createArtifactCatalogService({
     authorizer: dependencies.authorizer,
@@ -136,6 +138,7 @@ export async function registerArtifactRoutes(
     authorizer: dependencies.authorizer,
     artifacts: dependencies.revisionRepository,
     deletions: dependencies.artifactDeletionRepository,
+    ...(liveLifecycle === undefined ? {} : { liveLifecycle }),
     ...(live === undefined || restore === undefined
       ? {}
       : { live: { repositories: live, restore } }),

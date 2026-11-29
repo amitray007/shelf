@@ -6,8 +6,9 @@ import { createServer } from 'node:net';
 import { tmpdir } from 'node:os';
 import { join, resolve } from 'node:path';
 import { promisify } from 'node:util';
-import { Pool } from 'pg';
-import { expect, it } from 'vitest';
+import { Client, Pool } from 'pg';
+import { LocalContentStorage } from '@shelf/storage';
+import { expect, it, vi } from 'vitest';
 
 import { createShelfServer } from '../src/server.js';
 import { loadShelfServerConfig } from '../src/server-config.js';
@@ -29,7 +30,9 @@ async function availablePort() {
   return address.port;
 }
 
-async function withShelf(prove: (origin: string, token: string) => Promise<void>) {
+async function withShelf(
+  prove: (origin: string, token: string, databaseUrl: string) => Promise<void>,
+) {
   const root = await mkdtemp(join(tmpdir(), 'shelf-sealed-views-'));
   const database = `shelf_fx9_${randomUUID().replaceAll('-', '')}`;
   const admin = new Pool({ connectionString: postgres });
@@ -87,7 +90,7 @@ async function withShelf(prove: (origin: string, token: string) => Promise<void>
       { grouping: { idleMs: 120_000 } },
     );
     await server.start();
-    await prove(origin, token);
+    await prove(origin, token, databaseUrl.href);
   } finally {
     await server?.close();
     await admin.query(`drop database if exists ${database} with (force)`);
@@ -95,6 +98,415 @@ async function withShelf(prove: (origin: string, token: string) => Promise<void>
     await rm(root, { recursive: true, force: true });
   }
 }
+
+function member(origin: string, token: string) {
+  const auth = { authorization: `Bearer ${token}` };
+  const request = (path: string, method = 'GET', body?: unknown, headers = {}) =>
+    fetch(`${origin}/api/v1${path}`, {
+      method,
+      headers: {
+        ...auth,
+        ...headers,
+        ...(body === undefined ? {} : { 'content-type': 'application/json' }),
+      },
+      ...(body === undefined ? {} : { body: JSON.stringify(body) }),
+    });
+  const send = async (path: string, body?: unknown, headers = {}) => {
+    const response = await request(path, 'POST', body, headers);
+    expect(response.ok, await response.clone().text()).toBe(true);
+    return response.json();
+  };
+  return { request, send };
+}
+
+async function interleaveSlotRead(
+  artifactId: string,
+  read: () => Promise<Response>,
+  between: () => Promise<void>,
+) {
+  const query = Client.prototype.query;
+  const reached = Promise.withResolvers<undefined>();
+  const resume = Promise.withResolvers<undefined>();
+  let paused = false;
+  const hook = vi.spyOn(Client.prototype, 'query').mockImplementation(function (
+    this: Client,
+    ...args: Parameters<Client['query']>
+  ) {
+    const [sql, parameters] = args;
+    if (
+      !paused &&
+      typeof sql === 'string' &&
+      Array.isArray(parameters) &&
+      parameters[0] === artifactId &&
+      sql.includes('order by version desc limit 1')
+    ) {
+      paused = true;
+      reached.resolve(undefined);
+      return resume.promise.then(() => Reflect.apply(query, this, args));
+    }
+    return Reflect.apply(query, this, args);
+  });
+  const reading = read();
+  try {
+    await Promise.race([
+      reached.promise,
+      reading.then((response) => {
+        throw new Error(`Read finished before the barrier (${response.status}).`);
+      }),
+    ]);
+    await between();
+  } finally {
+    resume.resolve(undefined);
+    hook.mockRestore();
+  }
+  return reading;
+}
+
+async function slotFixture(
+  origin: string,
+  token: string,
+  liveType: 'data' | 'sheet',
+  retainVersions: number,
+) {
+  const { request, send } = member(origin, token);
+  const { artifactId } = await send('/live/artifacts', {
+    liveType,
+    workspaceId: 'workspace-main',
+    title: 'Slot visitor',
+    description: 'Working data stays bound to the projection that authorized it',
+    slots: [
+      {
+        slotName: 'counts',
+        mode: 'replace',
+        retainVersions,
+        schema: { type: 'object', properties: { count: { type: 'integer' } } },
+      },
+    ],
+  });
+  const live = `/live/artifacts/${artifactId}`;
+  const push = (count: number, extra = {}) =>
+    send(`${live}/slots/counts/versions`, {
+      idempotencyKey: randomUUID(),
+      rows: [{ count, ...extra }],
+    });
+  const edit = (operation: object) =>
+    send(`${live}/edits`, {
+      liveType,
+      operations: [operation],
+      idempotencyKey: randomUUID(),
+    });
+  const bind = () =>
+    edit(
+      liveType === 'data'
+        ? {
+            op: 'upsertTile',
+            tileId: 'counts',
+            tile: {
+              type: 'chart',
+              title: 'Counts',
+              slot: 'counts',
+              spec: { mark: 'bar', encoding: { y: { field: 'count', type: 'quantitative' } } },
+            },
+          }
+        : { op: 'bindRange', start: 'A1', end: 'A1', slot: 'counts', fields: ['count'] },
+    );
+  const unbind = () =>
+    edit(
+      liveType === 'data'
+        ? { op: 'deleteTile', tileId: 'counts' }
+        : { op: 'unbindRange', start: 'A1' },
+    );
+  const visitorRead = async () => {
+    const { publicCode } = await send(
+      `/workspaces/workspace-main/artifacts/${artifactId}/shares`,
+      {
+        accessType: 'public',
+        target: { mode: 'latest' },
+      },
+      { 'idempotency-key': randomUUID() },
+    );
+    const path = liveType === 'data' ? 'slots/counts' : 'sheet-bindings';
+    return () =>
+      fetch(`${origin}/api/v1/public/shares/by-selector/${publicCode}/live/${path}`, {
+        signal: AbortSignal.timeout(10_000),
+      });
+  };
+  return {
+    artifactId,
+    push,
+    bind,
+    unbind,
+    visitorRead,
+    request,
+    checkpoint: () => request(`${live}/checkpoint`, 'POST'),
+  };
+}
+
+it.skipIf(postgres === undefined)(
+  'keeps the chart payload current at freeze even if the chart is removed before sealing',
+  async () => {
+    await withShelf(async (origin, token) => {
+      const { artifactId, push, bind, unbind, checkpoint, request } = await slotFixture(
+        origin,
+        token,
+        'data',
+        1,
+      );
+      await push(34);
+      await bind();
+      const sealed = await interleaveSlotRead(artifactId, checkpoint, async () => {
+        await unbind();
+        await push(991);
+      });
+      expect(sealed.ok, await sealed.clone().text()).toBe(true);
+      const { revisionId } = await sealed.json();
+      const entry = async (path: string) => {
+        const response = await request(
+          `/revisions/${revisionId}/tree/content?${new URLSearchParams({ path })}`,
+        );
+        expect(response.ok, await response.clone().text()).toBe(true);
+        return response.json();
+      };
+      const index = await entry('slots.json');
+      expect(index).toMatchObject([{ slotName: 'counts', version: 1, path: 'slots/counts.json' }]);
+      expect(await entry('slots/counts.json')).toEqual([{ count: 34 }]);
+      expect((await request(`/live/artifacts/${artifactId}/slots/counts?version=1`)).status).toBe(
+        400,
+      );
+    });
+  },
+  45_000,
+);
+
+it.skipIf(postgres === undefined).each(['data', 'sheet'] as const)(
+  'selects %s slot values from the same snapshot as visitor membership',
+  async (liveType) => {
+    await withShelf(async (origin, token) => {
+      const { artifactId, push, bind, unbind, visitorRead } = await slotFixture(
+        origin,
+        token,
+        liveType,
+        2,
+      );
+      await push(34);
+      await bind();
+      const read = await visitorRead();
+      const response = await interleaveSlotRead(artifactId, read, async () => {
+        await unbind();
+        await push(991);
+      });
+      expect(response.status, await response.clone().text()).toBe(200);
+      expect(await response.json()).toMatchObject(
+        liveType === 'data'
+          ? { version: 1, rows: [{ count: 34 }] }
+          : { cells: [[expect.any(String), { input: '34' }]] },
+      );
+      const next = await read();
+      if (liveType === 'data') expect(next.status).toBe(404);
+      else expect(await next.json()).toEqual({ cells: [] });
+    });
+  },
+  45_000,
+);
+
+it.skipIf(postgres === undefined)(
+  'keeps the selected external slot payload eligible for reads until its visitor stream ends',
+  async () => {
+    await withShelf(async (origin, token, databaseUrl) => {
+      const { artifactId, push, bind, checkpoint, visitorRead } = await slotFixture(
+        origin,
+        token,
+        'data',
+        1,
+      );
+      const padding = 'x'.repeat(270_000);
+      await push(34, { padding });
+      await bind();
+      // Close the edit group so only the in-flight read can keep the working version.
+      expect((await checkpoint()).ok).toBe(true);
+      const read = await visitorRead();
+      const storageRead = LocalContentStorage.prototype.read;
+      const reached = Promise.withResolvers<undefined>();
+      const resume = Promise.withResolvers<undefined>();
+      const hook = vi
+        .spyOn(LocalContentStorage.prototype, 'read')
+        .mockImplementation(async function (this: LocalContentStorage, descriptor, options) {
+          const rows = await storageRead.call(this, descriptor, options);
+          if (options.signal === undefined || descriptor.byteCount < 270_000) return rows;
+          return (async function* () {
+            reached.resolve(undefined);
+            await resume.promise;
+            yield* rows;
+          })();
+        });
+      const database = new Pool({ connectionString: databaseUrl });
+      const versions = async () =>
+        (
+          await database.query(
+            'select version::int from shelf_live_slot_versions where artifact_id = $1 order by version',
+            [artifactId],
+          )
+        ).rows;
+      const reading = read();
+      try {
+        await Promise.race([
+          reached.promise,
+          reading.then((response) => {
+            if (!response.ok) throw new Error(`Slot request returned ${response.status}.`);
+            return reached.promise;
+          }),
+        ]);
+        await push(991);
+        expect(await versions()).toEqual([{ version: 1 }, { version: 2 }]);
+        resume.resolve(undefined);
+        expect(await (await reading).json()).toMatchObject({
+          version: 1,
+          rows: [{ count: 34, padding }],
+        });
+        await vi.waitFor(async () => {
+          await push(992);
+          expect(await versions()).toHaveLength(1);
+        });
+      } finally {
+        resume.resolve(undefined);
+        hook.mockRestore();
+        await database.end();
+      }
+    });
+  },
+  45_000,
+);
+
+function docFixture(origin: string, token: string) {
+  const { request, send } = member(origin, token);
+  const create = () =>
+    send('/live/artifacts', {
+      liveType: 'doc',
+      workspaceId: 'workspace-main',
+      title: 'Revision fixture',
+      description: 'Exercise the live document lifecycle',
+    });
+  const edit = (artifactId: string, operation: object) =>
+    send(`/live/artifacts/${artifactId}/edits`, {
+      liveType: 'doc',
+      idempotencyKey: randomUUID(),
+      operations: [operation],
+    });
+  const insert = (artifactId: string, text: string) =>
+    edit(artifactId, {
+      op: 'insertBlock',
+      blockId: 'example',
+      afterBlockId: null,
+      block: { type: 'paragraph', content: [{ type: 'text', text }] },
+    });
+  const history = async (artifactId: string) => {
+    const response = await request(`/artifacts/${artifactId}/revisions`);
+    expect(response.ok, await response.clone().text()).toBe(true);
+    return (await response.json()).items as { revisionId: string }[];
+  };
+  return { request, send, create, edit, insert, history };
+}
+
+it.skipIf(postgres === undefined)(
+  'deduplicates a Yjs insert and delete with unchanged visible content',
+  async () => {
+    await withShelf(async (origin, token) => {
+      const { create, edit, insert, send, history } = docFixture(origin, token);
+      const { artifactId } = await create();
+      const initial = await history(artifactId);
+      await insert(artifactId, 'Temporary paragraph');
+      await edit(artifactId, { op: 'deleteBlock', blockId: 'example' });
+      await send(`/live/artifacts/${artifactId}/checkpoint`);
+      expect(await history(artifactId)).toEqual(initial);
+      await insert(artifactId, 'Permanent paragraph');
+      await send(`/live/artifacts/${artifactId}/checkpoint`);
+      expect(await history(artifactId)).toHaveLength(2);
+    });
+  },
+  45_000,
+);
+
+it.skipIf(postgres === undefined).each([false, true])(
+  'keeps pending live edits in history after Trash and recovery (seal failure: %s)',
+  async (failSeal) => {
+    await withShelf(async (origin, token) => {
+      const { create, insert, request, send, history } = docFixture(origin, token);
+      const { artifactId } = await create();
+      await insert(artifactId, 'Saved before Trash');
+      expect(await history(artifactId)).toHaveLength(1);
+      const stage = vi.spyOn(LocalContentStorage.prototype, 'stage');
+      if (failSeal) stage.mockRejectedValueOnce(new Error('Storage failed during Trash.'));
+      let sealAttempts: number;
+      try {
+        const deleted = await request(`/artifacts/${artifactId}`, 'DELETE');
+        expect(deleted.ok, await deleted.clone().text()).toBe(true);
+        sealAttempts = stage.mock.calls.length;
+      } finally {
+        stage.mockRestore();
+      }
+      await send(`/artifacts/${artifactId}/recovery`, undefined, {
+        'idempotency-key': randomUUID(),
+      });
+      const revisions = await history(artifactId);
+      expect(revisions).toHaveLength(2);
+      const snapshot = await request(
+        `/revisions/${revisions[0]?.revisionId}/tree/content?path=content.json`,
+      );
+      expect(snapshot.ok, await snapshot.clone().text()).toBe(true);
+      expect(await snapshot.text()).toContain('Saved before Trash');
+      expect(sealAttempts).toBeGreaterThan(0);
+    });
+  },
+  45_000,
+);
+
+it.skipIf(postgres === undefined)(
+  'blocks both human restore routes while locked and allows an authorized agent to restore',
+  async () => {
+    await withShelf(async (origin, token) => {
+      const { create, send, history } = docFixture(origin, token);
+      const { artifactId } = await create();
+      const initial = await history(artifactId);
+      const sourceRevisionId = initial[0]?.revisionId;
+      const live = `/live/artifacts/${artifactId}`;
+      await send(`${live}/edit-mode`, { editMode: 'locked' });
+      const login = await fetch(`${origin}/api/auth/sign-in/email`, {
+        method: 'POST',
+        headers: { origin, 'content-type': 'application/json' },
+        body: JSON.stringify({ email: 'owner@example.test', password: ownerPassword }),
+      });
+      expect(login.ok, await login.clone().text()).toBe(true);
+      const cookie = login.headers
+        .getSetCookie()
+        .map((entry) => entry.split(';')[0])
+        .join('; ');
+      for (const [path, body] of [
+        [`${live}/restore`, { revisionId: sourceRevisionId, idempotencyKey: randomUUID() }],
+        [`/workspaces/workspace-main/artifacts/${artifactId}/restores`, { sourceRevisionId }],
+      ] as const) {
+        const result = await fetch(`${origin}/api/v1${path}`, {
+          method: 'POST',
+          headers: {
+            cookie,
+            origin,
+            'content-type': 'application/json',
+            'idempotency-key': randomUUID(),
+          },
+          body: JSON.stringify(body),
+        });
+        expect(await result.json()).toMatchObject({ error: { code: 'LIVE_ARTIFACT_LOCKED' } });
+      }
+      expect(await history(artifactId)).toEqual(initial);
+      expect(
+        await send(`${live}/restore`, {
+          revisionId: sourceRevisionId,
+          idempotencyKey: randomUUID(),
+        }),
+      ).toMatchObject({ epoch: 2 });
+    });
+  },
+  45_000,
+);
 
 it.skipIf(postgres === undefined)(
   'exports current chart rows to DOCX and keeps sealed rows after slot history evicts them',

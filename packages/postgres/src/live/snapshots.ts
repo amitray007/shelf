@@ -5,12 +5,17 @@ import {
   normalizePortableFolderPath,
   type SealedContent,
   ShelfCoreError,
+  type StoredFolderEntry,
 } from '@shelf/core';
 import { sql } from 'kysely';
 
 import type { ShelfPostgresDatabase } from '../database.js';
 import { liveGroups } from './groups.js';
 import { inTransaction, liveConflict, lockLive, touchArtifact, writeLive } from './transaction.js';
+
+type EntryRow =
+  | { path: string; kind: 'directory' }
+  | (ObjectRow & { path: string; kind: 'file'; media_type: string });
 
 interface ObjectRow {
   content_id: string;
@@ -24,6 +29,11 @@ function descriptor(row: ObjectRow): SealedContent {
     contentHash: row.content_hash,
     byteCount: Number(row.byte_count),
   };
+}
+
+function snapshotEntry(row: EntryRow): StoredFolderEntry {
+  if (row.kind === 'directory') return { path: row.path, kind: row.kind };
+  return { path: row.path, kind: row.kind, mediaType: row.media_type, content: descriptor(row) };
 }
 
 export function liveSnapshots(
@@ -52,16 +62,15 @@ export function liveSnapshots(
         values (${artifactId}, ${actorId}, ${idempotencyKey}, ${sourceRevisionId}, ${result.revisionId}, ${result.epoch})
       `.execute(database);
     },
-    async latestSnapshotHash(artifactId) {
-      const {
-        rows: [row],
-      } = await sql<{ hash: string | null }>`
-        select revision.content_hash as hash
+    async latestSnapshotEntries(artifactId) {
+      const { rows } = await sql<EntryRow>`
+        select entry.path, entry.kind, entry.media_type, entry.content_id,
+          entry.content_hash, entry.byte_count
         from shelf_artifacts as artifact
-        join shelf_revisions as revision on revision.revision_id = artifact.latest_revision_id
-        where artifact.artifact_id = ${artifactId} and revision.kind = 'live'
+        join shelf_revision_entries as entry on entry.revision_id = artifact.latest_revision_id
+        where artifact.artifact_id = ${artifactId} and artifact.kind = 'live'
       `.execute(database);
-      return row?.hash ?? undefined;
+      return rows.map(snapshotEntry);
     },
     async readLiveSnapshot(artifactId, revisionId, options) {
       const {
@@ -76,10 +85,7 @@ export function liveSnapshots(
         where revision_id = ${revisionId} and artifact_id = ${artifactId} and kind = 'live'
       `.execute(database);
       if (revision === undefined) return undefined;
-      const { rows } = await sql<
-        | { path: string; kind: 'directory' }
-        | (ObjectRow & { path: string; kind: 'file'; media_type: string })
-      >`
+      const { rows } = await sql<EntryRow>`
         select path, kind, media_type, content_id, content_hash, byte_count from shelf_revision_entries
         where revision_id = ${revisionId} order by path
       `.execute(database);
@@ -111,16 +117,7 @@ export function liveSnapshots(
         contributors: revision.contributors,
         steps,
         ...(actors === undefined ? {} : { actors }),
-        entries: rows.map((row) =>
-          row.kind === 'directory'
-            ? { path: row.path, kind: row.kind }
-            : {
-                path: row.path,
-                kind: row.kind,
-                mediaType: row.media_type,
-                content: descriptor(row),
-              },
-        ),
+        entries: rows.map(snapshotEntry),
       };
     },
     insertLiveSnapshot(input) {

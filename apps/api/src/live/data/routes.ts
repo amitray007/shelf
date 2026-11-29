@@ -1,5 +1,6 @@
 import { createHash } from 'node:crypto';
-import { Readable } from 'node:stream';
+import { addAbortSignal, Readable } from 'node:stream';
+import { finished } from 'node:stream/promises';
 import {
   ErrorEnvelopeSchema,
   LiveSlotNameSchema,
@@ -13,6 +14,7 @@ import {
   createShareResolutionService,
   ShareNotFoundError,
   type LiveRepositories,
+  type LiveSlotReadRepositories,
 } from '@shelf/core';
 import { slotFields } from '@shelf/core/live/data';
 import { JSONParser, type ParsedElementInfo } from '@streamparser/json-node';
@@ -98,14 +100,11 @@ async function* streamSealedRows(body: SlotBody, rows: AsyncIterable<Uint8Array>
   yield `],"fields":${JSON.stringify([...fields])}}`;
 }
 
-async function workingSlot(
-  repositories: LiveRepositories,
-  dependencies: ShelfAppDependencies,
+async function selectWorkingSlot(
+  repositories: LiveSlotReadRepositories,
   artifactId: string,
   slotName: string,
   query: SlotQuery,
-  signal: AbortSignal,
-  reply: FastifyReply,
   visitorEpoch?: number,
 ) {
   const key = { artifactId, slotName };
@@ -128,13 +127,28 @@ async function workingSlot(
     createdAt: version?.createdAt.toISOString() ?? null,
   };
   const fields = [...slotFields(declaration.schema)];
-  const payload = version?.payload;
+  return { etagScope: [artifactId, visitorEpoch], body, fields, payload: version?.payload };
+}
+
+async function sendWorkingSlot(
+  { etagScope, body, fields, payload }: Awaited<ReturnType<typeof selectWorkingSlot>>,
+  dependencies: ShelfAppDependencies,
+  signal: AbortSignal,
+  reply: FastifyReply,
+) {
   const content = payload === undefined || 'inlineRows' in payload ? payload : payload.contentHash;
-  if (revalidate(reply, ['working', artifactId, visitorEpoch, body, fields, content])) return reply;
+  if (revalidate(reply, ['working', ...etagScope, body, fields, content])) return;
   if (payload === undefined || 'inlineRows' in payload)
     return { ...body, fields, rows: payload?.inlineRows ?? [] };
   const rows = await dependencies.contentReader.read(payload, { signal });
-  return reply.type('application/json').send(Readable.from(streamWorkingRows(body, fields, rows)));
+  const stream = addAbortSignal(signal, Readable.from(streamWorkingRows(body, fields, rows)));
+  const consumed = finished(stream, { cleanup: true }).catch(() => undefined);
+  void reply.type('application/json').send(stream);
+  await consumed;
+}
+
+function isChartLiveType(type: string | undefined): type is 'data' | 'slides' | 'doc' {
+  return type === 'data' || type === 'slides' || type === 'doc';
 }
 
 async function sealedSlot(
@@ -231,13 +245,10 @@ export function registerDataSlotRoutes(
     const share = await resolve({ authority, signal });
     const repository = repositories();
     const { artifactId } = share.artifact;
-    const settings = await repository.getSettings(artifactId);
-    if (settings === undefined) throw new ShareNotFoundError();
-    const { liveType } = settings;
-    if (liveType !== 'data' && liveType !== 'slides' && liveType !== 'doc')
-      throw new ShareNotFoundError();
     // Share visitors may read the current payload, or the exact payload sealed into their pin.
     if (share.target.mode === 'pinned') {
+      if (!isChartLiveType((await repository.getSettings(artifactId))?.liveType))
+        throw new ShareNotFoundError();
       return sealedSlot(
         repository,
         dependencies,
@@ -249,9 +260,20 @@ export function registerDataSlotRoutes(
         reply,
       );
     }
-    const slots = await committedSlotNames(repository, { artifactId, epoch: settings.epoch, liveType });
-    if (!slots?.has(slot)) throw new ShareNotFoundError();
-    return workingSlot(repository, dependencies, artifactId, slot, query, signal, reply, settings.epoch);
+    return repository.withSlotRead(
+      async (snapshot) => {
+        const settings = await snapshot.getSettings(artifactId);
+        if (!settings || !isChartLiveType(settings.liveType)) throw new ShareNotFoundError();
+        const slots = await committedSlotNames(snapshot, {
+          artifactId,
+          epoch: settings.epoch,
+          liveType: settings.liveType,
+        });
+        if (!slots?.has(slot)) throw new ShareNotFoundError();
+        return selectWorkingSlot(snapshot, artifactId, slot, query, settings.epoch);
+      },
+      (selection) => sendWorkingSlot(selection, dependencies, signal, reply),
+    );
   }
 
   app.get<{ Params: MemberParams; Querystring: SlotQuery }>(
@@ -270,10 +292,14 @@ export function registerDataSlotRoutes(
       const { signal } = await authorizeMember(request, reply);
       const { id, slot } = request.params;
       const repository = repositories();
-      const liveType = (await repository.getSettings(id))?.liveType;
-      if (liveType !== 'data' && liveType !== 'slides' && liveType !== 'doc')
-        throw new ArtifactNotFoundError();
-      return workingSlot(repository, dependencies, id, slot, request.query, signal, reply);
+      return repository.withSlotRead(
+        async (snapshot) => {
+          if (!isChartLiveType((await snapshot.getSettings(id))?.liveType))
+            throw new ArtifactNotFoundError();
+          return selectWorkingSlot(snapshot, id, slot, request.query);
+        },
+        (selection) => sendWorkingSlot(selection, dependencies, signal, reply),
+      );
     },
   );
 

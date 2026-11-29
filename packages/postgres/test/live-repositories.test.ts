@@ -71,6 +71,7 @@ describePostgres('live repositories', () => {
     await expect(migratePostgresToLatest(database)).resolves.toEqual([
       { migrationName: '0024_live_retention', status: 'Success' },
       { migrationName: '0025_live_frozen_groups', status: 'Success' },
+      { migrationName: '0026_live_frozen_slots', status: 'Success' },
     ]);
   });
 
@@ -96,7 +97,7 @@ describePostgres('live repositories', () => {
 
   async function initialize(
     artifactId: string,
-    liveType: 'doc' | 'board' = 'doc',
+    liveType: 'doc' | 'board' | 'sheet' = 'doc',
     installationId?: string,
   ) {
     await insertArtifact(artifactId, 'live', installationId);
@@ -150,6 +151,7 @@ describePostgres('live repositories', () => {
       },
     };
     const source: LiveSnapshotSource = {
+      slotNames: () => options.slots?.map(({ slotName }) => slotName) ?? [],
       async snapshot({ state, tail, sequence }) {
         await options.beforeSnapshot?.();
         expect(tail.every((entry) => entry.sequence <= sequence)).toBe(true);
@@ -359,6 +361,36 @@ describePostgres('live repositories', () => {
     expect(await repos.getOpenGroup(key.artifactId)).toMatchObject({ throughSequence: 1 });
     expect(await repos.getFrozenGroup(key.artifactId)).toBeUndefined();
     await expect(live.append(key, 15, 'repairer', 'repaired')).resolves.toBe(2);
+    await expect(live.grouping.checkpoint(key)).resolves.toEqual(expect.any(String));
+    expect(
+      (await history(key.artifactId)).map(({ contributor_ids }) => JSON.parse(contributor_ids)),
+    ).toEqual([['legacy-writer', 'repairer']]);
+  });
+
+  it('lets the first writer repair an oversized orphan after startup', async () => {
+    const installationId = 'oversized-orphan-installation';
+    const key = await initialize('legacy-oversized-orphan', 'sheet', installationId);
+    const prior = lifecycle();
+    await prior.append(key, 0, 'legacy-writer', 'oversized');
+    prior.grouping.close();
+    const errors: unknown[] = [];
+    const live = lifecycle({
+      onError: (error) => errors.push(error),
+      async beforeSnapshot() {
+        if ((await repos.readState(key.artifactId))?.state.committedSequence === 1) {
+          throw new ShelfCoreError(
+            'LIVE_STATE_TOO_LARGE',
+            'Remove a slot binding before sealing.',
+            {
+              retryable: false,
+            },
+          );
+        }
+      },
+    });
+    await expect(live.grouping.sweepOrphans(installationId)).resolves.toEqual([]);
+    await expect(live.append(key, 15, 'repairer', 'repaired')).resolves.toBe(2);
+    expect(errors).toMatchObject([{ code: 'LIVE_STATE_TOO_LARGE' }]);
     await expect(live.grouping.checkpoint(key)).resolves.toEqual(expect.any(String));
     expect(
       (await history(key.artifactId)).map(({ contributor_ids }) => JSON.parse(contributor_ids)),
@@ -613,8 +645,8 @@ describePostgres('live repositories', () => {
     const options = { slots: [{ slotName: 'rows', version: 1 }], exportText: 'constant' };
     const live = lifecycle(options);
     await repos.declareSlot({ ...slot, schema: { type: 'object' }, mode: 'replace' });
-    for (const version of [1, 2]) {
-      await repos.pushSlotVersion({
+    const push = (version: number) =>
+      repos.pushSlotVersion({
         ...slot,
         actorId: 'feeder',
         idempotencyKey: String(version),
@@ -622,25 +654,22 @@ describePostgres('live repositories', () => {
         rowCount: 1,
         payload: { inlineRows: [{ value: 42 }] },
       });
-    }
+    await push(1);
     await live.append(key, 1, 'owner', 'state one');
     const base = await live.grouping.checkpoint(key);
     await live.append(key, 2, 'owner', 'state two');
-    const targetRevision = await live.grouping.checkpoint(key);
-    options.slots = [{ slotName: 'rows', version: 2 }];
-    await live.append(key, 3, 'owner', 'state two');
+    await expect(live.grouping.checkpoint(key)).resolves.toBeNull();
+    await push(2);
+    await live.append(key, 3, 'owner', 'state one');
     const slotOnly = await live.grouping.checkpoint(key);
-    if (base === null || targetRevision === null || slotOnly === null)
-      throw new Error('Missing revisions');
+    if (base === null || slotOnly === null) throw new Error('Missing revisions');
+    const targetRevision = base;
 
     const revisions = new PostgresRevisionRepository(database);
     const shares = new PostgresShareRepository(database);
     const context = { installationId: 'installation', actorId: 'owner', limit: 20 };
     const authorizer = { async authorize() {} };
     const compare = createRevisionComparisonService({ authorizer, revisions });
-    await expect(
-      compare({ ...context, baseRevisionId: base, targetRevisionId: targetRevision }),
-    ).resolves.toMatchObject({ summary: { changed: 1 }, items: [{ path: 'state.bin' }] });
     await expect(
       compare({ ...context, baseRevisionId: targetRevision, targetRevisionId: slotOnly }),
     ).resolves.toMatchObject({ summary: { changed: 1 }, items: [{ path: 'slots.json' }] });
@@ -764,11 +793,21 @@ describePostgres('live repositories', () => {
     ]);
   });
 
-  it('copies slot payloads before retention and inventories both sealed and working objects', async () => {
-    const key = await initialize('pin-slots', 'board');
+  it('pins the freeze-time payload and prunes exactly the expired versions during and after sealing', async () => {
+    const key = await initialize('pin-slots');
     const slot = { artifactId: key.artifactId, slotName: 'rows' };
     const assetPath = 'assets/image.png';
-    const live = lifecycle({ slots: [{ slotName: 'rows', version: 2 }], assets: [assetPath] });
+    const frozen = Promise.withResolvers<undefined>();
+    const finish = Promise.withResolvers<undefined>();
+    const options = {
+      slots: [{ slotName: 'rows', version: 2 }],
+      assets: [assetPath],
+      async beforeSnapshot() {
+        frozen.resolve(undefined);
+        await finish.promise;
+      },
+    };
+    const live = lifecycle(options);
     const asset = {
       contentId: 'pinned-asset',
       contentHash: `sha256:${'1'.repeat(64)}`,
@@ -791,7 +830,7 @@ describePostgres('live repositories', () => {
       ...slot,
       schema: { type: 'object' },
       mode: 'replace',
-      retainVersions: 3,
+      retainVersions: 1,
     });
     const data = Buffer.from('[{"value":41}]');
     const external = {
@@ -817,17 +856,25 @@ describePostgres('live repositories', () => {
       revisionCount: 1,
     });
     await live.append(key, 1, 'owner', 'dashboard');
-    await push(3);
-    await push(4);
-    expect(await repos.readSlotVersion({ ...slot, version: 2 })).toBeDefined();
-    await live.advance(121);
+    const sealing = live.grouping.checkpoint(key);
+    try {
+      await frozen.promise;
+      options.slots = [];
+      await live.append(key, 2, 'owner', 'chart removed');
+      await push(3);
+      await push(4);
+      expect(await repos.readSlotVersion({ ...slot, version: 2 })).toBeDefined();
+      expect(await repos.readSlotVersion({ ...slot, version: 3 })).toBeUndefined();
+    } finally {
+      finish.resolve(undefined);
+      await sealing;
+    }
     const revisionId = (await history(key.artifactId))[0]?.revision_id;
     if (revisionId === undefined) throw new Error('Missing pinned revision');
     const pinned = await repos.readLiveSnapshot(key.artifactId, revisionId);
     const payloadEntry = pinned?.entries.find(({ path }) => path === 'slots/rows.json');
     const payload = payloadEntry?.kind === 'file' ? payloadEntry.content : undefined;
     expect(payload?.contentId).not.toBe(external.contentId);
-    await push(5);
     expect(await repos.readSlotVersion({ ...slot, version: 2 })).toBeUndefined();
     await expect(push(2)).rejects.toMatchObject({ code: 'LIVE_EDIT_CONFLICT' });
     live.stored.delete(external.contentId);
@@ -843,7 +890,7 @@ describePostgres('live repositories', () => {
     expect(
       (await inventory.listReferencedContent('installation')).map(({ contentId }) => contentId),
     ).not.toContain(external.contentId);
-    expect(await repos.getOpenGroup(key.artifactId)).toBeUndefined();
+    expect(await repos.getOpenGroup(key.artifactId)).toMatchObject({ throughSequence: 2 });
   });
 
   it('upgrades 0018 and preserves existing artifacts', async () => {

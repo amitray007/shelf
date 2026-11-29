@@ -49,7 +49,11 @@ export interface LiveRoutesOptions {
   preAuthConnectionLimit?: number;
   visitorTicketsPerMinute?: number;
   boardAssetMaxBytes?: number;
-  sheetBindings?: (artifactId: string, epoch: number) => ReturnType<typeof readSheetBindings>;
+  sheetBindings?: (
+    artifactId: string,
+    epoch: number,
+    signal: AbortSignal,
+  ) => ReturnType<typeof readSheetBindings>;
 }
 
 export type MintBoardAgentTicket = (
@@ -247,13 +251,14 @@ export async function registerLiveRoutes(
       reply: FastifyReply,
     ) => {
       void reply.header('Cache-Control', 'no-store');
+      const signal = requestCancellationSignal(request, reply);
       const access = await policy.authorize(
         { artifactId, engine: 'yjs', permission: 'view' },
         authority,
-        requestCancellationSignal(request, reply),
+        signal,
       );
       if (!access) throw new ShareNotFoundError();
-      const cells = await sheetBindings(artifactId, access.epoch);
+      const cells = await sheetBindings(artifactId, access.epoch, signal);
       if (!cells) throw new ShareNotFoundError();
       return { cells };
     };
