@@ -1,0 +1,245 @@
+import { type Document, Hocuspocus, MessageType } from '@hocuspocus/server';
+import type { LiveEpoch, LiveStateRepository, LiveTicketClaims } from '@shelf/core';
+import type { WebSocket } from 'ws';
+
+import type { LiveEngine, LiveFirstMessage } from '../../engines.js';
+import { type AgentPeer, createYjsAgentRunner } from './agent.js';
+import {
+  compactYjsState,
+  commitYjsUpdate,
+  type JournalOptions,
+  loadRoom,
+  withYjsRoom,
+  type YjsRoom,
+} from './journal.js';
+import { type PresencePeer, stampYjsAwareness } from './presence.js';
+import { YJS_EPOCH_CHANGED_CLOSE_CODE } from './provider.js';
+import { decodeYjsTicket, frameBytes, isEmptyYjsUpdate, readFrame, readYjsUpdate } from './wire.js';
+
+export type { YjsAgentSessionInput } from './agent.js';
+export type { LiveUpdateSink } from './journal.js';
+
+interface Context extends PresencePeer {
+  socket: WebSocket;
+  signal: AbortSignal;
+  address: string;
+  queue: { bytes: number; frames: number };
+  invalidated: AbortController;
+  saved?: number | undefined;
+}
+
+const MAX_QUEUE_BYTES = 2 * 1024 * 1024;
+const MAX_QUEUE_FRAMES = 128;
+const SOCKET_REQUEST = new Request('http://localhost/api/v1/live/connect');
+const rejected = { code: 4403, reason: 'Live document access or update rejected' };
+const incomingTypes = new Set([
+  MessageType.Sync,
+  MessageType.SyncReply,
+  MessageType.Awareness,
+  MessageType.QueryAwareness,
+  MessageType.CLOSE,
+]);
+
+export interface YjsEngineOptions extends JournalOptions {
+  actorName?(claims: LiveTicketClaims): string;
+}
+
+export type YjsEngine = ReturnType<typeof createYjsEngine>;
+
+export function createYjsEngine(options: YjsEngineOptions) {
+  const rooms = new WeakMap<Document, YjsRoom>();
+  const sockets = new Map<WebSocket, Context>();
+  const agents = new Map<string, AgentPeer>();
+
+  function currentRoom(document: Document, context: Context): YjsRoom {
+    const room = rooms.get(document);
+    if (context.signal.aborted || room?.epoch !== context.claims.epoch) throw rejected;
+    return room;
+  }
+
+  const hocuspocus = new Hocuspocus<Context>({
+    maxPendingDocuments: 1,
+    flushDelay: false,
+    async onAuthenticate({ context, documentName }) {
+      if (documentName !== context.claims.artifactId || context.signal.aborted) throw rejected;
+      const settings = await options.repositories.getSettings(documentName);
+      if (settings?.epoch !== context.claims.epoch || context.signal.aborted) throw rejected;
+      const existing = hocuspocus.documents.get(documentName);
+      if (existing !== undefined && rooms.get(existing)?.epoch !== context.claims.epoch)
+        throw rejected;
+      return context;
+    },
+    async onConnect({ context, connectionConfig }) {
+      connectionConfig.readOnly = context.claims.permission === 'view';
+    },
+    async onLoadDocument({ document, context }) {
+      try {
+        const room = await loadRoom(document, context.claims.artifactId, options);
+        if (room.epoch !== context.claims.epoch) throw rejected;
+        rooms.set(document, room);
+      } catch {
+        throw rejected;
+      }
+    },
+    async connected({ context, connection }) {
+      try {
+        currentRoom(connection.document, context);
+      } catch {
+        context.socket.terminate();
+      }
+    },
+    async beforeHandleAwareness(payload) {
+      const context = payload.context;
+      const room = context === undefined ? undefined : currentRoom(payload.document, context);
+      stampYjsAwareness(payload, room?.awarenessOwners);
+    },
+    async onDisconnect({ context, document }) {
+      if (context.awarenessId !== undefined)
+        rooms.get(document)?.awarenessOwners.delete(context.awarenessId);
+    },
+    async beforeUnloadDocument({ document }) {
+      await rooms.get(document)?.queue;
+    },
+    async beforeHandleMessage({ context, document, update: frame }) {
+      try {
+        const room = currentRoom(document, context);
+        const message = readYjsUpdate(frame);
+        const authority = context.claims.authority;
+        if (
+          message === undefined ||
+          context.claims.permission !== 'edit' ||
+          !('actorId' in authority)
+        )
+          return;
+        const { update, handshake } = message;
+        const write = context.agent?.write;
+        if (context.agent !== undefined) {
+          if (handshake && isEmptyYjsUpdate(update)) return;
+          if (write === undefined || handshake || !Buffer.from(update).equals(write.update))
+            throw rejected;
+        }
+        context.saved = await withYjsRoom(room, () =>
+          commitYjsUpdate(room, authority.actorId, update, options, context.signal, write),
+        );
+        // A conflicted agent write must never reach the normal Hocuspocus apply path.
+        if (write !== undefined && context.saved === undefined) throw rejected;
+      } catch {
+        context.socket.terminate();
+        throw rejected;
+      }
+    },
+    async afterHandleMessage({ context, connection, update }) {
+      context.queue.bytes -= update.byteLength;
+      context.queue.frames -= 1;
+      if (context.saved !== undefined) {
+        connection.sendStateless(`saved: ${context.saved}`);
+        context.saved = undefined;
+      }
+    },
+  });
+
+  function attachMessage(
+    socket: WebSocket,
+    context: Context,
+    message: LiveFirstMessage,
+    forward: (bytes: Uint8Array) => void,
+  ): void {
+    try {
+      const bytes = frameBytes(message);
+      const { address, type } = readFrame(bytes);
+      if (!message.binary || address !== context.address || !incomingTypes.has(type))
+        throw rejected;
+      context.queue.bytes += bytes.byteLength;
+      context.queue.frames += 1;
+      if (context.queue.bytes > MAX_QUEUE_BYTES || context.queue.frames > MAX_QUEUE_FRAMES)
+        throw rejected;
+      forward(bytes);
+    } catch {
+      socket.terminate();
+    }
+  }
+
+  function register(registry: LiveEngine): void {
+    registry.register(
+      'yjs',
+      (socket, claims, signal, first) => {
+        const proof = decodeYjsTicket(first);
+        if (proof === undefined) throw rejected;
+        const agent = agents.get(proof.ticket);
+        if (agent !== undefined) {
+          const { input } = agent;
+          if (
+            input.artifactId !== claims.artifactId ||
+            input.epoch !== claims.epoch ||
+            claims.permission !== 'edit' ||
+            claims.authority.kind !== 'access-credential' ||
+            claims.authority.actorId !== input.actorId
+          )
+            throw rejected;
+        }
+
+        const bytes = frameBytes(first);
+        const defaultName = 'actorId' in claims.authority ? claims.authority.actorId : 'Visitor';
+        const invalidated = new AbortController();
+        const context: Context = {
+          claims,
+          socket,
+          signal: AbortSignal.any([
+            signal,
+            invalidated.signal,
+            ...(agent?.input.signal === undefined ? [] : [agent.input.signal]),
+          ]),
+          invalidated,
+          agent,
+          name: (agent?.input.name ?? options.actorName?.(claims) ?? defaultName).slice(0, 128),
+          address: readFrame(bytes).address,
+          queue: { bytes: 0, frames: 0 },
+        };
+        const connection = hocuspocus.handleConnection(socket, SOCKET_REQUEST, context);
+        sockets.set(socket, context);
+        socket.once('close', () => {
+          sockets.delete(socket);
+          connection.handleClose();
+        });
+        socket.on('message', (data, binary) =>
+          attachMessage(socket, context, { data, binary }, (frame) =>
+            connection.handleMessage(frame),
+          ),
+        );
+        connection.handleMessage(bytes);
+      },
+      decodeYjsTicket,
+    );
+  }
+
+  return {
+    register,
+    compact(key: LiveEpoch, transaction?: Pick<LiveStateRepository, 'readState' | 'compact'>) {
+      if (transaction !== undefined) return compactYjsState(key, transaction);
+      return options.repositories.transaction(key.artifactId, (repository) =>
+        compactYjsState(key, repository),
+      );
+    },
+    epochChanged({ artifactId, epoch }: LiveEpoch): void {
+      for (const context of sockets.values()) {
+        if (context.claims.artifactId === artifactId && context.claims.epoch < epoch) {
+          context.invalidated.abort();
+          context.socket.close(YJS_EPOCH_CHANGED_CLOSE_CODE, 'Live document epoch changed');
+        }
+      }
+    },
+    runAgentSession: createYjsAgentRunner({
+      peers: agents,
+      beginOperation: (input) => options.repositories.beginOperation(input),
+      viewerCount({ artifactId, epoch }) {
+        return [...sockets.values()].filter(
+          ({ claims, agent, signal }) =>
+            claims.artifactId === artifactId &&
+            claims.epoch === epoch &&
+            agent === undefined &&
+            !signal.aborted,
+        ).length;
+      },
+    }),
+  };
+}

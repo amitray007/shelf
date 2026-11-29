@@ -7,6 +7,10 @@
     ".": {
       "types": "./dist/index.d.ts",
       "import": "./dist/index.js"
+    },
+    "./live/yjs": {
+      "types": "./dist/live/yjs/index.d.ts",
+      "import": "./dist/live/yjs/index.js"
     }
   },
   "files": [
@@ -17,6 +21,7 @@
     "typecheck": "tsc -b"
   },
   "dependencies": {
-    "@shelf/contracts": "workspace:*"
+    "@shelf/contracts": "workspace:*",
+    "yjs": "13.6.33"
   }
 }

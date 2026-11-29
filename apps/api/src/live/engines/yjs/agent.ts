@@ -1,0 +1,247 @@
+import { type HocuspocusProvider, HocuspocusProviderWebsocket } from '@hocuspocus/provider';
+import { type LiveEditOperation, type LiveEditOperationKey, ShelfCoreError } from '@shelf/core';
+import {
+  planYjsAgentUpdate,
+  waitForYjsAgentCursor,
+  waitForYjsAgentStep,
+  type YjsAgentStep,
+} from '@shelf/core/live/yjs';
+import { WebSocket } from 'ws';
+import * as Y from 'yjs';
+
+import { AuthFirstYjsProvider } from './provider.js';
+
+import { writeYjsUpdate } from './wire.js';
+
+export interface YjsAgentSessionInput extends LiveEditOperationKey {
+  requestHash: string;
+  name: string;
+  status: string;
+  /** The authenticated route mints an edit ticket using the gateway's ticket service. */
+  mintTicket(): Promise<string>;
+  loopbackUrl: string;
+  origin: string;
+  steps: readonly YjsAgentStep[];
+  signal?: AbortSignal;
+}
+
+export interface AgentWrite {
+  operation: LiveEditOperation;
+  update: Uint8Array;
+  matches: YjsAgentStep['matches'];
+  progress: number;
+  planned: boolean;
+  final: boolean;
+  saved: ReturnType<typeof Promise.withResolvers<undefined>>;
+  done: ReturnType<typeof Promise.withResolvers<LiveEditOperation>>;
+}
+
+export interface AgentPeer {
+  input: YjsAgentSessionInput;
+  write?: AgentWrite | undefined;
+  operation?: LiveEditOperation;
+}
+
+export interface AgentSessionDependencies {
+  peers: Map<string, AgentPeer>;
+  beginOperation(input: LiveEditOperationKey & { requestHash: string }): Promise<LiveEditOperation>;
+  viewerCount(input: LiveEditOperationKey): number;
+}
+
+function loopbackWebsocket(input: YjsAgentSessionInput): HocuspocusProviderWebsocket {
+  const url = new URL(input.loopbackUrl);
+  if (
+    url.protocol !== 'ws:' ||
+    !['127.0.0.1', '[::1]'].includes(url.hostname) ||
+    url.username !== '' ||
+    url.password !== '' ||
+    url.search !== '' ||
+    url.hash !== '' ||
+    url.pathname !== '/api/v1/live/connect'
+  )
+    throw new Error('The agent peer requires the local Shelf gateway URL.');
+
+  return new HocuspocusProviderWebsocket({
+    url: url.href,
+    autoConnect: false,
+    maxAttempts: 1,
+    WebSocketPolyfill: class extends WebSocket {
+      constructor(address: string) {
+        super(address, { origin: input.origin });
+      }
+    },
+  });
+}
+
+function operationKey(input: YjsAgentSessionInput) {
+  const { artifactId, epoch, actorId, idempotencyKey, requestHash } = input;
+  return { artifactId, epoch, actorId, idempotencyKey, requestHash };
+}
+
+async function untilAborted<T>(promise: Promise<T>, signal: AbortSignal): Promise<T> {
+  const aborted = Promise.withResolvers<never>();
+  const abort = () => aborted.reject(signal.reason);
+  signal.addEventListener('abort', abort, { once: true });
+  if (signal.aborted) abort();
+  try {
+    return await Promise.race([promise, aborted.promise]);
+  } finally {
+    signal.removeEventListener('abort', abort);
+  }
+}
+
+function operationConflict(operation: LiveEditOperation): ShelfCoreError {
+  return new ShelfCoreError('LIVE_EDIT_CONFLICT', 'The target block changed during the edit.', {
+    retryable: false,
+    committedProgress: operation.committedProgress,
+  });
+}
+
+async function edit(
+  peer: AgentPeer,
+  dependencies: AgentSessionDependencies,
+  provider: HocuspocusProvider,
+  signal: AbortSignal,
+): Promise<LiveEditOperation> {
+  const { input } = peer;
+  signal.throwIfAborted();
+  let operation = await dependencies.beginOperation(operationKey(input));
+  peer.operation = operation;
+  if (operation.status === 'conflict') throw operationConflict(operation);
+  if (operation.status === 'complete') return operation;
+
+  let leading = true;
+  while (operation.committedProgress < input.steps.length) {
+    signal.throwIfAborted();
+    const remaining = input.steps.slice(operation.committedProgress);
+    const step = remaining[0];
+    if (step === undefined) break;
+    const paced = dependencies.viewerCount(input) > 0;
+    provider.awareness?.setLocalState({ cursor: step.cursor?.(provider.document) });
+    if (paced) {
+      await (leading ? waitForYjsAgentCursor(signal) : waitForYjsAgentStep(signal));
+    }
+
+    leading = false;
+    const steps = paced ? [step] : remaining;
+    const { update, planned } = planYjsAgentUpdate(provider.document, steps);
+    const saved = Promise.withResolvers<undefined>();
+    const done = Promise.withResolvers<LiveEditOperation>();
+    peer.write = {
+      operation,
+      update,
+      matches: step.matches,
+      planned,
+      final: steps.length === remaining.length,
+      progress: operation.committedProgress + steps.length,
+      saved,
+      done,
+    };
+    provider.configuration.websocketProvider.send(writeYjsUpdate(provider.effectiveName, update));
+    operation = await untilAborted(done.promise, signal);
+    if (operation.status === 'conflict') throw operationConflict(operation);
+    if (operation.status === 'complete') return operation;
+    await untilAborted(saved.promise, signal);
+    peer.write = undefined;
+  }
+
+  return operation;
+}
+
+async function interruptedEdit(
+  peer: AgentPeer,
+  dependencies: AgentSessionDependencies,
+  error: unknown,
+): Promise<LiveEditOperation> {
+  const { input } = peer;
+  const persisted =
+    peer.operation === undefined
+      ? undefined
+      : await dependencies.beginOperation(operationKey(input));
+  if (persisted?.status === 'complete') return persisted;
+  if (persisted?.status === 'conflict') throw operationConflict(persisted);
+  const cancelled = input.signal?.aborted === true;
+  throw new ShelfCoreError(
+    cancelled ? 'REQUEST_CANCELLED' : 'SERVICE_UNAVAILABLE',
+    cancelled ? 'The agent edit was cancelled.' : 'The agent peer disconnected.',
+    {
+      retryable: true,
+      committedProgress: persisted?.committedProgress ?? 0,
+      cause: error,
+    },
+  );
+}
+
+export function createYjsAgentRunner(dependencies: AgentSessionDependencies) {
+  const active = new Set<string>();
+
+  return async function runYjsAgentSession(
+    input: YjsAgentSessionInput,
+  ): Promise<LiveEditOperation> {
+    if (input.steps.length === 0 || input.idempotencyKey.trim() === '') {
+      throw new Error('Agent edits require steps and an idempotency key.');
+    }
+
+    const key = JSON.stringify([input.artifactId, input.actorId, input.idempotencyKey]);
+    if (active.has(key))
+      throw new ShelfCoreError('SERVICE_UNAVAILABLE', 'This edit is in progress.', {
+        retryable: true,
+      });
+    active.add(key);
+
+    const disconnected = new AbortController();
+    const signal = AbortSignal.any([
+      disconnected.signal,
+      AbortSignal.timeout(5_000),
+      ...(input.signal === undefined ? [] : [input.signal]),
+    ]);
+    const peer: AgentPeer = { input };
+    const document = new Y.Doc();
+    let ticket: string | undefined;
+    let websocket: HocuspocusProviderWebsocket | undefined;
+    let provider: HocuspocusProvider | undefined;
+    try {
+      ticket = await untilAborted(input.mintTicket(), signal);
+      dependencies.peers.set(ticket, peer);
+      websocket = loopbackWebsocket(input);
+      const synced = Promise.withResolvers<undefined>();
+      provider = new AuthFirstYjsProvider({
+        websocketProvider: websocket,
+        name: input.artifactId,
+        token: ticket,
+        document,
+        onSynced: ({ state }) => {
+          if (state) synced.resolve(undefined);
+        },
+        onStateless: ({ payload }) => {
+          if (/^saved: [0-9]+$/u.test(payload)) peer.write?.saved.resolve(undefined);
+        },
+        onAuthenticationFailed: () =>
+          disconnected.abort(new Error('The agent ticket was rejected.')),
+        onClose: () => disconnected.abort(new Error('The agent peer disconnected.')),
+      });
+      provider.attach();
+      await untilAborted(websocket.connect(), signal);
+      await untilAborted(synced.promise, signal);
+
+      return await edit(
+        peer,
+        dependencies,
+        provider,
+        AbortSignal.any([
+          disconnected.signal,
+          ...(input.signal === undefined ? [] : [input.signal]),
+        ]),
+      );
+    } catch (error) {
+      if (!disconnected.signal.aborted && !signal.aborted) throw error;
+      return await interruptedEdit(peer, dependencies, error);
+    } finally {
+      if (ticket !== undefined) dependencies.peers.delete(ticket);
+      provider?.destroy();
+      websocket?.destroy();
+      document.destroy();
+      active.delete(key);
+    }
+  };
+}

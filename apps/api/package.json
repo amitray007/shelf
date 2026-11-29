@@ -29,6 +29,8 @@
     "@fastify/swagger": "9.8.1",
     "@fastify/type-provider-typebox": "6.1.0",
     "@fastify/websocket": "11.3.7",
+    "@hocuspocus/provider": "4.9.0",
+    "@hocuspocus/server": "4.9.0",
     "@shelf/auth": "workspace:*",
     "@shelf/contracts": "workspace:*",
     "@shelf/core": "workspace:*",
@@ -37,11 +39,14 @@
     "@shelf/storage": "workspace:*",
     "commander": "15.0.0",
     "fastify": "5.12.5",
-    "typebox": "1.3.15"
+    "lib0": "0.2.119",
+    "typebox": "1.3.15",
+    "ws": "8.23.1",
+    "y-protocols": "1.0.7",
+    "yjs": "13.6.33"
   },
   "devDependencies": {
     "@types/ws": "8.18.2",
-    "pg": "8.23.0",
-    "ws": "8.23.1"
+    "pg": "8.23.0"
   }
 }
