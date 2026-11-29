@@ -48,7 +48,14 @@ test('renders live chart updates and sealed slides, and exports a readable PPTX'
   async function push(month: string, orders: number) {
     const response = await request.post(`${live}/slots/orders/versions`, {
       headers,
-      data: { idempotencyKey: randomUUID(), rows: [{ month, orders }] },
+      data: {
+        idempotencyKey: randomUUID(),
+        rows: [
+          { month: 'August', orders: 37 },
+          { month: 'September', orders: 54 },
+          { month, orders },
+        ],
+      },
     });
     expect(response.ok(), await response.text()).toBe(true);
   }
@@ -149,6 +156,12 @@ test('renders live chart updates and sealed slides, and exports a readable PPTX'
     await expect(label(pinned, 'October')).toBeVisible();
     expect((await request.get(`${live}/slots/orders?version=1`, { headers })).ok()).toBe(false);
     expect(sockets).toEqual([]);
+    const canvas = page.getByRole('textbox', { name: 'Slide canvas' });
+    await canvas.getByRole('heading', { name: 'Monthly orders' }).click();
+    await page.keyboard.press('End');
+    await page.keyboard.insertText(' by month');
+    await expect(canvas).toContainText('Monthly orders by month');
+    await expect(page.getByLabel('Connection and save status')).toHaveText('Saved');
     await expect(page.locator('.slides-thumbnail')).toHaveCount(3);
     await expect(
       page.locator('.slides-thumbnail .data-chart svg text').filter({ hasText: 'November' }),
@@ -226,7 +239,7 @@ with ZipFile(sys.argv[1]) as deck:
     assert len(presentation.findall('p:sldIdLst/p:sldId', ns)) == 3
     slide1 = ET.fromstring(deck.read('ppt/slides/slide1.xml'))
     slide2 = ET.fromstring(deck.read('ppt/slides/slide2.xml'))
-    assert 'Monthly orders' in ''.join(slide2.itertext())
+    assert 'Monthly orders by month' in ''.join(slide2.itertext())
     assert 'Summary' in ''.join(slide1.itertext())
     assert slide2.find('.//p:pic', ns) is not None
     images = [name for name in deck.namelist() if name.endswith('.png')]
