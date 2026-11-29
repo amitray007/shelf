@@ -47,13 +47,25 @@ beforeAll(async () => {
   const admin = new Pool({ connectionString: adminConnectionString });
   try {
     await admin.query(`CREATE DATABASE ${sourceName}`);
-    await admin.query(`CREATE DATABASE ${restoreName}`);
   } finally {
     await admin.end();
   }
   const source = createPostgresDatabase({ connectionString: sourceUrl });
-  await migratePostgresToLatest(source);
-  await source.destroy();
+  try {
+    await migratePostgresToLatest(source);
+  } finally {
+    await source.destroy();
+  }
+});
+
+beforeAll(async () => {
+  if (adminConnectionString === undefined) return;
+  const admin = new Pool({ connectionString: adminConnectionString });
+  try {
+    await admin.query(`CREATE DATABASE ${restoreName}`);
+  } finally {
+    await admin.end();
+  }
 });
 
 afterAll(async () => {
@@ -62,11 +74,21 @@ afterAll(async () => {
   const admin = new Pool({ connectionString: adminConnectionString });
   try {
     await admin.query(`DROP DATABASE IF EXISTS ${sourceName} WITH (FORCE)`);
-    await admin.query(`DROP DATABASE IF EXISTS ${restoreName} WITH (FORCE)`);
   } finally {
     await admin.end();
   }
 });
+
+// The restored database drop waits for a PostgreSQL checkpoint (12 s in the slow run).
+afterAll(async () => {
+  if (adminConnectionString === undefined) return;
+  const admin = new Pool({ connectionString: adminConnectionString });
+  try {
+    await admin.query(`DROP DATABASE IF EXISTS ${restoreName} WITH (FORCE)`);
+  } finally {
+    await admin.end();
+  }
+}, 30_000);
 
 const describePostgres = adminConnectionString === undefined ? describe.skip : describe;
 

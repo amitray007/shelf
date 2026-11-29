@@ -203,39 +203,59 @@ describePostgres('session cookies for a framed deployment', () => {
   const email = 'framed-owner@example.test';
   const password = 'correct horse battery staple';
 
-  /**
-   * A fresh database per test, because each one bootstraps an owner and an
-   * installation accepts only one.
-   */
-  async function framedShelf(framed: boolean) {
-    const name = `shelf_framed_test_${randomBytes(8).toString('hex')}`;
-    const url = new URL(adminConnectionString ?? '');
-    url.pathname = `/${name}`;
+  const name = `shelf_framed_test_${randomBytes(8).toString('hex')}`;
+  const url = adminConnectionString === undefined ? undefined : new URL(adminConnectionString);
+  if (url !== undefined) url.pathname = `/${name}`;
+  const framedConnectionString = url?.toString() ?? 'postgresql:///shelf_test_not_configured';
+
+  beforeAll(async () => {
     const admin = new Pool({ connectionString: adminConnectionString });
     try {
       await admin.query(`CREATE DATABASE ${name}`);
     } finally {
       await admin.end();
     }
+  });
 
-    const ownConnectionString = url.toString();
-    const database = createPostgresDatabase({ connectionString: ownConnectionString });
-    await migratePostgresToLatest(database);
+  beforeAll(async () => {
+    const database = createPostgresDatabase({ connectionString: framedConnectionString });
     const auth = createHumanAuth({
-      connectionString: ownConnectionString,
+      connectionString: framedConnectionString,
+      baseUrl,
+      secret,
+    });
+    try {
+      await migratePostgresToLatest(database);
+      await bootstrapShelfOwner({
+        humanAuth: auth,
+        actors: new PostgresAuthRepository(database),
+        installationId: 'installation-main',
+        actorName: 'Framed Owner',
+        grants: [],
+        identity: { email, name: 'Framed Owner', password },
+      });
+    } finally {
+      await Promise.all([auth.close(), database.destroy()]);
+    }
+  });
+
+  // The fixture drop waits for a PostgreSQL checkpoint (over 10 s in the slow run).
+  afterAll(async () => {
+    const admin = new Pool({ connectionString: adminConnectionString });
+    try {
+      await admin.query(`DROP DATABASE IF EXISTS ${name} WITH (FORCE)`);
+    } finally {
+      await admin.end();
+    }
+  }, 30_000);
+
+  function framedShelf(framed: boolean) {
+    const auth = createHumanAuth({
+      connectionString: framedConnectionString,
       baseUrl,
       secret,
       framed,
     });
-    await bootstrapShelfOwner({
-      humanAuth: auth,
-      actors: new PostgresAuthRepository(database),
-      installationId: 'installation-main',
-      actorName: 'Framed Owner',
-      grants: [],
-      identity: { email, name: 'Framed Owner', password },
-    });
-
     return {
       signIn() {
         return this.signInWith(password);
@@ -250,21 +270,12 @@ describePostgres('session cookies for a framed deployment', () => {
         );
       },
       authenticate: auth.authenticate.bind(auth),
-      async dispose() {
-        await auth.close();
-        await database.destroy();
-        const cleanup = new Pool({ connectionString: adminConnectionString });
-        try {
-          await cleanup.query(`DROP DATABASE IF EXISTS ${name} WITH (FORCE)`);
-        } finally {
-          await cleanup.end();
-        }
-      },
+      dispose: auth.close.bind(auth),
     };
   }
 
   it('sends a cookie a browser will keep in a frame when framing is configured', async () => {
-    const shelf = await framedShelf(true);
+    const shelf = framedShelf(true);
     try {
       const response = await shelf.signIn();
       expect(response.status).toBe(200);
@@ -289,7 +300,7 @@ describePostgres('session cookies for a framed deployment', () => {
   });
 
   it('keeps the stricter default when no framing is configured', async () => {
-    const shelf = await framedShelf(false);
+    const shelf = framedShelf(false);
     try {
       const response = await shelf.signIn();
       expect(response.status).toBe(200);
@@ -313,7 +324,7 @@ describePostgres('session cookies for a framed deployment', () => {
     //
     // What this does pin is that relaxing SameSite left authentication itself
     // intact — the right password still works, the wrong one still does not.
-    const shelf = await framedShelf(true);
+    const shelf = framedShelf(true);
     try {
       await expect(shelf.signIn().then((response) => response.status)).resolves.toBe(200);
 

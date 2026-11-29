@@ -40,6 +40,7 @@ async function withShelf(prove: (origin: string, token: string) => Promise<void>
   const env = {
     ...process.env,
     DATABASE_URL: databaseUrl.href,
+    SHELF_LIVE_AGENT_PACING: 'off',
     SHELF_STORAGE_DRIVER: 'local',
     SHELF_STORAGE_LOCAL_ROOT: join(root, 'content'),
     SHELF_INSTALLATION_ID: 'installation-main',

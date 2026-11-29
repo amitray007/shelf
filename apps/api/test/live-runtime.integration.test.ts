@@ -7,7 +7,7 @@ import { join, resolve } from 'node:path';
 import { promisify } from 'node:util';
 import { HocuspocusProviderWebsocket } from '@hocuspocus/provider';
 import { createPostgresDatabase, createPostgresLiveRepositories } from '@shelf/postgres';
-import { sheetCellId, sheetModel } from '@shelf/core/live/sheets';
+import { columnName, sheetCellId, sheetModel } from '@shelf/core/live/sheets';
 import { LocalContentStorage } from '@shelf/storage';
 import { JsonChunkAssembler, TLSyncErrorCloseEventCode } from '@tldraw/sync-core';
 import { Pool } from 'pg';
@@ -126,7 +126,7 @@ it.skipIf(adminUrl === undefined)(
       SHELF_LIVE_SHEETS: 'true',
       SHELF_TLDRAW_LICENSE_KEY: ' server-test-only ',
       SHELF_LIVE_IDLE_SECONDS: '4',
-      SHELF_LIVE_AGENT_PACING: 'always',
+      SHELF_LIVE_AGENT_PACING: 'off',
       SHELF_STORAGE_LOCAL_ROOT: join(root, 'content'),
       SHELF_CONFIG_DIR: join(root, 'cli-config'),
       SHELF_DATA_DIR: join(root, 'cli-data'),
@@ -297,14 +297,14 @@ it.skipIf(adminUrl === undefined)(
       ).resolves.toMatchObject({
         content: expect.stringContaining('# Imported heading'),
       });
-      const paced = await post(`/${importedDoc}/edits`, {
+      const editedImport = await post(`/${importedDoc}/edits`, {
         ...validEdit,
         operations: [insert('first', 'first', null), insert('second', 'second', 'first')],
-        idempotencyKey: 'paced-empty-room',
+        idempotencyKey: 'edit-imported-doc',
       });
-      expect(paced.status).toBe(200);
-      await expect(paced.json()).resolves.toMatchObject({
-        committedSequence: 2,
+      expect(editedImport.status).toBe(200);
+      await expect(editedImport.json()).resolves.toMatchObject({
+        committedSequence: 1,
         committedProgress: 2,
       });
       expect((await importText('doc', '<img src=x onerror=alert(1)>')).status).toBe(400);
@@ -909,6 +909,7 @@ it.skipIf(adminUrl === undefined)(
       const legacySheetId = String((await create('sheet')).artifactId);
       const legacyDatabase = createPostgresDatabase({ connectionString: url.href });
       const legacyDoc = new Y.Doc();
+      const slotNames = Array.from({ length: 998 }, (_, index) => `legacy-${index}`);
       try {
         const repositories = createPostgresLiveRepositories(legacyDatabase);
         const key = { artifactId: legacySheetId, epoch: 1 };
@@ -916,7 +917,6 @@ it.skipIf(adminUrl === undefined)(
         if (stored === undefined) throw new Error('Missing sheet state.');
         Y.applyUpdate(legacyDoc, stored.state.state);
         const legacyModel = sheetModel(legacyDoc);
-        const slotNames = Array.from({ length: 998 }, (_, index) => `legacy-${index}`);
         for (const [index, slot] of slotNames.entries()) {
           const row = legacyModel.rows.get(Math.floor(index / 26));
           const column = legacyModel.columns.get(index % 26);
@@ -972,16 +972,21 @@ it.skipIf(adminUrl === undefined)(
       const repair = await post(`/${legacySheetId}/edits`, {
         liveType: 'sheet',
         idempotencyKey: 'repair-legacy-sheet',
-        operations: [{ op: 'unbindRange', start: 'A1' }],
+        operations: slotNames.slice(0, -1).map((_, index) => ({
+          op: 'unbindRange',
+          start: `${columnName(index % 26)}${Math.floor(index / 26) + 1}`,
+        })),
       });
       expect(repair.status, await repair.clone().text()).toBe(200);
       expect(await repair.json()).toMatchObject({ committedSequence: 2 });
       const repaired = await cli(['live', 'checkpoint', '--artifact', legacySheetId]);
-      const repairedFiles = JSON.parse(
-        await readSnapshotFile(String(repaired.revisionId), 'slots.json'),
-      ) as { slotName: string }[];
-      expect(repairedFiles).toHaveLength(997);
-      expect(repairedFiles.map(({ slotName }) => slotName)).not.toContain('legacy-0');
+      const repairedRevision = String(repaired.revisionId);
+      expect(JSON.parse(await readSnapshotFile(repairedRevision, 'slots.json'))).toMatchObject([
+        { slotName: 'legacy-997', version: 1, path: 'slots/legacy-997.json' },
+      ]);
+      expect(JSON.parse(await readSnapshotFile(repairedRevision, 'slots/legacy-997.json'))).toEqual(
+        [{ cents: 123 }],
+      );
 
       const backupEdit = await attach();
       addParagraph(backupEdit.document, 'Combined backup edit');

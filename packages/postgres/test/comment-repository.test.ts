@@ -84,6 +84,29 @@ async function createCommentShare(
     .execute();
 }
 
+async function seedReplies(
+  database: ReturnType<typeof createPostgresDatabase>,
+  shareId: string,
+  threadId: string,
+  count: number,
+) {
+  await database.transaction().execute(async (tx) => {
+    await sql`
+      insert into shelf_comment_posts (
+        post_id, thread_id, installation_id, workspace_id, author_kind, actor_id, body, created_at
+      ) select thread_id || '-seed-' || n, thread_id, installation_id, workspace_id,
+        'actor', ${ids.main.actor}, 'Prior reply', created_at
+      from shelf_comment_threads cross join generate_series(1, ${count}) as n
+      where thread_id = ${threadId}
+    `.execute(tx);
+    await tx
+      .updateTable('shelf_shares')
+      .set((eb) => ({ comment_post_count: eb('comment_post_count', '+', count) }))
+      .where('share_id', '=', shareId)
+      .execute();
+  });
+}
+
 function capPost(index: number, displayName = 'Ada', visitorKey = 'visitor-share-cap') {
   return {
     postId: `post-share-cap-${index}`,
@@ -386,7 +409,7 @@ describePostgres('PostgresCommentRepository', () => {
           null, null, null, 'protected', null, null, 0, false, 'shared'
         )
       `.execute(database);
-      for (let index = 0; index < 26; index += 1) {
+      for (let index = 0; index < 3; index += 1) {
         await repository.createThread({
           installationId: ids.main.installation,
           workspaceId: ids.main.workspace,
@@ -413,19 +436,18 @@ describePostgres('PostgresCommentRepository', () => {
         installationId: ids.main.installation,
         workspaceId: ids.main.workspace,
         shareId: pagingShare,
-        limit: 25,
+        limit: 2,
       });
-      expect(first.items).toHaveLength(25);
+      expect(first.items.map((item) => item.threadId)).toEqual(['thread-page-2', 'thread-page-1']);
       expect(first.nextCursor).not.toBeNull();
       const second = await repository.listThreads({
         installationId: ids.main.installation,
         workspaceId: ids.main.workspace,
         shareId: pagingShare,
-        limit: 25,
+        limit: 2,
         cursor: decodeCommentThreadCursor(first.nextCursor as string),
       });
-      expect(second.items).toHaveLength(1);
-      expect(second.items[0]?.threadId).not.toBe(first.items[0]?.threadId);
+      expect(second.items.map((item) => item.threadId)).toEqual(['thread-page-0']);
 
       const limitShare = 'shr_DDDDDDDDDDDDDDDDDDDDDD';
       const template = await database
@@ -458,24 +480,7 @@ describePostgres('PostgresCommentRepository', () => {
           hiddenAt: null,
         },
       });
-      for (let index = 1; index < 99; index += 1) {
-        await repository.createReply({
-          installationId: ids.main.installation,
-          workspaceId: ids.main.workspace,
-          threadId: 'thread-limit',
-          post: {
-            postId: `post-limit-${index}`,
-            body: `reply ${index}`,
-            author: actor,
-            visitorKey: null,
-            actorId: ids.main.actor,
-            createdAt: '2026-08-19T12:01:00.000Z',
-            editedAt: null,
-            deletedAt: null,
-            hiddenAt: null,
-          },
-        });
-      }
+      await seedReplies(database, limitShare, 'thread-limit', 98);
       const results = await Promise.allSettled(
         [99, 100].map((index) =>
           repository.createReply({
@@ -531,9 +536,8 @@ describePostgres('PostgresCommentRepository', () => {
           .where('visitor_key', '=', 'visitor-failed-insert')
           .execute(),
       ).toEqual([]);
-      for (let index = 1; index < 99; index += 1) {
-        await repository.createThread(capThread(index, shareId));
-      }
+      await repository.createThread(capThread(1, shareId));
+      await seedReplies(database, shareId, 'thread-share-cap-1', 97);
       const results = await Promise.allSettled([
         repository.createThread(capThread(99, shareId)),
         other.createReply({ ...scope, threadId: 'thread-share-cap-0', post: capPost(100) }),

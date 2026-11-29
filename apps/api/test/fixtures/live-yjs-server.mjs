@@ -69,6 +69,7 @@ export async function openYjsTestServer(
     : undefined;
   const engine = createYjsEngine({
     commitTimeoutMs: options.commitTimeoutMs,
+    pacing: options.pacing ?? 'off',
     repositories: {
       ...repos,
       getSettings(artifactId) {

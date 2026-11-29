@@ -83,21 +83,6 @@ describePostgres('live repositories', () => {
     }
   });
 
-  async function withIsolatedDatabase(run: (db: typeof database) => Promise<void>) {
-    const name = `shelf_live_retention_${randomBytes(8).toString('hex')}`;
-    const url = new URL(target);
-    url.pathname = `/${name}`;
-    await admin.query(`create database ${name}`);
-    const isolated = createPostgresDatabase({ connectionString: url.toString() });
-    try {
-      await migratePostgresToLatest(isolated);
-      await run(isolated);
-    } finally {
-      await isolated.destroy();
-      await admin.query(`drop database ${name}`);
-    }
-  }
-
   async function insertArtifact(
     artifactId: string,
     kind: 'live' | 'file' = 'live',
@@ -132,6 +117,7 @@ describePostgres('live repositories', () => {
       exportText?: string;
       onError?: (error: unknown) => void;
       beforeSnapshot?: () => Promise<void>;
+      maxWindowMs?: number;
     } = {},
   ) {
     const stored = new Map<string, Buffer>();
@@ -187,6 +173,9 @@ describePostgres('live repositories', () => {
       repositories: repos,
       sealer,
       now,
+      ...(options.maxWindowMs === undefined
+        ? {}
+        : { options: { maxWindowMs: options.maxWindowMs } }),
       schedule(delay, run) {
         jobs.set(run, clock + delay);
         return () => {
@@ -366,11 +355,11 @@ describePostgres('live repositories', () => {
     await expect(live.grouping.checkpoint(key)).rejects.toMatchObject({
       code: 'LIVE_STATE_TOO_LARGE',
     });
+    expect(errors).toHaveLength(1);
     expect(await repos.getOpenGroup(key.artifactId)).toMatchObject({ throughSequence: 1 });
     expect(await repos.getFrozenGroup(key.artifactId)).toBeUndefined();
     await expect(live.append(key, 15, 'repairer', 'repaired')).resolves.toBe(2);
     await expect(live.grouping.checkpoint(key)).resolves.toEqual(expect.any(String));
-    expect(errors).toHaveLength(1);
     expect(
       (await history(key.artifactId)).map(({ contributor_ids }) => JSON.parse(contributor_ids)),
     ).toEqual([['legacy-writer', 'repairer']]);
@@ -437,8 +426,25 @@ describePostgres('live repositories', () => {
     ]);
   });
 
-  it('gives live creation, edits, slot pushes and share activity both 30-day windows', () =>
-    withIsolatedDatabase(async (retentionDb) => {
+  describe('automatic live retention', () => {
+    const name = `shelf_live_retention_${randomBytes(8).toString('hex')}`;
+    const url = new URL(target);
+    url.pathname = `/${name}`;
+    const retentionDb = createPostgresDatabase({ connectionString: url.href });
+    let retentionDatabaseCreated = false;
+
+    beforeAll(async () => {
+      await admin.query(`create database ${name}`);
+      retentionDatabaseCreated = true;
+      await migratePostgresToLatest(retentionDb);
+    });
+
+    afterAll(async () => {
+      await retentionDb.destroy();
+      if (retentionDatabaseCreated) await admin.query(`drop database ${name}`);
+    });
+
+    it('gives live creation, edits, slot pushes and share activity both 30-day windows', async () => {
       await sql`
         insert into shelf_actors (actor_id, installation_id, actor_kind, actor_name, created_at)
         values ('retention-owner', 'installation', 'service', 'Retention owner', transaction_timestamp())
@@ -545,22 +551,21 @@ describePostgres('live repositories', () => {
       await expect(revisions.findTrashedArtifact(artifactId)).resolves.toMatchObject({
         reason: 'retention',
       });
-    }));
+    });
+  });
 
   it('seals at the maximum window, and skips a checkpoint with unchanged canonical content', async () => {
     const key = await initialize('max-window');
-    const live = lifecycle();
-    for (let seconds = 0; seconds < 1800; seconds += 60) {
-      await live.append(key, seconds, 'owner', 'edit');
-    }
-    await live.advance(1799);
+    const live = lifecycle({ maxWindowMs: 180_000 });
+    for (const seconds of [0, 60, 120]) await live.append(key, seconds, 'owner', 'edit');
+    await live.advance(179);
     expect(await history(key.artifactId)).toHaveLength(0);
-    await live.advance(1800);
+    await live.advance(180);
     expect(await history(key.artifactId)).toHaveLength(1);
-    await live.append(key, 1801, 'owner', 'edit');
+    await live.append(key, 181, 'owner', 'edit');
     await expect(live.grouping.checkpoint(key)).resolves.toBeNull();
     expect(await history(key.artifactId)).toHaveLength(1);
-    await live.append(key, 1802, 'owner', 'new');
+    await live.append(key, 182, 'owner', 'new');
     await expect(live.grouping.checkpoint(key)).resolves.toEqual(expect.any(String));
     expect(await history(key.artifactId)).toHaveLength(2);
   });
@@ -763,7 +768,7 @@ describePostgres('live repositories', () => {
     const key = await initialize('pin-slots', 'board');
     const slot = { artifactId: key.artifactId, slotName: 'rows' };
     const assetPath = 'assets/image.png';
-    const live = lifecycle({ slots: [{ slotName: 'rows', version: 41 }], assets: [assetPath] });
+    const live = lifecycle({ slots: [{ slotName: 'rows', version: 2 }], assets: [assetPath] });
     const asset = {
       contentId: 'pinned-asset',
       contentHash: `sha256:${'1'.repeat(64)}`,
@@ -782,7 +787,12 @@ describePostgres('live repositories', () => {
       mediaType: 'image/png',
       content: unusedAsset,
     });
-    await repos.declareSlot({ ...slot, schema: { type: 'object' }, mode: 'replace' });
+    await repos.declareSlot({
+      ...slot,
+      schema: { type: 'object' },
+      mode: 'replace',
+      retainVersions: 3,
+    });
     const data = Buffer.from('[{"value":41}]');
     const external = {
       contentId: 'original-slot',
@@ -797,17 +807,19 @@ describePostgres('live repositories', () => {
         idempotencyKey: `data-${value}`,
         requestHash: `hash-${value}`,
         rowCount: 1,
-        payload: value === 41 ? external : { inlineRows: [{ value }] },
+        payload: value === 2 ? external : { inlineRows: [{ value }] },
       });
-    for (let value = 1; value <= 41; value += 1) await push(value);
+    await push(1);
+    await push(2);
     const inventory = new PostgresReferencedContentInventory(database);
     expect(await inventory.listReferencedContent('installation')).toContainEqual({
       ...external,
       revisionCount: 1,
     });
     await live.append(key, 1, 'owner', 'dashboard');
-    for (let value = 42; value <= 92; value += 1) await push(value);
-    expect(await repos.readSlotVersion({ ...slot, version: 41 })).toBeDefined();
+    await push(3);
+    await push(4);
+    expect(await repos.readSlotVersion({ ...slot, version: 2 })).toBeDefined();
     await live.advance(121);
     const revisionId = (await history(key.artifactId))[0]?.revision_id;
     if (revisionId === undefined) throw new Error('Missing pinned revision');
@@ -815,9 +827,9 @@ describePostgres('live repositories', () => {
     const payloadEntry = pinned?.entries.find(({ path }) => path === 'slots/rows.json');
     const payload = payloadEntry?.kind === 'file' ? payloadEntry.content : undefined;
     expect(payload?.contentId).not.toBe(external.contentId);
-    await push(93);
-    expect(await repos.readSlotVersion({ ...slot, version: 41 })).toBeUndefined();
-    await expect(push(41)).rejects.toMatchObject({ code: 'LIVE_EDIT_CONFLICT' });
+    await push(5);
+    expect(await repos.readSlotVersion({ ...slot, version: 2 })).toBeUndefined();
+    await expect(push(2)).rejects.toMatchObject({ code: 'LIVE_EDIT_CONFLICT' });
     live.stored.delete(external.contentId);
     expect(live.stored.get(payload?.contentId ?? '')?.toString()).toBe('[{"value":41}]');
     expect(await inventory.listReferencedContent('installation')).toEqual(

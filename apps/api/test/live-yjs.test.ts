@@ -34,6 +34,7 @@ const describePostgres = adminUrl === undefined ? describe.skip : describe;
 
 function peer(url: string, artifactId: string, ticket: string) {
   const messages: string[] = [];
+  const stateless = new EventTarget();
   const closeCodes: number[] = [];
   const document = new Y.Doc();
   const websocket = new HocuspocusProviderWebsocket({
@@ -51,7 +52,10 @@ function peer(url: string, artifactId: string, ticket: string) {
     name: artifactId,
     token: ticket,
     websocketProvider: websocket,
-    onStateless: ({ payload }) => messages.push(payload),
+    onStateless: ({ payload }) => {
+      messages.push(payload);
+      stateless.dispatchEvent(new CustomEvent('message', { detail: payload }));
+    },
     onClose: ({ event }) => {
       closeCodes.push(event.code);
       websocket.disconnect();
@@ -63,6 +67,7 @@ function peer(url: string, artifactId: string, ticket: string) {
     provider,
     document,
     messages,
+    stateless,
     closeCodes,
     socket: () => websocket.webSocket as unknown as WebSocket,
     awareness: () => Array.from(provider.awareness?.getStates().values() ?? []),
@@ -510,19 +515,34 @@ describePostgres('Yjs gateway with committed PostgreSQL state', () => {
     }
   });
 
-  it('compacts periodically and replays the tail over the compacted state', async () => {
+  it('compacts periodically and replays the tail over the compacted state', async ({ signal }) => {
     const artifactId = await artifact();
+    const key = { artifactId, epoch: 1 };
+    const fixture = new Y.Doc();
+    const updates: Uint8Array[] = [];
+    fixture.on('update', (update: Uint8Array) => updates.push(update));
+    for (let sequence = 1; sequence <= 63; sequence++) {
+      fixture.getMap('doc').set('counter', sequence);
+    }
+    fixture.destroy();
+    await repos.transaction(artifactId, async (transaction) => {
+      for (const update of updates) await transaction.append({ ...key, actorId: 'owner', update });
+    });
+
     const server = await open();
     const editor = await connect(server, { artifactId });
-    for (let sequence = 1; sequence <= 65; sequence++) {
+    expect(editor.document.getMap('doc').get('counter')).toBe(63);
+    for (const sequence of [64, 65]) {
+      const saved = once(editor.stateless, 'message', { signal });
       editor.document.getMap('doc').set('counter', sequence);
+      await expect(saved).resolves.toMatchObject([{ detail: `saved: ${sequence}` }]);
     }
-    await vi.waitFor(() => expect(editor.messages.at(-1)).toBe('saved: 65'));
     expect(await repos.readState(artifactId)).toMatchObject({
       state: { compactedThroughSequence: 64, committedSequence: 65 },
       tail: [{ sequence: 65 }],
     });
 
+    await server.app.close();
     const restarted = await open();
     const fresh = await connect(restarted, { artifactId, permission: 'view' });
     expect(fresh.document.getMap('doc').toJSON()).toEqual({ block: 'start', counter: 65 });
@@ -703,6 +723,7 @@ describePostgres('Yjs gateway with committed PostgreSQL state', () => {
     const release = Promise.withResolvers<undefined>();
     const server = await open(undefined, {
       commitTimeoutMs: 250,
+      pacing: 'auto',
       async recordUpdate(event: { sequence: number }) {
         if (event.sequence === 2) await release.promise;
       },
@@ -768,7 +789,7 @@ describePostgres('Yjs gateway with committed PostgreSQL state', () => {
 
   it('preserves the error code from a step that fails after the admission deadline', async () => {
     const artifactId = await artifact();
-    const server = await open();
+    const server = await open(undefined, { pacing: 'auto' });
     const input = agentInput(server, artifactId);
     input.steps[0].matches = () => {
       throw new ShelfCoreError('INVALID_REQUEST', 'Invalid step', { retryable: false });
@@ -786,7 +807,7 @@ describePostgres('Yjs gateway with committed PostgreSQL state', () => {
 
   it('shows agent cursor before paced commits to an invisible viewer', async () => {
     const artifactId = await artifact();
-    const server = await open();
+    const server = await open(undefined, { pacing: 'auto' });
     const viewer = await connect(server, { artifactId, permission: 'view' });
     const operation = server.engine.runAgentSession(agentInput(server, artifactId));
     await vi.waitFor(() =>
@@ -812,7 +833,7 @@ describePostgres('Yjs gateway with committed PostgreSQL state', () => {
 
   it('commits an unobserved session in one batch and replays the operation result', async () => {
     const artifactId = await artifact();
-    const server = await open();
+    const server = await open(undefined, { pacing: 'auto' });
     const input = agentInput(server, artifactId);
     const checked: number[] = [];
     input.steps = input.steps.map((step, index) => ({
@@ -830,9 +851,18 @@ describePostgres('Yjs gateway with committed PostgreSQL state', () => {
     expect(server.events).toHaveLength(1);
   });
 
+  it('commits separate steps without a viewer when pacing is set to always', async () => {
+    const artifactId = await artifact();
+    const server = await open(undefined, { pacing: 'always' });
+    await expect(
+      server.engine.runAgentSession(agentInput(server, artifactId)),
+    ).resolves.toMatchObject({ status: 'complete', committedProgress: 2 });
+    expect(server.events.map(({ sequence }) => sequence)).toEqual([1, 2]);
+  });
+
   it('batches 800 logical steps for a public viewer within the pacing budget', async () => {
     const artifactId = await artifact();
-    const server = await open();
+    const server = await open(undefined, { pacing: 'auto' });
     const viewer = await connect(server, { artifactId, permission: 'view' });
     const input = agentInput(server, artifactId);
     const stepCount = 800;
@@ -859,7 +889,7 @@ describePostgres('Yjs gateway with committed PostgreSQL state', () => {
 
   it('reports a committed prefix on cancellation and resumes from that position', async () => {
     const artifactId = await artifact();
-    const server = await open();
+    const server = await open(undefined, { pacing: 'auto' });
     const viewer = await connect(server, { artifactId, permission: 'view' });
     const input = agentInput(server, artifactId);
     const cancellation = new AbortController();
@@ -884,7 +914,7 @@ describePostgres('Yjs gateway with committed PostgreSQL state', () => {
 
   it('stops a paced agent when an editor changes the same block', async () => {
     const artifactId = await artifact();
-    const server = await open();
+    const server = await open(undefined, { pacing: 'auto' });
     const editor = await connect(server, { artifactId });
     const input = agentInput(server, artifactId);
     const result = expect(server.engine.runAgentSession(input)).rejects.toMatchObject({

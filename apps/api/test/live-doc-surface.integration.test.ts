@@ -47,6 +47,7 @@ it.skipIf(adminUrl === undefined)(
     const env = {
       ...process.env,
       DATABASE_URL: url.href,
+      SHELF_LIVE_AGENT_PACING: 'off',
       SHELF_STORAGE_DRIVER: 'local',
       SHELF_STORAGE_LOCAL_ROOT: join(root, 'content'),
       SHELF_INSTALLATION_ID: 'installation-main',
