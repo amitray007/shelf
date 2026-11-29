@@ -43,11 +43,12 @@ test('Latest visitors receive agent commits and a pinned visitor sees only the s
       ],
     },
   });
-  await Promise.all([
-    expect(page.getByText('Editor', { exact: true })).toBeVisible(),
-    expect(page.getByText('Editing the draft', { exact: true })).toBeVisible(),
+  const collaborators = page.getByRole('list', { name: 'Present collaborators' });
+  const [response] = await Promise.all([
+    requestUpdate,
+    expect(collaborators.getByText('Editor', { exact: true })).toBeVisible(),
+    expect(collaborators.getByText('Editing the draft', { exact: true })).toBeVisible(),
   ]);
-  const response = await requestUpdate;
   expect(response.status(), await response.text()).toBe(200);
   for (const visitor of [page, protectedPage]) {
     const document = visitor.getByRole('document', { name: 'Document' });
