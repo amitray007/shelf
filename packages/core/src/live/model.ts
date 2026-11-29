@@ -128,6 +128,7 @@ export interface LiveGroupRepository {
 
 export interface LiveSlotRepository {
   declareSlot(input: LiveSlotKey & LiveSlotDeclaration): Promise<LiveSlot>;
+  findUndeclaredSlot(artifactId: string, slotNames: readonly string[]): Promise<string | undefined>;
   getSlot(input: LiveSlotKey): Promise<LiveSlot | undefined>;
   pushSlotVersion(input: LiveSlotPush): Promise<{ version: LiveSlotVersion; replayed: boolean }>;
   findSlotPush(
@@ -152,6 +153,6 @@ export interface LiveRepositories
   transaction<Result>(
     artifactId: string,
     work: (repositories: LiveRepositories) => Promise<Result>,
-    options?: { offlineSeal?: boolean },
+    options?: { offlineSeal?: boolean; savepoint?: boolean },
   ): Promise<Result>;
 }

@@ -6,6 +6,7 @@ import { tmpdir } from 'node:os';
 import { join, resolve } from 'node:path';
 import { promisify } from 'node:util';
 import { HocuspocusProviderWebsocket } from '@hocuspocus/provider';
+import { createPostgresDatabase, createPostgresLiveRepositories } from '@shelf/postgres';
 import { sheetCellId, sheetModel } from '@shelf/core/live/sheets';
 import { JsonChunkAssembler, TLSyncErrorCloseEventCode } from '@tldraw/sync-core';
 import { Pool } from 'pg';
@@ -477,6 +478,14 @@ it.skipIf(adminUrl === undefined)(
           },
         ],
       };
+      const agentBoard = String((await create('board')).artifactId);
+      const agentOnly = await post(`/${agentBoard}/edits`, boardEdit);
+      expect(agentOnly.status, await agentOnly.clone().text()).toBe(200);
+      expect(await history(agentBoard)).toHaveLength(1);
+      const agentCheckpoint = await cli(['live', 'checkpoint', '--artifact', agentBoard]);
+      expect(agentCheckpoint.revisionId).toBe((await history(agentBoard))[0]?.revisionId);
+      expect(await history(agentBoard)).toHaveLength(2);
+
       const edited = await post(`/${boardId}/edits`, boardEdit);
       expect(edited.status, await edited.clone().text()).toBe(200);
       const originalEdit = await edited.json();
@@ -555,7 +564,7 @@ it.skipIf(adminUrl === undefined)(
         boardId,
         Buffer.from('{'),
       ]);
-      const recoveredServer = await createShelfServer(config, { grouping: { idleMs: 1 } });
+      const recoveredServer = await createShelfServer(config, { grouping: { idleMs: 15_000 } });
       restarted.push(recoveredServer);
       const startupErrors = vi.spyOn(recoveredServer.app.log, 'error');
       baseUrl = await recoveredServer.start();
@@ -674,6 +683,83 @@ it.skipIf(adminUrl === undefined)(
       const payloadPath = references[0]?.path;
       if (payloadPath === undefined) throw new Error('Missing bound slot payload.');
       expect(JSON.parse(await readSnapshotFile(sealed, payloadPath))).toEqual(slotRows);
+
+      const legacySheetId = String((await create('sheet')).artifactId);
+      const legacyDatabase = createPostgresDatabase({ connectionString: url.href });
+      const legacyDoc = new Y.Doc();
+      try {
+        const repositories = createPostgresLiveRepositories(legacyDatabase);
+        const key = { artifactId: legacySheetId, epoch: 1 };
+        const stored = await repositories.readState(legacySheetId);
+        if (stored === undefined) throw new Error('Missing sheet state.');
+        Y.applyUpdate(legacyDoc, stored.state.state);
+        const legacyModel = sheetModel(legacyDoc);
+        const slotNames = Array.from({ length: 998 }, (_, index) => `legacy-${index}`);
+        for (const [index, slot] of slotNames.entries()) {
+          const row = legacyModel.rows.get(Math.floor(index / 26));
+          const column = legacyModel.columns.get(index % 26);
+          legacyModel.bindings.set(sheetCellId(row, column), {
+            slot,
+            rows: [row],
+            columns: [column],
+            fields: ['cents'],
+          });
+        }
+        // Seed data written by an older server, beyond today's declaration and binding limits.
+        await databasePool.query(
+          `insert into shelf_live_slots (artifact_id, slot_name, schema, mode, row_cap, retain_versions)
+          select $1, name, '{}'::jsonb, 'replace', 100, 1 from unnest($2::text[]) as slots(name)`,
+          [legacySheetId, slotNames],
+        );
+        await databasePool.query(
+          `insert into shelf_live_slot_versions (artifact_id, slot_name, version, actor_id,
+            idempotency_key, request_hash, inline_rows, row_count)
+          select $1, name, 1, 'legacy-owner', 'legacy', 'legacy', '[{"cents":123}]'::jsonb, 1
+            from unnest($2::text[]) as slots(name)`,
+          [legacySheetId, slotNames],
+        );
+        await repositories.transaction(legacySheetId, async (tx) => {
+          const groupId = crypto.randomUUID();
+          const at = new Date(Date.now() - 120_000);
+          const actorId = 'legacy-owner';
+          const sequence = await tx.append({
+            ...key,
+            actorId,
+            update: Y.encodeStateAsUpdate(legacyDoc),
+          });
+          await tx.openGroup({ ...key, groupId, openedAt: at });
+          await tx.recordStep({
+            ...key,
+            groupId,
+            stepId: crypto.randomUUID(),
+            actorId,
+            startedAt: at,
+            endedAt: at,
+            firstSequence: sequence,
+          });
+          await tx.extendGroup({ ...key, groupId, lastEditAt: at, throughSequence: sequence });
+        });
+      } finally {
+        legacyDoc.destroy();
+        await legacyDatabase.destroy();
+      }
+      await expect(cli(['live', 'checkpoint', '--artifact', legacySheetId])).rejects.toMatchObject({
+        stderr: expect.stringContaining('LIVE_STATE_TOO_LARGE'),
+      });
+      expect(await history(legacySheetId)).toHaveLength(1);
+      const repair = await post(`/${legacySheetId}/edits`, {
+        liveType: 'sheet',
+        idempotencyKey: 'repair-legacy-sheet',
+        operations: [{ op: 'unbindRange', start: 'A1' }],
+      });
+      expect(repair.status, await repair.clone().text()).toBe(200);
+      expect(await repair.json()).toMatchObject({ committedSequence: 2 });
+      const repaired = await cli(['live', 'checkpoint', '--artifact', legacySheetId]);
+      const repairedFiles = JSON.parse(
+        await readSnapshotFile(String(repaired.revisionId), 'slots.json'),
+      ) as { slotName: string }[];
+      expect(repairedFiles).toHaveLength(997);
+      expect(repairedFiles.map(({ slotName }) => slotName)).not.toContain('legacy-0');
 
       const backupEdit = await attach();
       addParagraph(backupEdit.document, 'Combined backup edit');

@@ -84,6 +84,7 @@ const examples = {
     slot: 'revenue',
     fields: ['date', 'amount'],
   },
+  unbindRange: { op: 'unbindRange', start: 'A1' },
   deleteRows: { op: 'deleteRows', before: 'A3', count: 2 },
   deleteColumns: { op: 'deleteColumns', before: 'C1', count: 1 },
 } satisfies { [Name in Operation['op']]: Extract<Operation, { op: Name }> };

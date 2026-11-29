@@ -143,7 +143,7 @@ export function createYjsEngine(options: YjsEngineOptions) {
       try {
         currentRoom(connection.document, context);
         context.ready.connected = true;
-        if (context.claims.permission === 'edit') {
+        if (context.claims.permission === 'edit' && context.agent === undefined) {
           const active = editors.get(connection.document) ?? new Set<Context>();
           active.add(context);
           editors.set(connection.document, active);

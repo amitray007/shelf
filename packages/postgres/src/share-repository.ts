@@ -21,6 +21,7 @@ import type {
   ShelfPostgresDatabase,
   ShelfPostgresSchema,
 } from './database.js';
+import { autoTrashDeadline } from './retention-deadline.js';
 
 type DatabaseExecutor = ShelfPostgresDatabase | Transaction<ShelfPostgresSchema>;
 
@@ -286,48 +287,31 @@ function shareValues(result: StoredShare, purpose: CommitShareCreateInput['purpo
 
 async function refreshArtifactAutoTrash(
   database: DatabaseExecutor,
-  request: { installationId: string; workspaceId: string; artifactId: string; now: Date },
+  request: {
+    installationId: string;
+    workspaceId: string;
+    artifactId: string;
+    now: Date;
+    alreadyInactive?: boolean;
+  },
 ): Promise<void> {
-  await database
+  const activityAt = sql<Date>`case when shelf_artifacts.kind = 'live' then greatest(shelf_artifacts.updated_at, ${request.now}::timestamptz)
+    else ${request.now}::timestamptz end`;
+  let update = database
     .updateTable('shelf_artifacts')
     .set({
       auto_trash_at: sql<Date | null>`
-        case
-          when retention_mode = 'keep' then null
-          when exists (
-            select 1
-            from shelf_shares as share
-            where share.installation_id = shelf_artifacts.installation_id
-              and share.workspace_id = shelf_artifacts.workspace_id
-              and share.artifact_id = shelf_artifacts.artifact_id
-              and share.retention_role = 'custom'
-              and share.revoked_at is null
-              and (share.expires_at is null or share.expires_at > ${request.now}::timestamptz)
-              and (share.max_sessions is null or share.sessions_used < share.max_sessions)
-              and share.expires_at is null
-          ) then null
-          else greatest(
-            ${request.now}::timestamptz + interval '30 days',
-            coalesce((
-              select max(share.expires_at + interval '30 days')
-              from shelf_shares as share
-              where share.installation_id = shelf_artifacts.installation_id
-                and share.workspace_id = shelf_artifacts.workspace_id
-                and share.artifact_id = shelf_artifacts.artifact_id
-                and share.retention_role = 'custom'
-                and share.revoked_at is null
-                and share.expires_at > ${request.now}::timestamptz
-                and (share.max_sessions is null or share.sessions_used < share.max_sessions)
-            ), ${request.now}::timestamptz + interval '30 days')
-          )
+        case when retention_mode = 'keep' then null
+          else ${autoTrashDeadline(activityAt)}
         end
       `,
     })
     .where('installation_id', '=', request.installationId)
     .where('workspace_id', '=', request.workspaceId)
     .where('artifact_id', '=', request.artifactId)
-    .where('deleted_at', 'is', null)
-    .execute();
+    .where('deleted_at', 'is', null);
+  if (request.alreadyInactive) update = update.where('kind', '!=', 'live');
+  await update.execute();
 }
 
 function isPublicCodeConflict(error: unknown): boolean {
@@ -711,11 +695,16 @@ export class PostgresShareRepository implements ShareRepository {
         .executeTakeFirst();
       if (updated !== undefined) {
         if (updated.retention_role === 'custom') {
+          const now = new Date(request.revokedAt);
           await refreshArtifactAutoTrash(transaction, {
             installationId: updated.installation_id,
             workspaceId: updated.workspace_id,
             artifactId: updated.artifact_id,
-            now: new Date(request.revokedAt),
+            now,
+            alreadyInactive:
+              (updated.expires_at !== null && updated.expires_at <= now) ||
+              (updated.max_sessions !== null &&
+                safeInteger(updated.sessions_used, { positive: false }) >= updated.max_sessions),
           });
         }
         return { status: 'revoked', result: storedShare(updated) };

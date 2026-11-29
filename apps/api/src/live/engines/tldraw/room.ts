@@ -211,7 +211,6 @@ export class BoardRoom {
       if (
         !this.#closed &&
         !this.#draining &&
-        !this.#agentActive &&
         ![...this.#peers.values()].some(({ peer }) => peer.writable)
       ) {
         await this.#dependencies.grouping.lastEditorDisconnected(this.#epoch());
@@ -411,7 +410,6 @@ export class BoardRoom {
       this.#agentActive = false;
       this.#agentDeadline = undefined;
       this.#armDeadline();
-      await this.#sealAfterDisconnect();
     }
   }
 

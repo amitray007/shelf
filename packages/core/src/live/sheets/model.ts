@@ -1,3 +1,4 @@
+import { LIVE_SLOT_NAME_PATTERN, LIVE_SNAPSHOT_PAYLOAD_FILE_LIMIT } from '@shelf/contracts';
 import type * as Y from 'yjs';
 import {
   bindFormula,
@@ -209,6 +210,51 @@ export function sheetInputs(
   return inputs.sort((a, b) => a.row - b.row || a.column - b.column);
 }
 
+const slotNamePattern = new RegExp(LIVE_SLOT_NAME_PATTERN, 'u');
+
+export function assertSheetSlotBudget(slots: ReadonlySet<string>, previous?: ReadonlySet<string>) {
+  if (slots.size <= LIVE_SNAPSHOT_PAYLOAD_FILE_LIMIT) return;
+  // A legacy sheet above the limit can remove bindings without introducing another slot.
+  if (previous !== undefined && [...slots].every((slot) => previous.has(slot))) return;
+  throw new SheetModelError(
+    'LIVE_STATE_TOO_LARGE',
+    `A sheet can bind at most ${LIVE_SNAPSHOT_PAYLOAD_FILE_LIMIT} distinct slots. Remove a binding before adding a slot.`,
+  );
+}
+
+function bindingSlots(
+  model: SheetModel,
+  axes: { rows: ReadonlySet<string>; columns: ReadonlySet<string> },
+): Set<string> {
+  const slots = new Set<string>();
+  for (const [id, binding] of model.bindings) {
+    if (binding === null || typeof binding !== 'object' || Object.keys(binding).length !== 4)
+      invalid('The sheet contains an invalid range binding.');
+    const { slot, rows, columns, fields } = binding;
+    if (
+      typeof slot !== 'string' ||
+      !slotNamePattern.test(slot) ||
+      !Array.isArray(rows) ||
+      rows.length === 0 ||
+      !rows.every((row) => axes.rows.has(row)) ||
+      !Array.isArray(columns) ||
+      columns.length === 0 ||
+      !columns.every((column) => axes.columns.has(column)) ||
+      !Array.isArray(fields) ||
+      fields.length !== columns.length ||
+      fields.some(
+        (field) => typeof field !== 'string' || field.length === 0 || field.length > 128,
+      ) ||
+      rows[0] === undefined ||
+      columns[0] === undefined ||
+      id !== sheetCellId(rows[0], columns[0])
+    )
+      invalid('The sheet contains an invalid range binding.');
+    slots.add(slot);
+  }
+  return slots;
+}
+
 export function validateSheetTransition(previous: Y.Doc, candidate: Y.Doc, human: boolean) {
   const old = sheetModel(previous);
   const next = sheetModel(candidate);
@@ -236,6 +282,13 @@ export function validateSheetTransition(previous: Y.Doc, candidate: Y.Doc, human
       invalid('The sheet contains an invalid insertion marker.');
   if (human && JSON.stringify(old.bindings.toJSON()) !== JSON.stringify(next.bindings.toJSON()))
     invalid('Only an agent operation can change a bound range.');
+  const slots = bindingSlots(next, axes);
+  assertSheetSlotBudget(
+    slots,
+    slots.size > LIVE_SNAPSHOT_PAYLOAD_FILE_LIMIT
+      ? new Set([...old.bindings.values()].map(({ slot }) => slot))
+      : undefined,
+  );
   const bound = boundCells(next);
   assertSheetCap(next.cells.size + bound.size);
   for (const [id, value] of next.cells) {
@@ -266,6 +319,7 @@ export function validateSheetTransition(previous: Y.Doc, candidate: Y.Doc, human
   for (const [column, width] of next.widths)
     if (!axes.columns.has(column) || !Number.isFinite(width) || width < 64 || width > 600)
       invalid('The sheet contains an invalid column width.');
+  return slots;
 }
 
 function validReferences(

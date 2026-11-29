@@ -1,5 +1,16 @@
 import { type Static, Type } from 'typebox';
 
+import { FOLDER_LIMITS } from '../folder-tree.js';
+
+export const LIVE_SNAPSHOT_FILES = {
+  content: 'content.json',
+  state: 'state.bin',
+  slots: 'slots.json',
+} as const;
+
+export const LIVE_SNAPSHOT_PAYLOAD_FILE_LIMIT =
+  FOLDER_LIMITS.maxFiles - Object.keys(LIVE_SNAPSHOT_FILES).length;
+
 export const LIVE_EDIT_OPERATION = 'live.edit' as const;
 export const LIVE_PUSH_OPERATION = 'live.push' as const;
 

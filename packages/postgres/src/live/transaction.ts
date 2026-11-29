@@ -2,6 +2,7 @@ import { type LiveEpoch, ShelfCoreError } from '@shelf/core';
 import { sql } from 'kysely';
 
 import type { ShelfPostgresDatabase } from '../database.js';
+import { autoTrashDeadline } from '../retention-deadline.js';
 
 export function liveConflict(message: string, committedProgress?: number): ShelfCoreError {
   return new ShelfCoreError('LIVE_EDIT_CONFLICT', message, {
@@ -102,18 +103,15 @@ export async function touchArtifact(
   database: ShelfPostgresDatabase,
   artifactId: string,
 ): Promise<void> {
+  const now = sql<Date>`transaction_timestamp()`;
   await sql`
     update shelf_artifacts set
-      updated_at = greatest(updated_at, transaction_timestamp()),
-      auto_trash_at = case
-        when retention_mode = 'keep' then null
-        when exists (
-          select 1 from shelf_shares
-          where shelf_shares.artifact_id = shelf_artifacts.artifact_id
-            and retention_role = 'custom' and revoked_at is null and expires_at is null
-            and (max_sessions is null or sessions_used < max_sessions)
-        ) then null
-        else greatest(auto_trash_at, transaction_timestamp() + interval '30 days')
+      updated_at = greatest(updated_at, ${now}),
+      auto_trash_at = case when retention_mode = 'keep' then null
+        else (
+          select case when deadline is null then null else greatest(deadline, auto_trash_at) end
+          from (select ${autoTrashDeadline(now)} as deadline) as calculated
+        )
       end
     where artifact_id = ${artifactId}
   `.execute(database);

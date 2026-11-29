@@ -1,9 +1,10 @@
 import { createHash } from 'node:crypto';
 import type { LiveEditRequest } from '@shelf/contracts';
-import { ShelfCoreError } from '@shelf/core';
+import { type LiveSlotRepository, ShelfCoreError } from '@shelf/core';
 import {
   address,
   assertSheetCap,
+  assertSheetSlotBudget,
   bindFormula,
   boundCells,
   insertSheetAxis,
@@ -28,6 +29,16 @@ interface Step {
 
 export function invalidSheet(message: string): never {
   throw new ShelfCoreError('INVALID_REQUEST', message, { retryable: false });
+}
+
+export async function assertDeclaredSheetSlots(
+  repository: Pick<LiveSlotRepository, 'findUndeclaredSlot'>,
+  artifactId: string,
+  names: Iterable<string>,
+): Promise<void> {
+  const missing = await repository.findUndeclaredSlot(artifactId, [...names]);
+  if (missing !== undefined)
+    invalidSheet(`Declare the data slot "${missing}" before binding a range.`);
 }
 
 export function sheetError(error: unknown): never {
@@ -137,8 +148,29 @@ function bindingStep(operation: Extract<Operation, { op: 'bindRange' }>): Step {
       if (ids.some((id) => model.cells.has(id) || bound.has(id)))
         invalidSheet('A bound range must contain only empty, unbound cells.');
       assertSheetCap(model.cells.size + bound.size + ids.length);
+      const slots = new Set([...model.bindings.values()].map((binding) => binding.slot));
+      if (!slots.has(slot)) {
+        slots.add(slot);
+        assertSheetSlotBudget(slots);
+      }
       const first = ids[0];
       if (first) model.bindings.set(first, { slot, rows, columns, fields });
+    },
+  };
+}
+
+function unbindStep(start: string): Step {
+  return {
+    digest(doc) {
+      const model = sheetModel(doc);
+      const { id } = cell(model, start);
+      return hash([id, model.bindings.get(id)]);
+    },
+    apply(doc) {
+      const model = sheetModel(doc);
+      const { id } = cell(model, start);
+      if (!model.bindings.has(id)) invalidSheet('Supply the first cell of a bound range.');
+      model.bindings.delete(id);
     },
   };
 }
@@ -157,6 +189,9 @@ export function prepareSheetOperations(request: Request, actorId: string) {
         break;
       case 'bindRange':
         parsed.push(bindingStep(operation));
+        break;
+      case 'unbindRange':
+        parsed.push(unbindStep(operation.start));
         break;
       case 'deleteRows':
       case 'deleteColumns':

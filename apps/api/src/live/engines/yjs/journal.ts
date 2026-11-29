@@ -8,7 +8,7 @@ import type {
 } from '@shelf/core';
 import { ShelfCoreError } from '@shelf/core';
 import { validateSheetTransition } from '@shelf/core/live/sheets';
-import { sheetError } from '../../sheets/operations.js';
+import { assertDeclaredSheetSlots, sheetError } from '../../sheets/operations.js';
 import { planYjsAgentUpdate, replayYjsState, validateYjsUpdate } from '@shelf/core/live/yjs';
 import * as Y from 'yjs';
 
@@ -199,11 +199,12 @@ export async function commitYjsUpdate(
       : planYjsAgentUpdate(document, agent.steps);
   if (plan.update.byteLength > UPDATE_LIMIT) throw new Error('The Yjs update is too large.');
   const conflicted = !plan.planned;
+  let sheetSlots: Set<string> | undefined;
   const validate =
     settings.liveType === 'sheet'
       ? (candidate: Y.Doc) => {
           try {
-            validateSheetTransition(document, candidate, human);
+            sheetSlots = validateSheetTransition(document, candidate, human);
           } catch (error) {
             sheetError(error);
           }
@@ -237,6 +238,8 @@ export async function commitYjsUpdate(
           throw new Error('The agent edit progress changed.');
         }
       }
+      if (sheetSlots !== undefined)
+        await assertDeclaredSheetSlots(repository, artifactId, sheetSlots);
       if (changed && settings.liveType === 'data')
         await validateDataUpdate(document, update, artifactId, repository);
       const sequence = changed

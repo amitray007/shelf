@@ -267,8 +267,7 @@ it.skipIf(adminUrl === undefined)(
       )) as unknown as ArtifactRevisionPage;
       const revisionId = history.items[0]?.revisionId;
       expect(revisionId).toMatch(/^rev_/u);
-      // The agent's disconnect can seal the edit before the explicit checkpoint.
-      expect([null, revisionId]).toContain(checkpoint.revisionId);
+      expect(checkpoint.revisionId).toBe(revisionId);
       const sealed = join(root, 'sealed.json');
       await cli(
         'folders',

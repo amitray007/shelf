@@ -9,6 +9,7 @@ import {
 import { sql } from 'kysely';
 
 import type { ShelfPostgresDatabase } from '../database.js';
+import { autoTrashDelay } from '../retention-deadline.js';
 import { createPostgresLiveRepositories } from './repositories.js';
 
 type CreateInput = Pick<
@@ -55,7 +56,7 @@ export function createPostgresLiveArtifacts(
         await sql`
           insert into shelf_artifacts (artifact_id, installation_id, workspace_id, name, kind, auto_trash_at)
           values (${artifactId}, ${installationId}, ${workspaceId},
-            ${initialArtifactNameFromFileName(title)}, 'live', transaction_timestamp() + interval '30 days')
+            ${initialArtifactNameFromFileName(title)}, 'live', transaction_timestamp() + ${autoTrashDelay(sql`'live'`)})
         `.execute(transaction);
 
         const repositories = createPostgresLiveRepositories(transaction);
