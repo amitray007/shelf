@@ -11,7 +11,12 @@ import {
   type LiveState,
   ShelfCoreError,
 } from '@shelf/core';
-import { InMemorySyncStorage, JsonChunkAssembler, TLSocketRoom } from '@tldraw/sync-core';
+import {
+  InMemorySyncStorage,
+  JsonChunkAssembler,
+  type RoomSnapshot,
+  TLSocketRoom,
+} from '@tldraw/sync-core';
 import type { TLRecord } from '@tldraw/tlschema';
 import type { WebSocket } from 'ws';
 
@@ -75,25 +80,29 @@ export interface BoardRoomDependencies {
 
 type OpenAgentCursor = () => Promise<BoardAgentCursor>;
 
-interface DirtySnapshot {
+interface BoardEdit {
   actorId: string;
   requiresOpen: boolean;
-  since: number;
   at: Date;
-  state: Uint8Array;
+}
+
+interface DirtyBatch extends BoardEdit {
+  since: number;
   clock: number;
+  snapshot?: RoomSnapshot;
 }
 
 export class BoardRoom {
   readonly epoch: number;
   readonly #artifactId: string;
+  readonly #roomId = randomUUID();
   readonly #storage: InMemorySyncStorage<TLRecord>;
   readonly #room: TLSocketRoom<TLRecord, BoardPeer>;
   readonly #dependencies: BoardRoomDependencies;
   readonly #evict: () => void;
   readonly #peers = new Map<string, { socket: WebSocket; peer: BoardPeer }>();
-  readonly #pending: DirtySnapshot[] = [];
-  #inFlight: DirtySnapshot | undefined;
+  readonly #pending: DirtyBatch[] = [];
+  #inFlight: DirtyBatch | undefined;
   #writer: Promise<void> | undefined;
   #agents = Promise.resolve();
   #agentActive = false;
@@ -204,17 +213,32 @@ export class BoardRoom {
       const dispatch = () => {
         budget.release(bytesToRelease, framesToRelease);
         if (signal.aborted || this.#closed || socket.readyState !== socket.OPEN) return;
-        const previous = this.#storage.getClock();
-        this.#room.handleSocketMessage(sessionId, JSON.stringify(message), transport);
-        if (peer.actorId !== undefined && this.#storage.getClock() !== previous) {
-          try {
-            this.#queueSnapshot(peer.actorId, peer.requiresOpen === true);
-          } catch (error) {
-            this.#fail(error, peer.actorId);
-          }
+        const forward = () =>
+          this.#room.handleSocketMessage(sessionId, JSON.stringify(message), transport);
+        if (message.type === 'connect') {
+          delete message.ticket;
+          // A different room may reuse clocks from an uncommitted timeline.
+          if (message.roomId !== this.#roomId) message.lastServerClock = -1;
+          delete message.roomId;
+          forward();
+          this.#room.sendCustomMessage(sessionId, {
+            ...this.#saveMessage(),
+            type: 'board-room',
+            roomId: this.#roomId,
+          });
+          return;
+        }
+        if (
+          message.type === 'push' &&
+          message.diff !== undefined &&
+          peer.writable &&
+          peer.actorId !== undefined
+        ) {
+          this.#applyPush(peer.actorId, peer.requiresOpen === true, forward);
+        } else {
+          forward();
         }
       };
-      if (message.type === 'connect') delete message.ticket;
       if (message.type === 'push') {
         const push = message as unknown as BoardPush;
         sanitizePresence(push, peer);
@@ -268,19 +292,25 @@ export class BoardRoom {
     return { artifactId: this.#artifactId, epoch: this.epoch };
   }
 
-  #queueSnapshot(actorId: string, requiresOpen: boolean): void {
+  #applyPush(actorId: string, requiresOpen: boolean, forward: () => void): void {
     const last = this.#pending.at(-1);
     const coalesce = last?.actorId === actorId && last.requiresOpen === requiresOpen;
-    const snapshot = {
+    // Grouping needs the exact state before the next actor's edits.
+    const boundary = last !== undefined && !coalesce ? this.#storage.getSnapshot() : undefined;
+    const previous = this.#storage.getClock();
+    forward();
+    const clock = this.#storage.getClock();
+    if (clock === previous) return;
+    if (last !== undefined && boundary !== undefined) last.snapshot = boundary;
+    const batch = {
       actorId,
       requiresOpen,
       since: coalesce ? last.since : performance.now(),
       at: this.#dependencies.now(),
-      state: encodeBoardSnapshot(this.#storage.getSnapshot()),
-      clock: this.#storage.getClock(),
+      clock,
     };
-    if (coalesce) this.#pending[this.#pending.length - 1] = snapshot;
-    else this.#pending.push(snapshot);
+    if (coalesce) this.#pending[this.#pending.length - 1] = batch;
+    else this.#pending.push(batch);
     this.#armDeadline();
     this.#saveTimer ??= setTimeout(() => {
       this.#saveTimer = undefined;
@@ -320,10 +350,11 @@ export class BoardRoom {
 
   async #commit(
     repositories: LiveRepositories,
-    snapshot: DirtySnapshot,
+    edit: BoardEdit,
+    snapshot: { state: Uint8Array; assets: string[] },
   ): Promise<CommittedLiveUpdate> {
     if (
-      snapshot.requiresOpen &&
+      edit.requiresOpen &&
       (await repositories.getSettings(this.#artifactId))?.editMode !== 'open'
     )
       throw new ShelfCoreError(
@@ -333,7 +364,7 @@ export class BoardRoom {
           retryable: false,
         },
       );
-    const assets = boardSnapshotAssets(decodeBoardSnapshot(snapshot.state), this.#artifactId);
+    const { assets } = snapshot;
     assertLiveSnapshotLimits(snapshot.state.byteLength, assets.length);
     for (const path of assets) {
       if ((await repositories.readLiveAsset(this.#artifactId, path)) === undefined) {
@@ -342,7 +373,7 @@ export class BoardRoom {
         });
       }
     }
-    const update = { ...this.#epoch(), actorId: snapshot.actorId, at: snapshot.at };
+    const update = { ...this.#epoch(), actorId: edit.actorId, at: edit.at };
     await this.#dependencies.grouping.prepareUpdate(repositories, update);
     if (this.#closed) throw boardConflict('The board room closed before saving.');
     const sequence = await repositories.commitSnapshot({
@@ -386,16 +417,24 @@ export class BoardRoom {
     return this.#writer;
   }
 
+  #encodeSnapshot(snapshot: RoomSnapshot) {
+    return {
+      state: encodeBoardSnapshot(snapshot),
+      assets: boardSnapshotAssets(snapshot, this.#artifactId),
+    };
+  }
+
   async #drain(): Promise<void> {
     try {
       while (!this.#closed && this.#pending.length > 0) {
-        const snapshot = this.#pending.shift() as DirtySnapshot;
-        this.#inFlight = snapshot;
+        const batch = this.#pending.shift() as DirtyBatch;
+        this.#inFlight = batch;
+        const snapshot = this.#encodeSnapshot(batch.snapshot ?? this.#storage.getSnapshot());
         const update = await this.#dependencies.repositories.transaction(
           this.#artifactId,
-          (repositories) => this.#commit(repositories, snapshot),
+          (repositories) => this.#commit(repositories, batch, snapshot),
         );
-        this.#saved(update, snapshot.clock);
+        this.#saved(update, batch.clock);
         this.#inFlight = undefined;
         this.#armDeadline();
       }
@@ -618,14 +657,15 @@ export class BoardRoom {
     }
     let update: CommittedLiveUpdate | undefined;
     if (batch.didChange) {
-      update = await this.#commit(repositories, {
-        actorId: input.actorId,
-        requiresOpen: input.authority.kind === 'human-session',
-        at: this.#dependencies.now(),
-        state: encodeBoardSnapshot(staging.getSnapshot()),
-        clock: batch.documentClock,
-        since: this.#agentDeadline ?? performance.now(),
-      });
+      update = await this.#commit(
+        repositories,
+        {
+          actorId: input.actorId,
+          requiresOpen: input.authority.kind === 'human-session',
+          at: this.#dependencies.now(),
+        },
+        this.#encodeSnapshot(staging.getSnapshot()),
+      );
     }
     const advanced = await repositories.recordProgress({
       ...operation,

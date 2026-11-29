@@ -18,6 +18,7 @@ type Incoming =
   | DataFrame
   | PatchFrame
   | { type: 'data'; data: (DataFrame | PatchFrame)[] }
+  | { type: 'custom'; data: unknown }
   | { type: 'other' };
 type Outgoing = object & { type?: string; clientClock?: number; diff?: unknown };
 
@@ -88,10 +89,23 @@ interface BoardConnectionOptions {
   onEpochChanged(): void;
 }
 
+function boardRoomId(data: unknown): string | undefined {
+  if (
+    typeof data === 'object' &&
+    data !== null &&
+    'type' in data &&
+    data.type === 'board-room' &&
+    'roomId' in data &&
+    typeof data.roomId === 'string'
+  )
+    return data.roomId;
+}
+
 export class BoardSocket extends ClientWebSocketAdapter {
   readonly #abort: AbortController;
   readonly #options: BoardConnectionOptions;
   readonly #ticket: { current?: BoardTicket };
+  #roomId: string | undefined;
 
   constructor(options: BoardConnectionOptions) {
     const abort = new AbortController();
@@ -108,7 +122,11 @@ export class BoardSocket extends ClientWebSocketAdapter {
     this.#options = options;
     this.#abort = abort;
     this.#ticket = pending;
-    this.onReceiveMessage((message) => options.onFrame(message as Incoming));
+    this.onReceiveMessage((message) => {
+      const frame = message as Incoming;
+      if (frame.type === 'custom') this.#roomId = boardRoomId(frame.data) ?? this.#roomId;
+      options.onFrame(frame);
+    });
     this.onStatusChange(({ status }) => {
       if (status !== 'online') options.onDisconnect();
     });
@@ -121,6 +139,7 @@ export class BoardSocket extends ClientWebSocketAdapter {
         artifactId: this.#options.artifactId,
         engine: 'tldraw',
         ticket: this.#ticket.current?.ticket,
+        roomId: this.#roomId,
       });
       return;
     }
@@ -189,27 +208,26 @@ export function trackBoardAssetCommits() {
 }
 
 export function trackBoardSaves(onChange: (state: SaveState) => void) {
-  const pending = new Map<number, number | null>();
+  const pending = new Set<number>();
   let queued = false;
+  let acknowledgedClock = -1;
   let savedClock = -1;
   let sequence: number | null = null;
+  let roomId: string | undefined;
   let lost = false;
+  let lostOnRestart = false;
 
-  function coverPushes() {
-    for (const [id, clock] of pending) {
-      if (clock !== null && clock <= savedClock) pending.delete(id);
-    }
-    if (pending.size === 0 && !queued) lost = false;
+  function unsaved() {
+    return queued || pending.size > 0 || acknowledgedClock > savedClock;
   }
 
   function receiveData(event: Incoming) {
-    if (event.type === 'push_result' && pending.has(event.clientClock)) {
+    if (event.type === 'push_result' && pending.delete(event.clientClock)) {
       if (event.action === 'discard') {
-        pending.delete(event.clientClock);
         lost = true;
       } else {
-        pending.set(event.clientClock, event.serverClock);
-        coverPushes();
+        acknowledgedClock = Math.max(acknowledgedClock, event.serverClock);
+        if (!unsaved()) lost = false;
       }
       publish();
     }
@@ -218,10 +236,10 @@ export function trackBoardSaves(onChange: (state: SaveState) => void) {
   function publish() {
     onChange({
       save: {
-        editedThrough: queued || pending.size > 0 ? (sequence ?? 0) + 1 : null,
+        editedThrough: unsaved() ? (sequence ?? 0) + 1 : null,
         persistedThrough: sequence,
       },
-      lostEdits: lost,
+      lostEdits: lost || lostOnRestart,
     });
   }
 
@@ -232,7 +250,7 @@ export function trackBoardSaves(onChange: (state: SaveState) => void) {
     },
     sent(clientClock: number) {
       queued = false;
-      pending.set(clientClock, null);
+      pending.add(clientClock);
       publish();
     },
     receive(event: Incoming) {
@@ -244,33 +262,42 @@ export function trackBoardSaves(onChange: (state: SaveState) => void) {
       }
     },
     saved(data: unknown) {
+      const nextRoomId = boardRoomId(data);
       if (
         typeof data !== 'object' ||
         data === null ||
         !('type' in data) ||
-        data.type !== 'saved' ||
+        (data.type !== 'saved' && nextRoomId === undefined) ||
         !('documentClock' in data) ||
         typeof data.documentClock !== 'number' ||
         !Number.isSafeInteger(data.documentClock) ||
-        data.documentClock < savedClock ||
         !('sequence' in data) ||
         typeof data.sequence !== 'number' ||
         !Number.isSafeInteger(data.sequence) ||
         data.sequence < (sequence ?? 0)
       )
         return;
+      const firstRoom = roomId === undefined && nextRoomId !== undefined;
+      if (nextRoomId !== undefined && roomId !== nextRoomId) {
+        // An acknowledgement from the previous room cannot be covered by a reused clock.
+        lostOnRestart ||= acknowledgedClock > savedClock;
+        acknowledgedClock = -1;
+        savedClock = -1;
+        roomId = nextRoomId;
+      }
+      if (data.documentClock < savedClock) return;
       savedClock = data.documentClock;
-      sequence = data.sequence;
-      coverPushes();
+      if (!firstRoom) sequence = data.sequence;
+      if (!unsaved()) lost = false;
       publish();
     },
     disconnected() {
-      lost ||= queued || pending.size > 0;
       // The SDK may replay outstanding diffs with new client clocks after reconnect.
-      queued = lost;
+      queued ||= pending.size > 0;
       pending.clear();
+      lost ||= unsaved();
       publish();
     },
-    lostEdits: () => lost,
+    lostEdits: () => lost || lostOnRestart,
   };
 }

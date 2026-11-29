@@ -77,6 +77,26 @@ function actor(actorId) {
 }
 
 const geo = (page) => page.locator('[data-shape-type="geo"]');
+const saveStatus = (page) => page.getByLabel('Connection and save status');
+const shapeIds = (page) =>
+  geo(page).evaluateAll((elements) => elements.map((element) => element.dataset.shapeId).sort());
+const lostEdits = (page) =>
+  page.getByText('Connection lost before some edits were confirmed.', { exact: false });
+
+function watchBoardPushes(page) {
+  const state = { documentClock: -1 };
+  page.on('websocket', (socket) => {
+    socket.on('framereceived', ({ payload }) => {
+      if (typeof payload !== 'string' || !payload.startsWith('{')) return;
+      const frame = JSON.parse(payload);
+      if (frame.type === 'connect') state.documentClock = frame.serverClock;
+      for (const event of frame.type === 'data' ? frame.data : [frame]) {
+        if (event.type === 'push_result') state.documentClock = event.serverClock;
+      }
+    });
+  });
+  return state;
+}
 
 async function draw(page, x, y) {
   await page.keyboard.press('r');
@@ -192,6 +212,11 @@ describeBrowser(skipReason ?? 'Live board canvas on PostgreSQL', () => {
       );
       const agentCommit = Promise.withResolvers();
       const imageCommit = Promise.withResolvers();
+      const finishBrokenCommit = Promise.withResolvers();
+      const reconnectSecond = Promise.withResolvers();
+      const injectedFailure = new Error('Board fixture failed to commit.');
+      let failCollaboratorCommit = false;
+      let holdCollaboratorTicket = false;
       let holdImageCommit = false;
       let imageCommitStarted = false;
       const board = createBoardEngine(
@@ -201,6 +226,10 @@ describeBrowser(skipReason ?? 'Live board canvas on PostgreSQL', () => {
             ...grouping,
             async recordUpdate(tx, update) {
               if (update.actorId === 'agent') await agentCommit.promise;
+              if (update.actorId === 'collaborator' && failCollaboratorCommit) {
+                await finishBrokenCommit.promise;
+                throw injectedFailure;
+              }
               if (update.actorId === 'owner' && holdImageCommit) {
                 const stored = await tx.readState(artifactId);
                 if (
@@ -276,19 +305,24 @@ describeBrowser(skipReason ?? 'Live board canvas on PostgreSQL', () => {
       const [chrome, safari] = browsers;
       const owner = async (browser, name) => {
         const page = await browser.newPage({ viewport: { width: 1100, height: 760 } });
-        await page.route('**/api/v1/live/**', (route) =>
-          route.continue({
+        const pushes = watchBoardPushes(page);
+        await page.route('**/api/v1/live/**', async (route) => {
+          if (
+            name === 'collaborator' &&
+            holdCollaboratorTicket &&
+            route.request().url().endsWith('/tickets')
+          )
+            await reconnectSecond.promise;
+          await route.continue({
             headers: { ...route.request().headers(), authorization: name },
-          }),
-        );
+          });
+        });
         await page.goto(`${origin}/app/board-test`);
         await browserExpect(page.locator('.tl-canvas')).toBeVisible();
-        return page;
+        return { page, pushes };
       };
-      const [first, second] = await Promise.all([
-        owner(chrome, 'owner'),
-        owner(safari, 'collaborator'),
-      ]);
+      const [{ page: first, pushes: firstPushes }, { page: second, pushes: secondPushes }] =
+        await Promise.all([owner(chrome, 'owner'), owner(safari, 'collaborator')]);
       const visitor = await safari.newPage({ viewport: { width: 1100, height: 760 } });
       await visitor.goto(`${origin}/app/board-test?share=${selector}`);
       await browserExpect(visitor.locator('.tl-canvas')).toBeVisible();
@@ -426,6 +460,52 @@ describeBrowser(skipReason ?? 'Live board canvas on PostgreSQL', () => {
       await browserExpect(disabled.locator('.tl-canvas')).toHaveCount(0);
       await disabled.screenshot({ path: join(screenshots, 'disabled.png') });
       expect(errors).toEqual([]);
+
+      try {
+        await browserExpect(saveStatus(second)).toHaveText('Saved');
+        const originalClock = secondPushes.documentClock;
+        const originalShapes = await shapeIds(second);
+        await Promise.all([first, second].map((page) => page.keyboard.press('Minus')));
+        failCollaboratorCommit = true;
+        holdCollaboratorTicket = true;
+        await draw(second, 710, 360);
+        await browserExpect(geo(first)).toHaveCount(originalShapes.length + 1);
+        await browserExpect.poll(() => secondPushes.documentClock).toBeGreaterThan(originalClock);
+        const lostClock = secondPushes.documentClock;
+        const lostShape = (await shapeIds(second)).find((id) => !originalShapes.includes(id));
+        expect(lostShape).toBeDefined();
+        await browserExpect(saveStatus(second)).toHaveText('Saving…');
+        finishBrokenCommit.resolve();
+        await browserExpect.poll(() => errors).toContain(injectedFailure);
+        await browserExpect.poll(() => shapeIds(first)).toEqual(originalShapes);
+
+        for (let index = 0; index < 4 && firstPushes.documentClock < lostClock; index += 1) {
+          await draw(first, 720 + index * 30, 220 + index * 45);
+          await browserExpect(saveStatus(first)).toHaveText('Saved');
+        }
+        expect(firstPushes.documentClock).toBeGreaterThanOrEqual(lostClock);
+        const replacement = await shapeIds(first);
+        expect(replacement).not.toContain(lostShape);
+        reconnectSecond.resolve();
+        await browserExpect.poll(() => shapeIds(second)).toEqual(replacement);
+        await browserExpect(lostEdits(first)).toHaveCount(0);
+        await browserExpect(lostEdits(second)).toBeVisible();
+        await draw(second, 390, 470);
+        await browserExpect(geo(first)).toHaveCount(replacement.length + 1);
+        await browserExpect.poll(() => shapeIds(first)).toEqual(await shapeIds(second));
+        await browserExpect(saveStatus(second)).toHaveText('Saved');
+        await browserExpect(lostEdits(second)).toBeVisible();
+        const committed = await repositories.readState(artifactId);
+        const durableShapes = decodeBoardSnapshot(committed.state.state)
+          .documents.map(({ state }) => state)
+          .filter((record) => record.typeName === 'shape' && record.type === 'geo')
+          .map(({ id }) => id)
+          .sort();
+        expect(await shapeIds(second)).toEqual(durableShapes);
+      } finally {
+        finishBrokenCommit.resolve();
+        reconnectSecond.resolve();
+      }
     } finally {
       await Promise.all(browsers.map((browser) => browser.close()));
       await disabledApp?.close();
