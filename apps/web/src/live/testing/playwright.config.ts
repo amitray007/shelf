@@ -12,7 +12,7 @@ export default defineConfig({
     { name: 'webkit', use: { ...devices['Desktop Safari'] } },
   ],
   webServer: {
-    command: `${process.env.SHELF_BROWSER_PREBUILT === '1' ? '' : 'pnpm build && '}pnpm exec vite --port 43876 --strictPort`,
+    command: `${process.env.SHELF_BROWSER_PREBUILT === '1' ? '' : 'pnpm build && '}pnpm exec vite build --config src/live/testing/vite.config.mjs && pnpm exec vite preview --port 43876 --strictPort`,
     cwd: fileURLToPath(new URL('../../../', import.meta.url)),
     url: baseURL,
     reuseExistingServer: false,
