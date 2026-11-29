@@ -99,10 +99,14 @@ async function withShelf(
     await server.start();
     await prove(origin, token, databaseUrl.href);
   } finally {
-    await server?.close();
-    await admin.query(`drop database if exists ${database} with (force)`);
-    await admin.end();
-    await rm(root, { recursive: true, force: true });
+    try {
+      await server?.close();
+      // Let PostgreSQL finish closing pooled sockets before dropping the database.
+      await admin.query(`drop database if exists ${database}`);
+    } finally {
+      await admin.end();
+      await rm(root, { recursive: true, force: true });
+    }
   }
 }
 
