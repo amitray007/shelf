@@ -39,6 +39,8 @@ export function decodeYjsTicket(frame: LiveFirstMessage): LiveTicketProof | unde
   }
 }
 
+export const EMPTY_YJS_UPDATE = Uint8Array.of(0, 0);
+
 export function isEmptyYjsUpdate(update: Uint8Array): boolean {
   return update.byteLength === 2 && update[0] === 0 && update[1] === 0;
 }
