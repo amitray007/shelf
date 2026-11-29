@@ -200,7 +200,12 @@ function createShape(
   } as TLShape);
 }
 
-function updateShape(tx: Transaction, { shapeId: id, shape }: ShapeInput): void {
+function updateShape(
+  tx: Transaction,
+  { shapeId: id, shape }: ShapeInput,
+  index: ReturnType<typeof createBoardIndex>,
+  plannedIndex?: TLShape['index'],
+): void {
   const existing = requireShape(tx, shapeId(id));
   if (shape.type !== undefined && shape.type !== existing.type) throw invalidShape();
   if (
@@ -209,11 +214,17 @@ function updateShape(tx: Transaction, { shapeId: id, shape }: ShapeInput): void 
   ) {
     throw invalidShape();
   }
+  const parentId = shape.parentId === undefined ? existing.parentId : shape.parentId;
+  if (typeof parentId !== 'string') throw invalidShape();
+  const moved = parentId !== existing.parentId;
   putShape(tx, {
     ...existing,
     ...shape,
     id: existing.id,
     typeName: 'shape',
+    ...(shape.index === undefined && moved
+      ? { index: index.nextIndex(parentId as TLShape['parentId'], plannedIndex) }
+      : {}),
     props: { ...existing.props, ...shape.props },
   } as TLShape);
 }
@@ -311,7 +322,7 @@ function applyOperations(
         for (const shape of operation.shapes) createShape(tx, shape, index, plannedIndex);
         break;
       case 'updateShapes':
-        for (const shape of operation.shapes) updateShape(tx, shape);
+        for (const shape of operation.shapes) updateShape(tx, shape, index, plannedIndex);
         break;
       case 'deleteShapes':
         if (move !== undefined) {

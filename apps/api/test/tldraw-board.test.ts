@@ -106,6 +106,44 @@ it('scans siblings once when planning and staging a 500-shape agent edit', () =>
   expect(new Set(indexes).size).toBe(500);
 });
 
+it('appends reparented shapes without overwriting explicit indexes', () => {
+  const snapshot = decodeBoardSnapshot(emptyBoardSnapshot());
+  const storage = new InMemorySyncStorage<TLRecord>({ snapshot });
+  const steps = boardAgentSteps([
+    {
+      op: 'createShapes',
+      shapes: [
+        { shapeId: 'parent', shape: { type: 'group', props: {} } },
+        {
+          shapeId: 'sibling',
+          shape: { type: 'group', props: {}, parentId: 'shape:parent', index: 'a1' },
+        },
+        { shapeId: 'moved', shape: { type: 'group', props: {}, index: 'a1' } },
+        { shapeId: 'explicit', shape: { type: 'group', props: {} } },
+      ],
+    },
+    {
+      op: 'updateShapes',
+      shapes: [
+        { shapeId: 'moved', shape: { parentId: 'shape:parent' } },
+        { shapeId: 'explicit', shape: { parentId: 'shape:parent', index: 'a4' } },
+        { shapeId: 'moved', shape: { parentId: 'shape:parent', x: 10 } },
+      ],
+    },
+  ]);
+  stageBoardAgentBatch(storage, steps, planBoardAgentSteps(snapshot, steps));
+  const shapes = storage.transaction((tx) => [
+    tx.get('shape:sibling'),
+    tx.get('shape:moved'),
+    tx.get('shape:explicit'),
+  ]).result;
+  expect(shapes).toMatchObject([
+    { parentId: 'shape:parent', index: 'a1' },
+    { parentId: 'shape:parent', index: 'a2', x: 10 },
+    { parentId: 'shape:parent', index: 'a4' },
+  ]);
+});
+
 it('indexes children and bindings once per transaction for a multi-target agent delete', () => {
   const snapshot = decodeBoardSnapshot(emptyBoardSnapshot());
   const storage = new InMemorySyncStorage<TLRecord>({ snapshot });

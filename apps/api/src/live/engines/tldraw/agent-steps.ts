@@ -65,12 +65,20 @@ function stageBoardAgentStep(
       ? shapeId(shape.shapeId)
       : undefined;
   const created = operation?.op === 'createShapes' ? operation.shapes[0] : undefined;
+  const previous = reordered === undefined ? undefined : tx.get(reordered);
+  const reparented =
+    shape?.shape.index === undefined &&
+    shape?.shape.parentId !== undefined &&
+    isShape(previous) &&
+    shape.shape.parentId !== previous.parentId;
   const autoIndexed =
     operation?.op === 'connect'
       ? shapeId(operation.connectorId)
       : created !== undefined && created.shape.index === undefined
         ? shapeId(created.shapeId)
-        : undefined;
+        : reparented
+          ? reordered
+          : undefined;
   let allocatedIndex: TLShape['index'] | undefined;
   const targets = new Map<string, unknown>();
   function observe(id: string): TLRecord | undefined {
