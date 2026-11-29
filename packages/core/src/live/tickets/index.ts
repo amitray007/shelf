@@ -89,7 +89,7 @@ export function createLiveTicketService(options: {
         claims: Object.freeze({ ...claims, authority: Object.freeze({ ...claims.authority }) }),
         expiresAt,
       });
-      return { ticket, expiresAt: new Date(expiresAt).toISOString() };
+      return { ticket, expiresAt: new Date(expiresAt).toISOString(), epoch: claims.epoch };
     },
     consume({ ticket, artifactId, engine }) {
       const entry = tickets.get(ticket);
