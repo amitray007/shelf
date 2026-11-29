@@ -9,6 +9,7 @@ import { fileURLToPath } from 'node:url';
 import { HocuspocusProviderWebsocket } from '@hocuspocus/provider';
 import { MessageType } from '@hocuspocus/server';
 import {
+  createLiveGroupingService,
   createLiveInitialSeal,
   createLiveRestoreService,
   createLiveSealer,
@@ -148,11 +149,14 @@ describePostgres('Yjs gateway with committed PostgreSQL state', () => {
     await admin.end();
   });
 
-  async function artifact(liveType: 'doc' | 'sheet' | 'data' | 'slides' = 'doc') {
+  async function artifact(
+    liveType: 'doc' | 'sheet' | 'data' | 'slides' = 'doc',
+    installationId = 'installation',
+  ) {
     const artifactId = `art_${randomBytes(16).toString('base64url')}`;
     await sql.query(
-      "insert into shelf_artifacts (artifact_id, kind, name, workspace_id, installation_id) values ($1, 'live', 'Example', 'workspace', 'installation')",
-      [artifactId],
+      "insert into shelf_artifacts (artifact_id, kind, name, workspace_id, installation_id) values ($1, 'live', 'Example', 'workspace', $2)",
+      [artifactId, installationId],
     );
     const state = new Y.Doc();
     if (liveType === 'sheet') initializeSheet(state, 2, 2);
@@ -238,6 +242,123 @@ describePostgres('Yjs gateway with committed PostgreSQL state', () => {
         await sendRawWrite(client, messageYjsUpdate, richTextUpdate('slides', paragraph)),
       ).toBe(-1);
       expect((await repos.readState(artifactId))?.state.committedSequence).toBe(0);
+    },
+  );
+
+  it.each([
+    { type: 'doc', frozen: false },
+    { type: 'slides', frozen: false },
+    { type: 'slides', frozen: true },
+  ] as const)(
+    'repairs a committed oversized $type group after startup (frozen=$frozen)',
+    async ({ type, frozen }) => {
+      const installationId = `oversized-${type}-${frozen}`;
+      const artifactId = await artifact(type, installationId);
+      const key = { artifactId, epoch: 1 };
+      const root = await mkdtemp(join(tmpdir(), 'shelf-live-repair-'));
+      cleanup.push(() => rm(root, { recursive: true, force: true }));
+      const storage = new LocalContentStorage({ root });
+      const options = { source: yjsSnapshotSource, contentStore: storage, contentReader: storage };
+      const initial = await createLiveInitialSeal(repos, options).sealInitial({
+        artifactId,
+        workspaceId: 'workspace',
+        liveType: type,
+        actorId: 'owner',
+        title: 'Legacy tree',
+        description: 'Repair fixture',
+      });
+      const legacy = new Y.Doc();
+      cleanup.push(() => legacy.destroy());
+      const fragment = legacy.getXmlFragment('default');
+      Y.applyUpdate(legacy, richTextUpdate(type, new Y.XmlElement('paragraph')));
+      const paragraph = (
+        type === 'slides' ? (fragment.get(0) as Y.XmlElement).get(0) : fragment.get(0)
+      ) as Y.XmlElement;
+      paragraph.setAttribute('id', Array.from({ length: 100_001 }, () => 0) as unknown as string);
+
+      // Seed journal entries acknowledged by an older server, bypassing current admission limits.
+      const seed = (actorId: string, value: Uint8Array) =>
+        repos.transaction(artifactId, async (tx) => {
+          const at = new Date();
+          const groupId = randomBytes(8).toString('hex');
+          const sequence = await tx.append({ ...key, actorId, update: value });
+          await tx.openGroup({ ...key, groupId, openedAt: at });
+          await tx.recordStep({
+            ...key,
+            groupId,
+            stepId: randomBytes(8).toString('hex'),
+            actorId,
+            startedAt: at,
+            endedAt: at,
+            firstSequence: sequence,
+          });
+          return tx.extendGroup({ ...key, groupId, lastEditAt: at, throughSequence: sequence });
+        });
+      const oversized = await seed('legacy-writer', Y.encodeStateAsUpdate(legacy));
+      if (frozen) {
+        await repos.freezeGroup(oversized, []);
+        await seed('later-writer', richTextUpdate(type, new Y.XmlElement('paragraph')));
+      }
+
+      const errors: unknown[] = [];
+      const grouping = createLiveGroupingService({
+        repositories: repos,
+        sealer: createLiveSealer(options),
+        now: () => new Date(),
+        schedule: () => () => undefined,
+        onError: (error) => errors.push(error),
+      });
+      cleanup.push(() => grouping.close());
+      await expect(grouping.sweepOrphans(installationId)).resolves.toEqual([]);
+      expect(errors).toHaveLength(1);
+      const gateway = await open(undefined, { grouping });
+      const invalid = await connect(gateway, { artifactId });
+      expect(
+        await sendRawWrite(
+          invalid,
+          messageYjsUpdate,
+          richTextUpdate(type, new Y.XmlElement('paragraph')),
+        ),
+      ).toBe(-1);
+      expect((await repos.readState(artifactId))?.state.committedSequence).toBe(frozen ? 2 : 1);
+
+      const writer = await connect(gateway, { artifactId, actorId: 'repairer' });
+      const before = Y.encodeStateVector(legacy);
+      paragraph.removeAttribute('id');
+      const text = new Y.XmlText();
+      text.insert(0, 'repaired tree');
+      paragraph.push([text]);
+      expect(
+        await sendRawWrite(writer, messageYjsUpdate, Y.encodeStateAsUpdate(legacy, before)),
+      ).toBe(1);
+      const repaired = await grouping.checkpoint(key);
+      expect(repaired).toEqual(expect.any(String));
+      const snapshot = await repos.readLiveSnapshot(artifactId, repaired ?? '');
+      expect(
+        snapshot?.steps?.map(({ actorId, firstSequence }) => [actorId, firstSequence]),
+      ).toEqual(
+        frozen
+          ? [
+              ['legacy-writer', 1],
+              ['later-writer', 2],
+              ['repairer', 3],
+            ]
+          : [
+              ['legacy-writer', 1],
+              ['repairer', 2],
+            ],
+      );
+      expect(await repos.readLiveSnapshot(artifactId, initial.revisionId)).toBeDefined();
+      expect(
+        await sendRawWrite(
+          writer,
+          messageYjsUpdate,
+          richTextUpdate(type, new Y.XmlElement('paragraph')),
+        ),
+      ).toBe(1);
+      const next = await grouping.checkpoint(key);
+      expect(next).toEqual(expect.any(String));
+      expect(next).not.toBe(repaired);
     },
   );
 

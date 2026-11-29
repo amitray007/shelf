@@ -1,7 +1,7 @@
 import { randomUUID } from 'node:crypto';
 
 import { ShelfCoreError } from '../../errors.js';
-import type { LiveEpoch, LiveGroup, LiveRepositories } from '../model.js';
+import type { LiveEpoch, LiveGroup, LiveGroupBoundary, LiveRepositories } from '../model.js';
 import type { LiveSealer } from '../sealing/service.js';
 
 export interface CommittedLiveUpdate extends LiveEpoch {
@@ -31,8 +31,12 @@ export interface LiveGroupingService extends LiveUpdateSink {
   /** Use inside the same transaction as the engine update. Notify the sink after commit. */
   recordUpdate(repositories: LiveRepositories, update: CommittedLiveUpdate): Promise<void>;
   checkpoint(input: LiveEpoch): Promise<string | null>;
-  sealBeforeTrash(repositories: LiveRepositories, artifactId: string): Promise<void>;
-  sealAfterRecovery(input: LiveEpoch): Promise<void>;
+  sealBeforeTrash(
+    repositories: LiveRepositories,
+    artifactId: string,
+    onRollback: (cleanup: () => Promise<void>) => void,
+  ): Promise<void>;
+  sealAfterRecovery(input: LiveGroupBoundary): Promise<void>;
   /** Gateway port for sealing when the last writer leaves. */
   lastEditorDisconnected(input: LiveEpoch): Promise<string | null>;
   sweepOrphans(installationId: string, options?: { offline?: boolean }): Promise<string[]>;
@@ -76,10 +80,8 @@ export function createLiveGroupingService(
     throw new Error('Live grouping durations must be positive timer-safe integers.');
   }
   const timers = new Map<string, { at: number; cancel(): void }>();
-  const retries = new Map<
-    string,
-    { groupId: string; delay: number; at: number; keepOpen: boolean }
-  >();
+  const retries = new Map<string, { groupId: string; delay: number; at: number }>();
+  const repairs = new Map<string, LiveGroup>();
   const running = new Map<string, Promise<unknown>>();
   const orphaned = new Set<string>();
   let closed = false;
@@ -96,17 +98,28 @@ export function createLiveGroupingService(
     return pending?.groupId === group.groupId ? pending : undefined;
   }
 
-  function reportSealFailure(group: LiveGroup, error: unknown, keepOpen = false): void {
+  function reportSealFailure(group: LiveGroup, error: unknown): void {
     if (closed) return;
     if (artifactMissing(error)) {
       cancelTimer(group.artifactId);
       clearRetry(group);
+      repairs.delete(group.artifactId);
       orphaned.delete(group.artifactId);
       return;
     }
+    if (error instanceof ShelfCoreError && error.code === 'LIVE_STATE_TOO_LARGE') {
+      const repair = repairs.get(group.artifactId);
+      if (
+        repair?.epoch !== group.epoch ||
+        repair.groupId === group.groupId ||
+        (group.throughSequence ?? 0) < (repair.throughSequence ?? 0)
+      )
+        repairs.set(group.artifactId, group);
+      orphaned.delete(group.artifactId);
+    }
     const delay = Math.min((retry(group)?.delay ?? 500) * 2, 60_000);
     const at = now().getTime() + delay;
-    retries.set(group.artifactId, { groupId: group.groupId, delay, at, keepOpen });
+    retries.set(group.artifactId, { groupId: group.groupId, delay, at });
     armTimer(group, at);
     onError(
       orphaned.has(group.artifactId)
@@ -115,26 +128,9 @@ export function createLiveGroupingService(
     );
   }
 
-  async function handleSealFailure(group: LiveGroup, error: unknown): Promise<void> {
-    if (error instanceof ShelfCoreError && error.code === 'LIVE_STATE_TOO_LARGE') {
-      // An older server may have stored a state that needs an edit before it can seal.
-      // Reopen only the newest group so no later boundary or contributor is discarded.
-      try {
-        const reopened = await repositories.transaction(group.artifactId, (transaction) =>
-          transaction.reopenLatestGroup(group),
-        );
-        if (reopened) orphaned.delete(group.artifactId);
-        reportSealFailure(group, error, reopened);
-      } catch (reopenError) {
-        reportSealFailure(group, reopenError);
-      }
-      return;
-    }
-    reportSealFailure(group, error);
-  }
-
   function clearRetry(group: LiveGroup): void {
     if (retry(group) !== undefined) retries.delete(group.artifactId);
+    if (repairs.get(group.artifactId)?.groupId === group.groupId) repairs.delete(group.artifactId);
   }
 
   async function prepareUpdate(
@@ -150,8 +146,13 @@ export function createLiveGroupingService(
   ): Promise<LiveGroup | undefined> {
     assertWritable(update.artifactId);
     const group = await transaction.getOpenGroup(update.artifactId);
+    const repair = repairs.get(update.artifactId);
+    if (repair?.epoch === update.epoch) {
+      if (group?.groupId === repair.groupId) return group;
+      const reopened = await transaction.reopenGroupForRepair(repair);
+      if (reopened !== undefined) return reopened;
+    }
     if (group === undefined || group.epoch !== update.epoch) return;
-    if (retry(group)?.keepOpen === true) return group;
     const lastStep = (await transaction.listSteps(group.groupId)).at(-1);
     const handoff =
       lastStep !== undefined &&
@@ -225,6 +226,7 @@ export function createLiveGroupingService(
     if (group === undefined) {
       cancelTimer(artifactId);
       retries.delete(artifactId);
+      repairs.delete(artifactId);
       orphaned.delete(artifactId);
       return;
     }
@@ -277,6 +279,7 @@ export function createLiveGroupingService(
             (retry(current)?.at ?? (orphaned.has(artifactId) ? 0 : deadline(current)))
         )
           return undefined;
+        attempted = current;
         return sealer.freeze(transaction, current);
       });
       if (group === undefined || now().getTime() < (retry(group)?.at ?? 0)) return;
@@ -284,12 +287,12 @@ export function createLiveGroupingService(
       await sealer.seal(repositories, group, now(), { background: true });
       clearRetry(group);
     } catch (error) {
-      await handleSealFailure(attempted, error);
+      reportSealFailure(attempted, error);
     }
   }
 
   async function sealFrozen(
-    artifactId: string,
+    { artifactId, epoch }: LiveEpoch,
     through: number,
     automatic = false,
   ): Promise<string[]> {
@@ -297,14 +300,14 @@ export function createLiveGroupingService(
     for (;;) {
       if (closed) break;
       const group = await repositories.getFrozenGroup(artifactId);
-      if (group === undefined || (group.throughSequence ?? 0) > through) break;
+      if (group?.epoch !== epoch || (group.throughSequence ?? 0) > through) break;
       if (automatic && now().getTime() < (retry(group)?.at ?? 0)) break;
       try {
         const revision = await sealer.seal(repositories, group, now(), { background: true });
         if (revision !== null) revisions.push(revision);
         clearRetry(group);
       } catch (error) {
-        await handleSealFailure(group, error);
+        reportSealFailure(group, error);
         if (!automatic) throw error;
         break;
       }
@@ -312,43 +315,70 @@ export function createLiveGroupingService(
     return revisions;
   }
 
-  async function freezeOpen(
-    transaction: LiveRepositories,
+  async function freezeCheckpoint(
     input: LiveEpoch,
-    respectRetry = false,
-  ): Promise<void> {
-    const open = await transaction.getOpenGroup(input.artifactId);
-    if (open?.epoch === input.epoch && (!respectRetry || retry(open) === undefined))
-      await sealer.freeze(transaction, open);
+    automatic: boolean,
+    through?: number,
+    fallback?: LiveGroup,
+  ): Promise<number | undefined> {
+    let attempted = fallback;
+    try {
+      return await repositories.transaction(input.artifactId, async (transaction) => {
+        if ((await transaction.getSettings(input.artifactId))?.epoch !== input.epoch) return;
+        const open = await transaction.getOpenGroup(input.artifactId);
+        if (
+          open?.epoch === input.epoch &&
+          (open.throughSequence ?? 0) <= (through ?? Number.MAX_SAFE_INTEGER) &&
+          (!automatic || retry(open) === undefined)
+        ) {
+          attempted = open;
+          await sealer.freeze(transaction, open);
+        } else if (through !== undefined) {
+          const frozen = await transaction.getFrozenGroup(input.artifactId);
+          if (frozen?.epoch !== input.epoch || (frozen.throughSequence ?? 0) > through) return;
+        }
+        return through ?? transaction.lastGroupedSequence(input);
+      });
+    } catch (error) {
+      if (attempted !== undefined) reportSealFailure(attempted, error);
+      throw error;
+    }
   }
 
-  async function checkpoint(input: LiveEpoch, automatic = false): Promise<string | null> {
+  async function checkpoint(
+    input: LiveEpoch,
+    automatic = false,
+    boundary?: number,
+  ): Promise<string | null> {
     const { artifactId } = input;
     if (closed) return null;
-    const through = await repositories.transaction(artifactId, async (transaction) => {
-      if ((await transaction.getSettings(artifactId))?.epoch !== input.epoch) return undefined;
-      await freezeOpen(transaction, input, automatic);
-      return transaction.lastGroupedSequence(input);
-    });
+    const through = await freezeCheckpoint(input, automatic, boundary);
     if (through === undefined) return null;
     return run(
       artifactId,
-      async () => (await sealFrozen(artifactId, through, automatic)).at(-1) ?? null,
+      async () => (await sealFrozen(input, through, automatic)).at(-1) ?? null,
     );
   }
 
   async function sealInTransaction(
     transaction: LiveRepositories,
     input: LiveEpoch,
+    written?: string[],
   ): Promise<string[]> {
-    await freezeOpen(transaction, input);
+    const open = await transaction.getOpenGroup(input.artifactId);
+    if (open?.epoch === input.epoch) await sealer.freeze(transaction, open);
     const revisions: string[] = [];
     for (
       let group = await transaction.getFrozenGroup(input.artifactId);
       group;
       group = await transaction.getFrozenGroup(input.artifactId)
     ) {
-      const revision = await sealer.seal(transaction, group, now());
+      const revision = await sealer.seal(
+        transaction,
+        group,
+        now(),
+        written === undefined ? undefined : { written },
+      );
       if (revision !== null) revisions.push(revision);
     }
     return revisions;
@@ -360,15 +390,16 @@ export function createLiveGroupingService(
     recordUpdate,
     onCommittedUpdate: ({ artifactId }) => armNext(artifactId),
     checkpoint,
-    async sealBeforeTrash(transaction, artifactId) {
+    async sealBeforeTrash(transaction, artifactId, onRollback) {
       const settings = await transaction.getSettings(artifactId);
-      if (settings !== undefined) await sealInTransaction(transaction, settings);
+      if (settings === undefined) return;
+      const written: string[] = [];
+      onRollback(() => sealer.discardWritten(written));
+      await sealInTransaction(transaction, settings, written);
     },
     async sealAfterRecovery(input) {
-      cancelTimer(input.artifactId);
-      retries.delete(input.artifactId);
       try {
-        await checkpoint(input, true);
+        await checkpoint(input, true, input.throughSequence);
       } catch (error) {
         if (artifactMissing(error)) return;
         await armNext(input.artifactId).catch(onError);
@@ -394,16 +425,13 @@ export function createLiveGroupingService(
         }
         orphaned.add(group.artifactId);
         try {
-          await repositories.transaction(group.artifactId, (transaction) =>
-            freezeOpen(transaction, group),
-          );
-          revisions.push(
-            ...(await run(group.artifactId, () =>
-              sealFrozen(group.artifactId, Number.MAX_SAFE_INTEGER, true),
-            )),
-          );
-        } catch (error) {
-          reportSealFailure(group, error);
+          await run(group.artifactId, async () => {
+            revisions.push(...(await sealFrozen(group, Number.MAX_SAFE_INTEGER, true)));
+            if (await repositories.getFrozenGroup(group.artifactId)) return;
+            const through = await freezeCheckpoint(group, true, undefined, group);
+            if (through !== undefined) revisions.push(...(await sealFrozen(group, through, true)));
+          });
+        } catch {
           await armNext(group.artifactId);
         }
       }
@@ -412,6 +440,7 @@ export function createLiveGroupingService(
     close() {
       closed = true;
       retries.clear();
+      repairs.clear();
       for (const artifactId of timers.keys()) cancelTimer(artifactId);
     },
     async drain() {

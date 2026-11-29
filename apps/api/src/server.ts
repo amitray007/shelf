@@ -10,6 +10,7 @@ import {
   createLiveGroupingService,
   createLiveRestoreService,
   createLiveSealer,
+  type LiveArtifactLifecycleHooks,
   type LiveGroupingOptions,
   type LiveInitialSeal,
 } from '@shelf/core';
@@ -66,6 +67,7 @@ interface CommentAbuseCleanupScheduler {
 
 export interface ArtifactRetentionCleanupSchedulerOptions extends CommentAbuseCleanupSchedulerOptions {
   onTrash?: () => void;
+  liveSeal?: LiveArtifactLifecycleHooks['beforeTrash'];
   cleanupLiveHistory?: ShelfPersistence['cleanupLiveHistory'];
 }
 
@@ -87,7 +89,11 @@ export function createArtifactRetentionCleanupScheduler(
     running = (async () => {
       try {
         for (let batch = 0; batch < ARTIFACT_RETENTION_CLEANUP_MAX_BATCHES; batch += 1) {
-          const count = await persistence.revisionRepository.trashDueArtifacts(now(), batchSize);
+          const count = await persistence.revisionRepository.trashDueArtifacts(
+            now(),
+            batchSize,
+            options.liveSeal,
+          );
           if (count > 0) options.onTrash?.();
           if (count < batchSize) break;
         }
@@ -238,6 +244,7 @@ export async function createShelfServer(
       onError: reportError,
       options: { ...config.liveGrouping, ...live?.grouping },
     });
+    const beforeTrash = { seal: grouping.sealBeforeTrash, onError: reportError };
     const yjs = createYjsEngine({
       repositories,
       updates: grouping,
@@ -346,11 +353,10 @@ export async function createShelfServer(
         onSlotPushed: yjs.slotPushed,
         checkpoint: grouping.checkpoint,
         lifecycle: {
-          beforeTrash: { seal: grouping.sealBeforeTrash, onError: reportError },
-          async afterRecovery(artifactId) {
+          beforeTrash,
+          async afterRecovery(boundary) {
             try {
-              const settings = await repositories.getSettings(artifactId);
-              if (settings !== undefined) await grouping.sealAfterRecovery(settings);
+              await grouping.sealAfterRecovery(boundary);
             } catch (error) {
               reportError(error);
             }
@@ -415,6 +421,7 @@ export async function createShelfServer(
     const retentionCleanup = createArtifactRetentionCleanupScheduler(persistence, shelfApp.log, {
       ...config.artifactRetentionCleanup,
       cleanupLiveHistory: persistence.cleanupLiveHistory,
+      liveSeal: beforeTrash,
       onTrash: () => liveRevocationsFor(shelfApp).publish({ kind: 'artifacts-changed' }),
     });
 

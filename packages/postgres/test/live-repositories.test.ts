@@ -123,11 +123,12 @@ describePostgres('live repositories', () => {
   ) {
     const stored = new Map<string, Buffer>();
     const prefix = randomBytes(8).toString('hex');
+    let nextObject = 0;
     const storage: ContentStore & ContentReader = {
       async stage(content) {
         const chunks: Uint8Array[] = [];
         for await (const chunk of content) chunks.push(chunk);
-        const stageId = `sealed-${prefix}-${stored.size}`;
+        const stageId = `sealed-${prefix}-${nextObject++}`;
         stored.set(stageId, Buffer.concat(chunks));
         return { stageId };
       },
@@ -143,6 +144,9 @@ describePostgres('live repositories', () => {
             .digest('hex')}`,
         ).toBe(descriptor.contentHash);
         return { ...descriptor, contentId: stageId };
+      },
+      async deleteSealed(contentId) {
+        stored.delete(contentId);
       },
       async *read({ contentId }) {
         const bytes = stored.get(contentId);
@@ -358,8 +362,8 @@ describePostgres('live repositories', () => {
       code: 'LIVE_STATE_TOO_LARGE',
     });
     expect(errors).toHaveLength(1);
-    expect(await repos.getOpenGroup(key.artifactId)).toMatchObject({ throughSequence: 1 });
-    expect(await repos.getFrozenGroup(key.artifactId)).toBeUndefined();
+    expect(await repos.getOpenGroup(key.artifactId)).toBeUndefined();
+    expect(await repos.getFrozenGroup(key.artifactId)).toMatchObject({ throughSequence: 1 });
     await expect(live.append(key, 15, 'repairer', 'repaired')).resolves.toBe(2);
     await expect(live.grouping.checkpoint(key)).resolves.toEqual(expect.any(String));
     expect(
@@ -494,12 +498,7 @@ describePostgres('live repositories', () => {
         expect((await retention()).auto_trash_at).toEqual(new Date(from.getTime() + 60 * day));
       }
       await expectDeadline((await retention()).created_at);
-      await repos.append({
-        artifactId,
-        epoch: 1,
-        actorId: 'retention-owner',
-        update: Buffer.from('edited'),
-      });
+      await live.append({ artifactId, epoch: 1 }, 0, 'retention-owner', 'edited');
       await expectDeadline((await retention()).updated_at);
       const slot = { artifactId, slotName: 'data', mode: 'replace', schema: {} } as const;
       await repos.declareSlot(slot);
@@ -570,13 +569,64 @@ describePostgres('live repositories', () => {
           await expect(revisions.findTrashedArtifact(artifactId)).resolves.toBeUndefined();
         }
         await expect(
-          revisions.trashDueArtifacts(new Date(revoked.getTime() + 60 * day), 100),
+          revisions.trashDueArtifacts(new Date(revoked.getTime() + 60 * day), 100, {
+            seal: live.grouping.sealBeforeTrash,
+            onError(error) {
+              throw error;
+            },
+          }),
         ).resolves.toBe(1);
         await expect(revisions.findTrashedArtifact(artifactId)).resolves.toMatchObject({
           reason: 'retention',
         });
+        expect(await history(artifactId)).toHaveLength(2);
       });
     });
+  });
+
+  it('cleans up sealed objects when a later Trash seal rolls back the savepoint', async () => {
+    const installationId = 'trash-seal-installation';
+    const key = await initialize('trash-seal-rollback', 'doc', installationId);
+    const actorId = 'trash-seal-owner';
+    await sql`
+      insert into shelf_actors (actor_id, installation_id, actor_kind, actor_name, created_at)
+      values (${actorId}, ${installationId}, 'service', 'Trash owner', now())
+    `.execute(database);
+    let remaining = Number.POSITIVE_INFINITY;
+    const live = lifecycle({
+      async beforeSnapshot() {
+        if (--remaining === 0) throw new Error('Second group failed.');
+      },
+    });
+    await live.append(key, 0, actorId, 'original');
+    await live.grouping.checkpoint(key);
+    const priorContents = [...live.stored.keys()];
+    await live.append(key, 1, actorId, 'first pending group');
+    const first = await repos.getOpenGroup(key.artifactId);
+    if (first === undefined) throw new Error('Missing pending group.');
+    await repos.transaction(key.artifactId, (tx) => live.sealer.freeze(tx, first));
+    await live.append(key, 2, actorId, 'second pending group');
+    remaining = 2;
+    const errors: unknown[] = [];
+    const revisions = new PostgresRevisionRepository(database);
+    await expect(
+      revisions.deleteArtifact({
+        ...key,
+        workspaceId: 'workspace',
+        installationId,
+        actorId,
+        deletedAt: '2026-11-30T00:00:00.000Z',
+        recoverableUntil: '2026-12-30T00:00:00.000Z',
+        reason: 'manual',
+        liveSeal: { seal: live.grouping.sealBeforeTrash, onError: (error) => errors.push(error) },
+      }),
+    ).resolves.toMatchObject({ status: 'deleted' });
+    expect(errors).toEqual([new Error('Second group failed.')]);
+    expect(await history(key.artifactId)).toHaveLength(1);
+    expect(await repos.listOpenGroups(installationId, { includeTrashed: true })).toEqual(
+      expect.arrayContaining([expect.objectContaining({ groupId: first.groupId, sealedAt: null })]),
+    );
+    expect([...live.stored.keys()]).toEqual(priorContents);
   });
 
   it('seals at the maximum window, and skips a checkpoint with unchanged canonical content', async () => {
@@ -784,6 +834,97 @@ describePostgres('live repositories', () => {
       { source_revision_id: null },
       { source_revision_id: revisionId },
     ]);
+  });
+
+  it('bounds restore under repeated committed edits and preserves each edit', async () => {
+    const key = await initialize('restore-under-edits');
+    let editCount = 0;
+    let editing = false;
+    const live = lifecycle({
+      async beforeSnapshot() {
+        if (editing && editCount < 4) {
+          editCount += 1;
+          const edit = { ...key, actorId: 'editor', at: live.now() };
+          const sequence = await repos.transaction(key.artifactId, async (tx) => {
+            const committed = await tx.append({
+              ...edit,
+              update: Buffer.from(`concurrent ${editCount}`),
+            });
+            await live.grouping.recordUpdate(tx, { ...edit, sequence: committed });
+            return committed;
+          });
+          await live.grouping.onCommittedUpdate({ ...edit, sequence });
+        }
+      },
+    });
+    await live.append(key, 0, 'owner', 'source');
+    const revisionId = await live.grouping.checkpoint(key);
+    if (revisionId === null) throw new Error('Missing source revision.');
+    await live.append(key, 1, 'editor', 'before restore');
+    const events: number[] = [];
+    const restore = createLiveRestoreService({
+      ...live,
+      repositories: repos,
+      onEpochChanged: ({ epoch }) => events.push(epoch),
+    });
+    const request = { ...key, revisionId, actorId: 'owner', idempotencyKey: 'bounded' };
+    editing = true;
+    await expect(restore.restore(request)).rejects.toMatchObject({
+      code: 'LIVE_EDIT_CONFLICT',
+      retryable: true,
+    });
+    expect(editCount).toBe(3);
+    expect(events).toEqual([]);
+    expect((await repos.readState(key.artifactId))?.state).toMatchObject({
+      epoch: 1,
+      committedSequence: 5,
+    });
+    editing = false;
+    await expect(restore.restore(request)).resolves.toMatchObject({ epoch: 2, replayed: false });
+    expect(events).toEqual([2]);
+    const revisions = await history(key.artifactId);
+    expect(revisions).toHaveLength(6);
+    expect(revisions.at(-1)?.source_revision_id).toBe(revisionId);
+  });
+
+  it('rolls back an aborted restore at the epoch commit boundary', async () => {
+    const key = await initialize('restore-abort');
+    const live = lifecycle();
+    await live.append(key, 0, 'owner', 'source');
+    const revisionId = await live.grouping.checkpoint(key);
+    if (revisionId === null) throw new Error('Missing source revision.');
+    const controller = new AbortController();
+    const restore = createLiveRestoreService({
+      ...live,
+      repositories: {
+        ...repos,
+        transaction: (artifactId, work) =>
+          repos.transaction(artifactId, (tx) =>
+            work({
+              ...tx,
+              async recordRestore(...args) {
+                await tx.recordRestore(...args);
+                controller.abort();
+              },
+            }),
+          ),
+      },
+      onEpochChanged: () => expect.unreachable('Cancelled restore emitted a reconnect event.'),
+    });
+    await expect(
+      restore.restore({
+        ...key,
+        revisionId,
+        actorId: 'owner',
+        idempotencyKey: 'aborted',
+        signal: controller.signal,
+      }),
+    ).rejects.toMatchObject({ code: 'REQUEST_CANCELLED', retryable: true });
+    expect(await repos.getSettings(key.artifactId)).toMatchObject({ epoch: 1 });
+    expect(await history(key.artifactId)).toHaveLength(1);
+    expect(
+      await repos.findRestore({ ...key, actorId: 'owner', idempotencyKey: 'aborted' }),
+    ).toBeUndefined();
   });
 
   it('pins the freeze-time payload and prunes exactly the expired versions during and after sealing', async () => {

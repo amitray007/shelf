@@ -14,6 +14,9 @@ import type {
   FolderRevisionRepository,
   IdempotencyNamespace,
   IdempotencyRecord,
+  LiveArtifactLifecycleHooks,
+  LiveGroupBoundary,
+  RecoverArtifactOutcome,
   RestoreIdempotencyNamespace,
   RestoreIdempotencyRecord,
   RevisionComparisonRepository,
@@ -42,6 +45,35 @@ type DatabaseExecutor = ShelfPostgresDatabase | Transaction<ShelfPostgresSchema>
 interface StoredRecoveryIdempotency {
   fingerprint: string;
   artifact: StoredArtifact;
+  liveBoundary?: LiveGroupBoundary;
+}
+
+function replayRecovery(
+  stored: StoredRecoveryIdempotency,
+  fingerprint: string,
+): RecoverArtifactOutcome {
+  const { fingerprint: original, ...result } = stored;
+  return original === fingerprint ? { status: 'replayed', ...result } : { status: 'conflict' };
+}
+
+async function sealLiveBeforeTrash(
+  transaction: Transaction<ShelfPostgresSchema>,
+  artifactId: string,
+  hook: LiveArtifactLifecycleHooks['beforeTrash'],
+): Promise<void> {
+  let cleanup: (() => Promise<void>) | undefined;
+  await sql`savepoint seal_before_trash`.execute(transaction);
+  try {
+    await hook.seal(createPostgresLiveRepositories(transaction), artifactId, (onRollback) => {
+      cleanup = onRollback;
+    });
+  } catch (error) {
+    // Leave the unsealed group durable so recovery can try again.
+    await sql`rollback to savepoint seal_before_trash`.execute(transaction);
+    await cleanup?.();
+    hook.onError(error);
+  }
+  await sql`release savepoint seal_before_trash`.execute(transaction);
 }
 
 function parsePublisherMetadata(value: unknown): StoredRevision['publisherMetadata'] {
@@ -204,7 +236,33 @@ function parseStoredRecoveryArtifact(value: unknown): StoredArtifact {
   ) {
     throw new Error('Stored artifact recovery result is invalid.');
   }
-  return structuredClone(artifact as StoredArtifact);
+  const { liveBoundary: _, ...stored } = artifact as StoredArtifact & { liveBoundary?: unknown };
+  return structuredClone(stored);
+}
+
+function parseRecoveryBoundary(
+  value: unknown,
+  artifact: StoredArtifact,
+): LiveGroupBoundary | undefined {
+  const boundary = (value as { liveBoundary?: Partial<LiveGroupBoundary> }).liveBoundary;
+  if (boundary === undefined) return undefined;
+  if (
+    artifact.kind !== 'live' ||
+    boundary === null ||
+    typeof boundary.epoch !== 'number' ||
+    !Number.isSafeInteger(boundary.epoch) ||
+    boundary.epoch < 1 ||
+    typeof boundary.throughSequence !== 'number' ||
+    !Number.isSafeInteger(boundary.throughSequence) ||
+    boundary.throughSequence < 0
+  ) {
+    throw new Error('Stored live recovery boundary is invalid.');
+  }
+  return {
+    artifactId: artifact.artifactId,
+    epoch: boundary.epoch,
+    throughSequence: boundary.throughSequence,
+  };
 }
 
 async function findRecoveryIdempotency(
@@ -229,7 +287,12 @@ async function findRecoveryIdempotency(
   ) {
     throw new Error('Stored artifact recovery idempotency scope is invalid.');
   }
-  return { fingerprint: row.fingerprint, artifact };
+  const liveBoundary = parseRecoveryBoundary(row.result, artifact);
+  return {
+    fingerprint: row.fingerprint,
+    artifact,
+    ...(liveBoundary === undefined ? {} : { liveBoundary }),
+  };
 }
 
 function storedProvenance(row: RevisionRow): StoredRevision['provenance'] {
@@ -1444,18 +1507,7 @@ export class PostgresRevisionRepository
       }
 
       if (request.liveSeal !== undefined) {
-        await sql`savepoint seal_before_trash`.execute(transaction);
-        try {
-          await request.liveSeal.seal(
-            createPostgresLiveRepositories(transaction),
-            request.artifactId,
-          );
-        } catch (error) {
-          // Leave the unsealed group durable so recovery can try again.
-          await sql`rollback to savepoint seal_before_trash`.execute(transaction);
-          request.liveSeal.onError(error);
-        }
-        await sql`release savepoint seal_before_trash`.execute(transaction);
+        await sealLiveBeforeTrash(transaction, request.artifactId, request.liveSeal);
       }
       const deletedAt = new Date(request.deletedAt);
       const recoverableUntil = new Date(request.recoverableUntil);
@@ -1531,11 +1583,7 @@ export class PostgresRevisionRepository
       }
 
       const existing = await findRecoveryIdempotency(transaction, request.namespace);
-      if (existing !== undefined) {
-        return existing.fingerprint === request.fingerprint
-          ? { status: 'replayed' as const, artifact: existing.artifact }
-          : { status: 'conflict' as const };
-      }
+      if (existing !== undefined) return replayRecovery(existing, request.fingerprint);
       if (artifact.deleted_at === null) return { status: 'not-found' as const };
       if (
         artifact.recoverable_until === null ||
@@ -1556,6 +1604,18 @@ export class PostgresRevisionRepository
           Date.parse(request.recoveredAt) + 7 * 24 * 60 * 60 * 1_000,
         ).toISOString(),
       };
+      const live = createPostgresLiveRepositories(transaction);
+      const settings =
+        recoveredArtifact.kind === 'live' ? await live.getSettings(request.artifactId) : undefined;
+      const liveBoundary =
+        settings === undefined
+          ? undefined
+          : {
+              artifactId: request.artifactId,
+              epoch: settings.epoch,
+              throughSequence: await live.lastGroupedSequence(settings),
+            };
+      const boundary = liveBoundary === undefined ? {} : { liveBoundary };
       const claim = await transaction
         .insertInto('shelf_artifact_recovery_idempotency')
         .values({
@@ -1566,7 +1626,7 @@ export class PostgresRevisionRepository
           client_key: request.namespace.key,
           fingerprint: request.fingerprint,
           artifact_id: request.artifactId,
-          result: recoveredArtifact,
+          result: { ...recoveredArtifact, ...boundary },
           created_at: sql`transaction_timestamp()`,
         })
         .onConflict((conflict) =>
@@ -1581,9 +1641,7 @@ export class PostgresRevisionRepository
         if (concurrent === undefined) {
           throw new Error('Artifact recovery idempotency claim disappeared.');
         }
-        return concurrent.fingerprint === request.fingerprint
-          ? { status: 'replayed' as const, artifact: concurrent.artifact }
-          : { status: 'conflict' as const };
+        return replayRecovery(concurrent, request.fingerprint);
       }
       await transaction
         .updateTable('shelf_artifacts')
@@ -1601,11 +1659,15 @@ export class PostgresRevisionRepository
         .where('workspace_id', '=', request.namespace.workspaceId)
         .where('artifact_id', '=', request.artifactId)
         .executeTakeFirstOrThrow();
-      return { status: 'recovered' as const, artifact: recoveredArtifact };
+      return { status: 'recovered' as const, artifact: recoveredArtifact, ...boundary };
     });
   }
 
-  async trashDueArtifacts(now: Date, limit: number): Promise<number> {
+  async trashDueArtifacts(
+    now: Date,
+    limit: number,
+    liveSeal?: LiveArtifactLifecycleHooks['beforeTrash'],
+  ): Promise<number> {
     return this.#database.transaction().execute(async (transaction) => {
       const candidates = await transaction
         .selectFrom('shelf_artifacts as artifact')
@@ -1619,6 +1681,7 @@ export class PostgresRevisionRepository
           'artifact.installation_id',
           'artifact.workspace_id',
           'artifact.artifact_id',
+          'artifact.kind',
           'revision.actor_id',
         ])
         .where('artifact.deleted_at', 'is', null)
@@ -1663,6 +1726,9 @@ export class PostgresRevisionRepository
             .where('artifact_id', '=', artifact.artifact_id)
             .execute();
           continue;
+        }
+        if (artifact.kind === 'live' && liveSeal !== undefined) {
+          await sealLiveBeforeTrash(transaction, artifact.artifact_id, liveSeal);
         }
         const revoked = await transaction
           .updateTable('shelf_shares')

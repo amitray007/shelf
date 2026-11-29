@@ -69,7 +69,7 @@ export function failure(
         requestId: 'cli',
       },
     },
-    options.exitCode ?? exitCodeForError(code),
+    options.exitCode ?? exitCodeForError(code, options.retryable),
   );
 }
 
@@ -78,7 +78,8 @@ export function usageFailure(message: string): CliFailure {
 }
 
 export function remoteFailure(envelope: CanonicalErrorEnvelope): CliFailure {
-  return new CliFailure(envelope, exitCodeForError(envelope.error.code));
+  const { code, retryable } = envelope.error;
+  return new CliFailure(envelope, exitCodeForError(code, retryable));
 }
 
 export function jsonLine(value: unknown): string {

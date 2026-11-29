@@ -52,21 +52,23 @@ export async function openYjsTestServer(
   const events = [];
   const revocations = createLiveRevocations();
   let settingsReads = 0;
-  const grouping = groupUpdates
-    ? createLiveGroupingService({
-        repositories: repos,
-        sealer: {
-          seal() {
-            throw new Error('The journal fixture does not seal revisions.');
+  const grouping =
+    options.grouping ??
+    (groupUpdates
+      ? createLiveGroupingService({
+          repositories: repos,
+          sealer: {
+            seal() {
+              throw new Error('The journal fixture does not seal revisions.');
+            },
           },
-        },
-        now: () => new Date(),
-        schedule: () => () => undefined,
-        onError: (error) => {
-          throw error;
-        },
-      })
-    : undefined;
+          now: () => new Date(),
+          schedule: () => () => undefined,
+          onError: (error) => {
+            throw error;
+          },
+        })
+      : undefined);
   const engine = createYjsEngine({
     commitTimeoutMs: options.commitTimeoutMs,
     pacing: options.pacing ?? 'off',
@@ -129,6 +131,7 @@ export async function openYjsTestServer(
     agent = false,
     anonymous = false,
   }) {
+    if (permission === 'edit') grouping?.assertWritable(artifactId);
     const authority =
       permission === 'view' || anonymous
         ? { kind: 'public', shareId: 'test', selector: 'test' }

@@ -13,7 +13,7 @@ import {
 
 import { boundaryFailure, ShelfCoreError } from '../errors.js';
 import type { StoredFolderRestore, StoredFolderRevision } from '../folders/publish.js';
-import type { LiveRepositories } from '../live/model.js';
+import type { LiveGroupBoundary, LiveRepositories } from '../live/model.js';
 import type { LiveRestoreService } from '../live/restore/service.js';
 import type {
   Authorizer,
@@ -88,7 +88,7 @@ export type DeleteArtifactOutcome =
   | { status: 'not-found' };
 
 export type RecoverArtifactOutcome =
-  | { status: 'recovered' | 'replayed'; artifact: StoredArtifact }
+  | { status: 'recovered' | 'replayed'; artifact: StoredArtifact; liveBoundary?: LiveGroupBoundary }
   | { status: 'conflict' }
   | { status: 'expired' }
   | { status: 'not-found' };
@@ -123,10 +123,14 @@ export interface ArtifactDeletionRepository {
 
 export interface LiveArtifactLifecycleHooks {
   beforeTrash: {
-    seal(repositories: LiveRepositories, artifactId: string): Promise<void>;
+    seal(
+      repositories: LiveRepositories,
+      artifactId: string,
+      onRollback: (cleanup: () => Promise<void>) => void,
+    ): Promise<void>;
     onError(error: unknown): void;
   };
-  afterRecovery(artifactId: string): Promise<void>;
+  afterRecovery(boundary: LiveGroupBoundary): Promise<void>;
 }
 
 export interface RestoreIdempotencyNamespace {
@@ -446,8 +450,8 @@ export function createArtifactLifecycleService(dependencies: {
           new Error('Artifact recovery adapter crossed its requested scope.'),
         );
       }
-      if (outcome.artifact.kind === 'live' && dependencies.liveLifecycle !== undefined) {
-        await dependencies.liveLifecycle.afterRecovery(request.artifactId);
+      if (outcome.liveBoundary !== undefined) {
+        await dependencies.liveLifecycle?.afterRecovery(outcome.liveBoundary);
       }
       return storedArtifactToArtifact(outcome.artifact);
     },
@@ -577,6 +581,7 @@ export function createArtifactLifecycleService(dependencies: {
           revisionId: request.sourceRevisionId,
           idempotencyKey: request.idempotencyKey,
           requireOpen: request.isAccessCredential !== true,
+          ...(request.signal === undefined ? {} : { signal: request.signal }),
         });
         const restored = await dependencies.artifacts.findFolderRevision?.(outcome.revisionId);
         if (

@@ -15,6 +15,10 @@ export interface LiveEpoch {
   epoch: number;
 }
 
+export interface LiveGroupBoundary extends LiveEpoch {
+  throughSequence: number;
+}
+
 export interface LiveState extends LiveEpoch {
   state: Uint8Array;
   committedSequence: number;
@@ -124,7 +128,7 @@ export interface LiveGroupRepository {
   getOpenGroup(artifactId: string): Promise<LiveGroup | undefined>;
   getFrozenGroup(artifactId: string): Promise<LiveGroup | undefined>;
   freezeGroup(group: LiveGroup, slots: readonly LiveSlotReference[]): Promise<LiveGroup>;
-  reopenLatestGroup(group: LiveGroup): Promise<boolean>;
+  reopenGroupForRepair(group: LiveGroup): Promise<LiveGroup | undefined>;
   readFrozenBoardState(group: LiveGroup): Promise<Uint8Array | undefined>;
   extendGroup(
     input: LiveEpoch & { groupId: string; lastEditAt: Date; throughSequence?: number },

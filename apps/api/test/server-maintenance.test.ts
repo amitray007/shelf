@@ -85,6 +85,7 @@ describe('artifact retention maintenance', () => {
     const cancel = vi.fn() as unknown as typeof clearInterval;
     const logger = { error: vi.fn() };
     const now = new Date('2026-08-22T00:00:00.000Z');
+    const liveSeal = { seal: vi.fn(), onError: vi.fn() };
     const scheduler = createArtifactRetentionCleanupScheduler(
       {
         revisionRepository: {
@@ -99,6 +100,7 @@ describe('artifact retention maintenance', () => {
       logger as never,
       {
         batchSize: 2,
+        liveSeal,
         now: () => now,
         setInterval: schedule,
         clearInterval: cancel,
@@ -108,7 +110,7 @@ describe('artifact retention maintenance', () => {
     scheduler.start();
     await vi.waitFor(() => expect(completeContentPurge).toHaveBeenCalledWith('cnt_delete'));
     expect(trashDueArtifacts).toHaveBeenCalledTimes(2);
-    expect(trashDueArtifacts).toHaveBeenCalledWith(now, 2);
+    expect(trashDueArtifacts).toHaveBeenCalledWith(now, 2, liveSeal);
     expect(purgeExpiredArtifacts).toHaveBeenCalledWith(now, 2);
     expect(listQueuedContentPurges).toHaveBeenCalledWith(10);
     expect(deleteSealed).toHaveBeenCalledWith('cnt_delete');

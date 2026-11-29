@@ -188,6 +188,8 @@ export async function commitYjsUpdate(
   agent?: AgentWrite,
 ): Promise<number | undefined> {
   signal.throwIfAborted();
+  // An empty sync reply must let editors load legacy state before they can repair it.
+  if (agent === undefined && isEmptyYjsUpdate(bytes)) return undefined;
 
   const { artifactId, document, epoch } = room;
   const key = { artifactId, epoch };
@@ -229,9 +231,7 @@ export async function commitYjsUpdate(
   };
   const update = conflicted ? undefined : validateYjsUpdate(document, plan.update, validate);
   const changed = update !== undefined;
-  if (!changed && agent === undefined) {
-    return isEmptyYjsUpdate(bytes) ? undefined : room.sequence;
-  }
+  if (!changed && agent === undefined) return room.sequence;
 
   const at = new Date();
   const committed = await roomTransaction(
