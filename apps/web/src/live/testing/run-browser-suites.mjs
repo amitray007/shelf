@@ -37,15 +37,7 @@ function run(args, env = process.env) {
 
 async function runSuite(name) {
   if (name === 'board') {
-    return (
-      run([
-        'exec',
-        'vite',
-        'build',
-        '--config',
-        'src/live/editors/board/testing/vite.config.mjs',
-      ]) && run(['-w', 'test', 'apps/web/src/live/editors/board/testing/board.browser.test.mjs'])
-    );
+    return run(['-w', 'test', 'apps/web/src/live/editors/board/testing/board.browser.test.mjs']);
   }
   if (name === 'dashboard' || name === 'data') {
     return run([
