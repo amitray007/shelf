@@ -169,3 +169,13 @@ export type LiveSlotSetResult = Static<typeof LiveSlotSetResultSchema>;
 export type LiveSlotPushResult = Static<typeof LiveSlotPushResultSchema>;
 export type LiveEditModeRequest = Static<typeof LiveEditModeRequestSchema>;
 export type LiveEditModeResult = Static<typeof LiveEditModeResultSchema>;
+
+export const LiveRestoreRequestSchema = Type.Object(
+  { revisionId: OpaqueRevisionIdSchema, idempotencyKey: LiveIdempotencyKeySchema },
+  { additionalProperties },
+);
+export const LiveRestoreResultSchema = Type.Object(
+  { ...version, revisionId: OpaqueRevisionIdSchema, epoch: counter, previousEpoch: counter },
+  { additionalProperties },
+);
+export type LiveRestoreRequest = Static<typeof LiveRestoreRequestSchema>;

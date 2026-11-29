@@ -12,7 +12,12 @@ const RECHECK_INTERVAL_MS = 60_000 - RECHECK_TIMEOUT_MS;
 const ROOM_LIMIT = 50;
 const RESERVED_OWNER_SEATS = 2;
 
+export interface LiveAdmissions {
+  accepting: boolean;
+}
+
 interface GatewayOptions {
+  admissions?: LiveAdmissions;
   origin: string;
   preAuthConnectionLimit: number;
   engines: LiveEngine;
@@ -64,6 +69,7 @@ export async function registerLiveGateway(
   await app.register(websocket, {
     options: { maxPayload: 1024 * 1024, perMessageDeflate: false },
     preClose(done) {
+      if (options.admissions !== undefined) options.admissions.accepting = false;
       unsubscribe();
       for (const peer of peers) peer.disconnect();
       app.websocketServer.close(done);
@@ -71,7 +77,7 @@ export async function registerLiveGateway(
   });
 
   function attach(socket: WebSocket): void {
-    if (pending >= options.preAuthConnectionLimit) {
+    if (options.admissions?.accepting === false || pending >= options.preAuthConnectionLimit) {
       socket.terminate();
       return;
     }
@@ -213,7 +219,7 @@ export async function registerLiveGateway(
         void reply.code(403).send();
         return;
       }
-      if (pending >= options.preAuthConnectionLimit) {
+      if (options.admissions?.accepting === false || pending >= options.preAuthConnectionLimit) {
         void reply.code(503).send();
         return;
       }

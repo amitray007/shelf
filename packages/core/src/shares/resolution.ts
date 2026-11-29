@@ -69,6 +69,7 @@ function publicResolution(
 ): PublicShareResolution {
   const { share, artifact, revision: scopedRevision } = value;
   const revision: StoredArtifactRevision = scopedRevision.revision;
+  if (revision.kind === 'live') throw new ShareNotFoundError();
   const title = revision.publisherMetadata.title?.trim();
   const publisherMetadata = revision.publisherMetadata;
   const publishedMetadata =

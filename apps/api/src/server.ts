@@ -5,8 +5,15 @@ import {
   createHumanAuth,
   type HumanAuth,
 } from '@shelf/auth';
-import { createHtmlPreviewSettingsService, type LiveInitialSeal } from '@shelf/core';
-import type { ShelfPostgresDatabase } from '@shelf/postgres';
+import {
+  createHtmlPreviewSettingsService,
+  createLiveGroupingService,
+  createLiveRestoreService,
+  createLiveSealer,
+  type LiveGroupingOptions,
+  type LiveInitialSeal,
+} from '@shelf/core';
+import { acquireLiveAdmissionLease, type ShelfPostgresDatabase } from '@shelf/postgres';
 import type { FastifyInstance } from 'fastify';
 import { createShelfApp } from './app.js';
 import { createHybridAuthenticator, createShelfAuthorizer } from './auth/runtime.js';
@@ -14,6 +21,8 @@ import { createReadinessState, type ReadinessState } from './health.js';
 import { createDashboardHtmlPreviewSettings } from './html-preview-settings.js';
 import { createLiveArtifactAccessReader } from './live/access.js';
 import { createLiveEngineRegistry } from './live/engines.js';
+import { createYjsEngine } from './live/engines/yjs/index.js';
+import { yjsSnapshotSource } from './live/snapshot.js';
 import { liveRevocationsFor } from './live/revocations.js';
 import type { LiveRoutesOptions } from './live/routes.js';
 import { createShelfPersistence, type ShelfPersistence } from './persistence.js';
@@ -171,6 +180,7 @@ export function createCommentAbuseCleanupScheduler(
 }
 
 export type ShelfServerLiveOptions = Partial<Omit<LiveRoutesOptions, 'origin'>> & {
+  grouping?: Partial<LiveGroupingOptions>;
   initialSeal?: (transaction: ShelfPostgresDatabase) => LiveInitialSeal;
 };
 
@@ -197,12 +207,45 @@ export async function createShelfServer(
     const credentials = createAccessCredentialService({ repository: persistence.authRepository });
     const readiness = createReadinessState(() => persistence.ready());
     const authorizer = createShelfAuthorizer(credentials);
+    const admissions = { accepting: true };
+    const engines = live?.engines ?? createLiveEngineRegistry();
+    const repositories = persistence.liveRepositories;
+    const now = () => new Date();
+    const sealer = createLiveSealer({ ...persistence, source: yjsSnapshotSource });
+    const reportError = (error: unknown) =>
+      app?.log.error({ err: error }, 'Shelf live commit follow-up failed.');
+    const grouping = createLiveGroupingService({
+      repositories,
+      sealer,
+      now,
+      schedule(delay, run) {
+        const timer = setTimeout(() => void run(), delay).unref();
+        return () => clearTimeout(timer);
+      },
+      onError: reportError,
+      ...(live?.grouping === undefined ? {} : { options: live.grouping }),
+    });
+    const yjs = createYjsEngine({
+      repositories,
+      updates: grouping,
+      recordUpdate: grouping.recordUpdate,
+      reportError,
+    });
+    if (live?.engines === undefined) yjs.register(engines);
+    const restore = createLiveRestoreService({
+      repositories,
+      sealer,
+      contentReader: persistence.contentReader,
+      now,
+      onEpochChanged: yjs.epochChanged,
+    });
     const shelfApp = await createShelfApp({
       ...(config.trustProxy === undefined ? {} : { trustProxy: config.trustProxy }),
       live: {
         ...live,
+        admissions,
         origin: new URL(config.auth.baseUrl).origin,
-        engines: live?.engines ?? createLiveEngineRegistry(),
+        engines,
         artifacts:
           live?.artifacts ??
           createLiveArtifactAccessReader(
@@ -213,6 +256,8 @@ export async function createShelfServer(
       },
       liveArtifacts: {
         persistence: persistence.liveArtifacts,
+        restore,
+        checkpoint: grouping.checkpoint,
         boardEnabled: config.boardEnabled ?? false,
         sheetsEnabled: config.sheetsEnabled ?? false,
       },
@@ -275,24 +320,49 @@ export async function createShelfServer(
     });
 
     let closePromise: Promise<void> | undefined;
+    let releaseLease: (() => Promise<void>) | undefined;
+    const close = () => {
+      admissions.accepting = false;
+      closePromise ??= closeServer(readiness, shelfApp, shelfHumanAuth, persistence, [
+        abuseCleanup,
+        retentionCleanup,
+        {
+          start() {},
+          async stop() {
+            grouping.close();
+          },
+        },
+      ]).finally(() => releaseLease?.());
+      return closePromise;
+    };
+    const onLeaseLost = (error: Error) => {
+      shelfApp.log.error({ err: error }, 'Shelf lost the live admission lease.');
+      // oxlint-disable-next-line promise/no-promise-in-callback -- pg emits connection errors synchronously.
+      void close().catch(reportError);
+    };
     return {
       app: shelfApp,
       readiness,
       async start() {
-        await persistence.ready();
-        const address = await shelfApp.listen({ host: config.host, port: config.port });
-        readiness.markStarted();
-        abuseCleanup.start();
-        retentionCleanup.start();
-        return address;
+        releaseLease = await acquireLiveAdmissionLease(
+          config.persistence.postgres,
+          'online',
+          onLeaseLost,
+        );
+        try {
+          await persistence.ready();
+          await grouping.sweepOrphans(config.installationId);
+          const address = await shelfApp.listen({ host: config.host, port: config.port });
+          readiness.markStarted();
+          abuseCleanup.start();
+          retentionCleanup.start();
+          return address;
+        } catch (error) {
+          await close().catch(reportError);
+          throw error;
+        }
       },
-      close() {
-        closePromise ??= closeServer(readiness, shelfApp, shelfHumanAuth, persistence, [
-          abuseCleanup,
-          retentionCleanup,
-        ]);
-        return closePromise;
-      },
+      close,
     };
   } catch (error) {
     await app?.close().catch(() => undefined);

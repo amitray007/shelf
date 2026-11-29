@@ -1,6 +1,5 @@
-import { useEffect, useEffectEvent, useRef } from 'react';
+import { lazy, Suspense, useEffect, useEffectEvent, useRef } from 'react';
 
-import { lazyModule } from '../components/lazy-module.js';
 import type {
   LiveEditorModule,
   LiveEditorProps,
@@ -51,14 +50,18 @@ function EditorHost({
 }
 
 function lazyEditor(load: () => Promise<{ editor: LiveEditorModule }>) {
-  return lazyModule(
-    async () => {
-      const { editor } = await load();
-      return (props: LiveEditorProps) => (
+  const Editor = lazy(async () => {
+    const { editor } = await load();
+    return {
+      default: (props: LiveEditorProps) => (
         <EditorHost editor={editor} key={props.artifactId} props={props} />
-      );
-    },
-    <output>Loading editor…</output>,
+      ),
+    };
+  });
+  return (props: LiveEditorProps) => (
+    <Suspense fallback={<output>Loading editor…</output>}>
+      <Editor {...props} />
+    </Suspense>
   );
 }
 

@@ -1,3 +1,4 @@
+import type { LiveRestoreRecords } from './restore/service.js';
 import type { LiveSnapshotRepository } from './sealing/ports.js';
 import type { LiveEditMode, LiveSlotDeclaration, LiveSlotRow, LiveType } from '@shelf/contracts';
 
@@ -135,7 +136,8 @@ export interface LiveRepositories
     LiveEditOperationRepository,
     LiveGroupRepository,
     LiveSlotRepository,
-    LiveSnapshotRepository {
+    LiveSnapshotRepository,
+    LiveRestoreRecords {
   /** Use the supplied repositories for changes that must commit with the engine update. */
   transaction<Result>(
     artifactId: string,

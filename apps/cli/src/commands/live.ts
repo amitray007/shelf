@@ -7,6 +7,8 @@ import {
   LiveCreateResultSchema,
   type LiveEditMode,
   LiveEditModeResultSchema,
+  LiveRestoreRequestSchema,
+  LiveRestoreResultSchema,
   LiveSlotNameSchema,
   LiveSlotPushRequestSchema,
   LiveSlotPushResultSchema,
@@ -129,6 +131,25 @@ export function registerLiveCommands(
   withArtifact(live.command('unlock').description('Turn on browser editing')).action(
     async (options: ArtifactOptions) => finish(await setEditMode(options, 'open', runtime)),
   );
+
+  withArtifact(live.command('restore').description('Restore a live revision into a new epoch'))
+    .requiredOption('--revision <id>', 'source revision ID')
+    .requiredOption('--idempotency-key <key>', 'operation key for retries')
+    .action(async (options: ArtifactOptions & { revision: string; idempotencyKey: string }) => {
+      const body = { revisionId: options.revision, idempotencyKey: options.idempotencyKey };
+      if (!Value.Check(LiveRestoreRequestSchema, body))
+        throw usageFailure('The live restore options are invalid.');
+      const path = `${artifactPath(options.artifact)}/restore`;
+      const context = await resolveRemoteContext(options, runtime);
+      finish(
+        await requestLiveArtifact(
+          context,
+          { path, method: 'POST', body },
+          LiveRestoreResultSchema,
+          runtime.fetch,
+        ),
+      );
+    });
 
   const slots = live.command('slots').description('Manage live data slots');
   withArtifact(slots.command('set').description('Declare or update a live data slot'))

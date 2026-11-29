@@ -7,6 +7,7 @@ import {
   PUBLISH_OPERATION,
   PUBLISHER_METADATA_LIMITS,
 } from './publish.js';
+import { LiveTypeSchema } from './live/model.js';
 import { ShareCreateResultSchema } from './shares.js';
 
 const IsoInstantSchema = Type.String({
@@ -121,8 +122,23 @@ export const FolderArtifactRevisionSchema = Type.Object(
   { additionalProperties: false },
 );
 
+export const LiveArtifactRevisionSchema = Type.Object(
+  {
+    ...ArtifactRevisionCommon,
+    kind: Type.Literal('live'),
+    rootName: Type.String({ minLength: 1, maxLength: 255 }),
+    byteCount: Type.Integer({ minimum: 0, maximum: Number.MAX_SAFE_INTEGER }),
+    fileCount: Type.Integer({ minimum: 0, maximum: 1_000 }),
+    paths: Type.Object(
+      { revision: Type.String({ pattern: '^/api/v1/revisions/[^/]+$' }) },
+      { additionalProperties: false },
+    ),
+  },
+  { additionalProperties: false },
+);
+
 export const ArtifactRevisionSchema = Type.Union(
-  [FileArtifactRevisionSchema, FolderArtifactRevisionSchema],
+  [FileArtifactRevisionSchema, FolderArtifactRevisionSchema, LiveArtifactRevisionSchema],
   { $id: 'ArtifactRevision' },
 );
 
@@ -131,7 +147,8 @@ export const ArtifactSchema = Type.Object(
     apiVersion: Type.Literal('v1'),
     workspaceId: Type.String({ minLength: 1, maxLength: 128 }),
     artifactId: OpaqueArtifactIdSchema,
-    kind: Type.Union([Type.Literal('file'), Type.Literal('folder')]),
+    kind: Type.Union([Type.Literal('file'), Type.Literal('folder'), Type.Literal('live')]),
+    liveType: Type.Optional(LiveTypeSchema),
     name: ArtifactNameSchema,
     createdAt: IsoInstantSchema,
     updatedAt: IsoInstantSchema,

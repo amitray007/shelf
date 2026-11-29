@@ -13,6 +13,18 @@ export interface LiveEpochChanged extends LiveEpoch {
   revisionId: string;
 }
 
+export interface LiveRestoreKey {
+  artifactId: string;
+  actorId: string;
+  idempotencyKey: string;
+  sourceRevisionId: string;
+}
+
+export interface LiveRestoreRecords {
+  findRestore(key: LiveRestoreKey): Promise<LiveEpochChanged | undefined>;
+  recordRestore(key: LiveRestoreKey, result: LiveEpochChanged): Promise<void>;
+}
+
 interface LiveRestoreDependencies {
   repositories: LiveRepositories;
   sealer: LiveSealer;
@@ -23,7 +35,9 @@ interface LiveRestoreDependencies {
 }
 
 export interface LiveRestoreService {
-  restore(input: LiveEpoch & { revisionId: string; actorId: string }): Promise<LiveEpochChanged>;
+  restore(
+    input: LiveEpoch & { revisionId: string; actorId: string; idempotencyKey?: string },
+  ): Promise<LiveEpochChanged>;
 }
 
 async function readState(reader: ContentReader, descriptor: SealedContent): Promise<Uint8Array> {
@@ -69,8 +83,20 @@ export function createLiveRestoreService(
     generateRevisionId = () => createOpaqueId('rev'),
   } = dependencies;
   return {
-    async restore({ artifactId, epoch, revisionId: sourceRevisionId, actorId }) {
+    async restore({ artifactId, epoch, revisionId: sourceRevisionId, actorId, idempotencyKey }) {
+      const key =
+        idempotencyKey === undefined
+          ? undefined
+          : { artifactId, actorId, idempotencyKey, sourceRevisionId };
+      let replayed = false;
       const event = await repositories.transaction(artifactId, async (transaction) => {
+        if (key !== undefined) {
+          const existing = await transaction.findRestore(key);
+          if (existing !== undefined) {
+            replayed = true;
+            return existing;
+          }
+        }
         if ((await transaction.getSettings(artifactId))?.epoch !== epoch) {
           throw new ShelfCoreError('LIVE_EDIT_CONFLICT', 'The live artifact epoch changed.', {
             retryable: false,
@@ -95,9 +121,11 @@ export function createLiveRestoreService(
           sourceRevisionId,
           contributors: [actorId],
         });
-        return { artifactId, epoch: nextEpoch, previousEpoch: epoch, revisionId };
+        const result = { artifactId, epoch: nextEpoch, previousEpoch: epoch, revisionId };
+        if (key !== undefined) await transaction.recordRestore(key, result);
+        return result;
       });
-      onEpochChanged(event);
+      if (!replayed) onEpochChanged(event);
       return event;
     },
   };

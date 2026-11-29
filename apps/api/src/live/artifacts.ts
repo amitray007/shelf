@@ -14,6 +14,9 @@ import {
   LiveEditModeResultSchema,
   LiveEditRequestSchema,
   LiveEditResultSchema,
+  type LiveRestoreRequest,
+  LiveRestoreRequestSchema,
+  LiveRestoreResultSchema,
   LiveSlotParamsSchema,
   type LiveSlotPushRequest,
   LiveSlotPushRequestSchema,
@@ -28,6 +31,8 @@ import {
 import {
   ArtifactNotFoundError,
   AuthorizationDeniedError,
+  type LiveEpoch,
+  type LiveRestoreService,
   type LiveRepositories,
   type LiveSettings,
   type LiveSlotVersion,
@@ -55,6 +60,8 @@ export interface LiveArtifactPersistence {
 
 export interface LiveArtifactHttpOptions {
   persistence: LiveArtifactPersistence;
+  restore?: LiveRestoreService;
+  checkpoint?: (input: LiveEpoch) => Promise<string | null>;
   boardEnabled?: boolean;
   sheetsEnabled?: boolean;
 }
@@ -315,7 +322,48 @@ export function registerLiveArtifactRoutes(
     },
   );
 
-  if (documentOnly) registerEngineRouteSchemas(app);
+  app.post<{ Params: { id: string }; Body: LiveRestoreRequest }>(
+    `${base}/:id/restore`,
+    {
+      schema: {
+        operationId: 'restoreLiveArtifactV1',
+        params: LiveArtifactParamsSchema,
+        body: LiveRestoreRequestSchema,
+        response: { 200: LiveRestoreResultSchema, ...errors },
+        security,
+      },
+    },
+    async (request, reply) => {
+      const { actor } = await authorize(request, reply, LIVE_EDIT_OPERATION);
+      const artifactId = request.params.id;
+      const current = await settings(artifactId, persistence().repositories);
+      if (options?.restore === undefined) throw unavailable('Live restore is unavailable.');
+      return {
+        ...version(artifactId),
+        ...(await options.restore.restore({
+          artifactId,
+          epoch: current.epoch,
+          actorId: actor.actorId,
+          ...request.body,
+        })),
+      };
+    },
+  );
+  if (documentOnly || options?.checkpoint !== undefined)
+    registerEngineRouteSchemas(
+      app,
+      options?.checkpoint === undefined
+        ? undefined
+        : async (request, reply) => {
+            await authorize(request, reply, LIVE_EDIT_OPERATION);
+            const artifactId = request.params.id;
+            const current = await settings(artifactId, persistence().repositories);
+            return {
+              ...version(artifactId),
+              revisionId: (await options.checkpoint?.(current)) ?? null,
+            };
+          },
+    );
 }
 
 async function readRows(
@@ -330,7 +378,13 @@ async function readRows(
   return JSON.parse(Buffer.concat(chunks).toString('utf8')) as LiveSlotRow[];
 }
 
-function registerEngineRouteSchemas(app: FastifyInstance): void {
+function registerEngineRouteSchemas(
+  app: FastifyInstance,
+  checkpoint?: (
+    request: FastifyRequest<{ Params: { id: string } }>,
+    reply: FastifyReply,
+  ) => Promise<unknown>,
+): void {
   function pending() {
     throw unavailable('The live engine route is unavailable.');
   }
@@ -360,7 +414,7 @@ function registerEngineRouteSchemas(app: FastifyInstance): void {
     },
     pending,
   );
-  app.post(
+  app.post<{ Params: { id: string } }>(
     `${base}/:id/checkpoint`,
     {
       schema: {
@@ -370,6 +424,6 @@ function registerEngineRouteSchemas(app: FastifyInstance): void {
         security,
       },
     },
-    pending,
+    checkpoint ?? pending,
   );
 }

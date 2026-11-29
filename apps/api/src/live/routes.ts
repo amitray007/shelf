@@ -28,11 +28,12 @@ import { requestCancellationSignal } from '../request-cancellation.js';
 import { readViewerSessionCookie } from '../routes/shares.js';
 import { createLiveAccessPolicy } from './access.js';
 import type { LiveEngine } from './engines.js';
-import { registerLiveGateway } from './gateway.js';
+import { type LiveAdmissions, registerLiveGateway } from './gateway.js';
 import { liveRevocationsFor } from './revocations.js';
 
 export interface LiveRoutesOptions {
   origin: string;
+  admissions?: LiveAdmissions;
   engines: LiveEngine;
   artifacts: LiveArtifactAccessReader;
   preAuthConnectionLimit?: number;
@@ -97,6 +98,7 @@ export async function registerLiveRoutes(
 
   await registerLiveGateway(app, {
     origin: options.origin,
+    ...(options.admissions === undefined ? {} : { admissions: options.admissions }),
     preAuthConnectionLimit,
     engines: options.engines,
     tickets,

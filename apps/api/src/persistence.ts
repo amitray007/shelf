@@ -4,6 +4,7 @@ import {
   createPostgresDatabase,
   createPostgresLiveRepositories,
   createPostgresLiveArtifacts,
+  createPostgresLiveInitialSeal,
   type ShelfPostgresDatabase,
   migratePostgresToLatest,
   PostgresAuthRepository,
@@ -20,6 +21,8 @@ import {
   type ContentStorageConfig,
   createContentStorage,
 } from '@shelf/storage';
+
+import { yjsSnapshotSource } from './live/snapshot.js';
 
 export interface ShelfPersistenceConfig {
   postgres: PostgresDatabaseOptions;
@@ -64,7 +67,15 @@ export function createShelfPersistence(
   }
   const revisionRepository = new PostgresRevisionRepository(database);
   return {
-    liveArtifacts: createPostgresLiveArtifacts(database, initialSeal),
+    liveArtifacts: createPostgresLiveArtifacts(
+      database,
+      initialSeal ??
+        createPostgresLiveInitialSeal({
+          source: yjsSnapshotSource,
+          contentStore: contentStorage,
+          contentReader: contentStorage,
+        }),
+    ),
     contentStore: contentStorage,
     contentReader: contentStorage,
     contentInventory: contentStorage,

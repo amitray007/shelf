@@ -127,7 +127,7 @@ export interface ArtifactIdentity {
   installationId: string;
   workspaceId: string;
   artifactId: string;
-  kind?: 'file' | 'folder';
+  kind?: 'file' | 'folder' | 'live';
 }
 
 export interface ArtifactIdentityRepository {

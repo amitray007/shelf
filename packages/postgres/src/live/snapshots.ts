@@ -1,6 +1,7 @@
 import {
   LIVE_SNAPSHOT_MEDIA_TYPE,
   type LiveSnapshotRepository,
+  type LiveRestoreRecords,
   normalizePortableFolderPath,
   type SealedContent,
   ShelfCoreError,
@@ -9,7 +10,14 @@ import { sql } from 'kysely';
 
 import type { ShelfPostgresDatabase } from '../database.js';
 import { liveGroups } from './groups.js';
-import { inTransaction, liveConflict, lockLive, touchArtifact, writeLive } from './transaction.js';
+import {
+  checkRequestHash,
+  inTransaction,
+  liveConflict,
+  lockLive,
+  touchArtifact,
+  writeLive,
+} from './transaction.js';
 
 interface ObjectRow {
   content_id: string;
@@ -25,8 +33,32 @@ function descriptor(row: ObjectRow): SealedContent {
   };
 }
 
-export function liveSnapshots(database: ShelfPostgresDatabase): LiveSnapshotRepository {
+export function liveSnapshots(
+  database: ShelfPostgresDatabase,
+): LiveSnapshotRepository & LiveRestoreRecords {
   return {
+    async findRestore({ artifactId, actorId, idempotencyKey, sourceRevisionId }) {
+      const {
+        rows: [row],
+      } = await sql<{ source_revision_id: string; revision_id: string; epoch: number }>`
+        select source_revision_id, revision_id, epoch from shelf_live_restores
+        where artifact_id = ${artifactId} and actor_id = ${actorId} and idempotency_key = ${idempotencyKey}
+      `.execute(database);
+      if (row === undefined) return undefined;
+      checkRequestHash(row.source_revision_id, sourceRevisionId);
+      return {
+        artifactId,
+        revisionId: row.revision_id,
+        epoch: row.epoch,
+        previousEpoch: row.epoch - 1,
+      };
+    },
+    async recordRestore({ artifactId, actorId, idempotencyKey, sourceRevisionId }, result) {
+      await sql`
+        insert into shelf_live_restores (artifact_id, actor_id, idempotency_key, source_revision_id, revision_id, epoch)
+        values (${artifactId}, ${actorId}, ${idempotencyKey}, ${sourceRevisionId}, ${result.revisionId}, ${result.epoch})
+      `.execute(database);
+    },
     async latestSnapshotHash(artifactId) {
       const {
         rows: [row],
