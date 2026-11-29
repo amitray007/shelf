@@ -108,13 +108,37 @@ function ConnectedDoc({ artifactId, permission, sync, onSync }: LiveEditorProps)
   );
 }
 
+function SealedDoc({ snapshot }: Required<Pick<LiveEditorProps, 'snapshot'>>) {
+  const editor = useEditor(
+    {
+      content: snapshot,
+      editable: false,
+      injectCSS: false,
+      editorProps: {
+        attributes: { class: 'doc-content', role: 'document', 'aria-label': 'Document' },
+      },
+      extensions: liveDocExtensions({ updateDocument: false }),
+    },
+    [snapshot],
+  );
+  return <EditorContent editor={editor} className="doc-body" />;
+}
+
 export const editor: LiveEditorModule = {
   mount(container, props) {
-    if (props.sync === undefined) return placeholder.mount(container, props);
+    if (props.sync === undefined && props.snapshot === undefined)
+      return placeholder.mount(container, props);
     const stage = container.appendChild(document.createElement('div'));
     stage.className = 'doc-editor';
     const root = createRoot(stage);
-    const update = (next: LiveEditorProps) => root.render(<ConnectedDoc {...next} />);
+    const update = (next: LiveEditorProps) =>
+      root.render(
+        next.snapshot === undefined ? (
+          <ConnectedDoc {...next} />
+        ) : (
+          <SealedDoc snapshot={next.snapshot} />
+        ),
+      );
     update(props);
     return {
       update,

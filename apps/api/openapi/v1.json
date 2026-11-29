@@ -5976,6 +5976,30 @@
                       "kind": {
                         "type": "string",
                         "enum": ["folder"]
+                      },
+                      "liveType": {
+                        "anyOf": [
+                          {
+                            "type": "string",
+                            "enum": ["doc"]
+                          },
+                          {
+                            "type": "string",
+                            "enum": ["sheet"]
+                          },
+                          {
+                            "type": "string",
+                            "enum": ["slides"]
+                          },
+                          {
+                            "type": "string",
+                            "enum": ["data"]
+                          },
+                          {
+                            "type": "string",
+                            "enum": ["board"]
+                          }
+                        ]
                       }
                     },
                     "additionalProperties": false
@@ -6290,6 +6314,30 @@
                       "kind": {
                         "type": "string",
                         "enum": ["folder"]
+                      },
+                      "liveType": {
+                        "anyOf": [
+                          {
+                            "type": "string",
+                            "enum": ["doc"]
+                          },
+                          {
+                            "type": "string",
+                            "enum": ["sheet"]
+                          },
+                          {
+                            "type": "string",
+                            "enum": ["slides"]
+                          },
+                          {
+                            "type": "string",
+                            "enum": ["data"]
+                          },
+                          {
+                            "type": "string",
+                            "enum": ["board"]
+                          }
+                        ]
                       }
                     },
                     "additionalProperties": false
@@ -7304,6 +7352,30 @@
                           "kind": {
                             "type": "string",
                             "enum": ["folder"]
+                          },
+                          "liveType": {
+                            "anyOf": [
+                              {
+                                "type": "string",
+                                "enum": ["doc"]
+                              },
+                              {
+                                "type": "string",
+                                "enum": ["sheet"]
+                              },
+                              {
+                                "type": "string",
+                                "enum": ["slides"]
+                              },
+                              {
+                                "type": "string",
+                                "enum": ["data"]
+                              },
+                              {
+                                "type": "string",
+                                "enum": ["board"]
+                              }
+                            ]
                           }
                         },
                         "additionalProperties": false
@@ -7618,6 +7690,30 @@
                           "kind": {
                             "type": "string",
                             "enum": ["folder"]
+                          },
+                          "liveType": {
+                            "anyOf": [
+                              {
+                                "type": "string",
+                                "enum": ["doc"]
+                              },
+                              {
+                                "type": "string",
+                                "enum": ["sheet"]
+                              },
+                              {
+                                "type": "string",
+                                "enum": ["slides"]
+                              },
+                              {
+                                "type": "string",
+                                "enum": ["data"]
+                              },
+                              {
+                                "type": "string",
+                                "enum": ["board"]
+                              }
+                            ]
                           }
                         },
                         "additionalProperties": false

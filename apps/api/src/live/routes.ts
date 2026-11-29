@@ -76,7 +76,7 @@ export async function registerLiveRoutes(
   app: FastifyInstance,
   dependencies: ShelfAppDependencies,
   options: LiveRoutesOptions,
-): Promise<void> {
+) {
   const origin = new URL(options.origin);
   const preAuthConnectionLimit = options.preAuthConnectionLimit ?? 128;
   const visitorTicketsPerMinute = options.visitorTicketsPerMinute ?? 30;
@@ -243,4 +243,5 @@ export async function registerLiveRoutes(
       );
     },
   );
+  return mint;
 }

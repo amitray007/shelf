@@ -101,10 +101,14 @@ function LiveViewerSession({ title, save, ...editorProps }: LiveViewerProps) {
             {(session?.permission ?? editorProps.permission) === 'read-only' && (
               <Badge variant="secondary">Read-only</Badge>
             )}
-            <SaveState
-              connection={session?.connection ?? editorProps.connection}
-              save={session?.save ?? save}
-            />
+            {editorProps.snapshot === undefined ? (
+              <SaveState
+                connection={session?.connection ?? editorProps.connection}
+                save={session?.save ?? save}
+              />
+            ) : (
+              <Badge variant="secondary">Sealed revision</Badge>
+            )}
           </div>
         </div>
         <PresenceBar presence={session?.presence ?? editorProps.presence} />

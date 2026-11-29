@@ -21,6 +21,8 @@ import { createReadinessState, type ReadinessState } from './health.js';
 import { createDashboardHtmlPreviewSettings } from './html-preview-settings.js';
 import { createLiveArtifactAccessReader } from './live/access.js';
 import { createLiveEngineRegistry } from './live/engines.js';
+import { createLiveContentRegistry } from './live/content/registry.js';
+import { createDocAdapter } from './live/edits/doc-adapter.js';
 import { createYjsEngine } from './live/engines/yjs/index.js';
 import { yjsSnapshotSource } from './live/snapshot.js';
 import { liveRevocationsFor } from './live/revocations.js';
@@ -232,6 +234,23 @@ export async function createShelfServer(
       reportError,
     });
     if (live?.engines === undefined) yjs.register(engines);
+    const origin = new URL(config.auth.baseUrl).origin;
+    const content = createLiveContentRegistry();
+    content.register(
+      'doc',
+      createDocAdapter({
+        repositories,
+        runAgentSession: yjs.runAgentSession,
+        origin,
+        loopbackUrl() {
+          const address = app?.server.address();
+          if (address === undefined || address === null || typeof address === 'string')
+            throw new Error('The live gateway is unavailable.');
+          const host = address.family === 'IPv6' ? '[::1]' : '127.0.0.1';
+          return `ws://${host}:${address.port}/api/v1/live/connect`;
+        },
+      }),
+    );
     const restore = createLiveRestoreService({
       repositories,
       sealer,
@@ -245,7 +264,7 @@ export async function createShelfServer(
         ...live,
         admissions,
         drain: yjs.drain,
-        origin: new URL(config.auth.baseUrl).origin,
+        origin,
         engines,
         artifacts:
           live?.artifacts ??
@@ -257,6 +276,14 @@ export async function createShelfServer(
       },
       liveArtifacts: {
         persistence: persistence.liveArtifacts,
+        content,
+        async agentName(installationId, credentialId) {
+          const credential = await persistence.authRepository.findInstallationCredential(
+            installationId,
+            credentialId,
+          );
+          return credential?.actorName;
+        },
         restore,
         onEditModeChanged: yjs.lockChanged,
         checkpoint: grouping.checkpoint,

@@ -37,6 +37,8 @@
     "@shelf/postgres": "workspace:*",
     "@shelf/renderer": "workspace:*",
     "@shelf/storage": "workspace:*",
+    "@tiptap/pm": "3.35.1",
+    "@tiptap/y-tiptap": "3.0.7",
     "ajv": "8.20.0",
     "commander": "15.0.0",
     "fastify": "5.12.5",

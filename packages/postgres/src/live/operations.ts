@@ -6,8 +6,22 @@ import { checkRequestHash, liveConflict, requireRow, writeLive } from './transac
 
 const columns = sql`
   artifact_id as "artifactId", epoch, actor_id as "actorId", idempotency_key as "idempotencyKey",
-  request_hash as "requestHash", committed_progress as "committedProgress", status
+  request_hash as "requestHash", committed_progress as "committedProgress", status, plan,
+  committed_sequence::float8 as "committedSequence"
 `;
+
+type OperationRow = Omit<LiveEditOperation, 'plan' | 'committedSequence'> & {
+  plan: string[] | null;
+  committedSequence: number | null;
+};
+
+function operation({ plan, committedSequence, ...entry }: OperationRow): LiveEditOperation {
+  return {
+    ...entry,
+    ...(plan === null ? {} : { plan }),
+    ...(committedSequence === null ? {} : { committedSequence }),
+  };
+}
 
 export function liveOperations(database: ShelfPostgresDatabase): LiveEditOperationRepository {
   return {
@@ -16,7 +30,7 @@ export function liveOperations(database: ShelfPostgresDatabase): LiveEditOperati
       return writeLive(database, input, async (transaction) => {
         const {
           rows: [existing],
-        } = await sql<LiveEditOperation>`
+        } = await sql<OperationRow>`
           select ${columns} from shelf_live_edit_operations
           where artifact_id = ${artifactId} and actor_id = ${actorId}
             and idempotency_key = ${idempotencyKey}
@@ -29,14 +43,15 @@ export function liveOperations(database: ShelfPostgresDatabase): LiveEditOperati
               existing.committedProgress,
             );
           }
-          return existing;
+          return operation(existing);
         }
-        const result = await sql<LiveEditOperation>`
-          insert into shelf_live_edit_operations (artifact_id, epoch, actor_id, idempotency_key, request_hash)
-          values (${artifactId}, ${epoch}, ${actorId}, ${idempotencyKey}, ${requestHash})
+        const plan = await input.preparePlan?.();
+        const result = await sql<OperationRow>`
+          insert into shelf_live_edit_operations (artifact_id, epoch, actor_id, idempotency_key, request_hash, plan)
+          values (${artifactId}, ${epoch}, ${actorId}, ${idempotencyKey}, ${requestHash}, ${plan ?? null})
           returning ${columns}
         `.execute(transaction);
-        return requireRow(result.rows[0]);
+        return operation(requireRow(result.rows[0]));
       });
     },
     recordProgress(input) {
@@ -45,8 +60,9 @@ export function liveOperations(database: ShelfPostgresDatabase): LiveEditOperati
       return writeLive(database, input, async (transaction) => {
         const {
           rows: [row],
-        } = await sql<LiveEditOperation>`
-          update shelf_live_edit_operations set committed_progress = ${committedProgress}, status = ${status}
+        } = await sql<OperationRow>`
+          update shelf_live_edit_operations set committed_progress = ${committedProgress}, status = ${status},
+            committed_sequence = coalesce(${input.committedSequence ?? null}, committed_sequence)
           where artifact_id = ${artifactId} and epoch = ${epoch} and actor_id = ${actorId}
             and idempotency_key = ${idempotencyKey} and request_hash = ${requestHash}
             and (status = 'pending' and committed_progress <= ${committedProgress}
@@ -54,7 +70,7 @@ export function liveOperations(database: ShelfPostgresDatabase): LiveEditOperati
           returning ${columns}
         `.execute(transaction);
         if (row === undefined) throw liveConflict('The edit operation progress changed.');
-        return row;
+        return operation(row);
       });
     },
   };

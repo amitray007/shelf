@@ -235,6 +235,7 @@ export async function commitYjsUpdate(
           ? undefined
           : await repository.recordProgress({
               ...agent.operation,
+              committedSequence: sequence,
               committedProgress: conflicted ? agent.operation.committedProgress : agent.progress,
               status: conflicted ? 'conflict' : agent.final ? 'complete' : 'pending',
             });

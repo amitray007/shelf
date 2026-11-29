@@ -1,4 +1,5 @@
 #!/usr/bin/env node
+import { resolveWorkspaceContext } from './context.js';
 
 import { pathToFileURL } from 'node:url';
 import { CLI_EXIT_CODES } from '@shelf/contracts';
@@ -180,6 +181,20 @@ Review comments:
     result = value;
     finalizeResult = finalize;
   });
+
+  let servedMcp = false;
+  program
+    .command('mcp')
+    .description('Connect an MCP client to Shelf')
+    .command('serve')
+    .description('Serve Shelf tools over MCP stdio')
+    .option('--profile <name>', 'use a configured profile')
+    .action(async (options: { profile?: string }) => {
+      const context = await resolveWorkspaceContext(options, runtime);
+      const { serveMcp } = await import('./mcp/server.js');
+      await serveMcp(context, runtime, CLI_VERSION);
+      servedMcp = true;
+    });
 
   program
     .command('publish')
@@ -1259,6 +1274,7 @@ Examples:
     }
 
     await program.parseAsync([...argv]);
+    if (servedMcp) return CLI_EXIT_CODES.success;
     if (result === undefined) throw usageFailure('A command is required.');
     await finalizeResult?.();
     runtime.stdout(jsonLine(result));

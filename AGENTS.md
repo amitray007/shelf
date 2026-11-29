@@ -307,6 +307,36 @@ shelf artifacts restore --artifact art_... --revision rev_... --idempotency-key 
 
 `rename` changes the label only; it creates no revision. `restore` creates a *new* revision whose content matches the earlier one. History stays intact.
 
+## Live documents
+
+```sh
+shelf live create --type doc --title "Weekly report" --description "Team update"
+shelf live read --artifact art_... --format markdown
+shelf live edit --artifact art_... --ops ./ops.json --status "Updating the summary" --idempotency-key summary-update
+shelf live checkpoint --artifact art_...
+shelf live export --artifact art_... --format docx --output ./report.docx
+shelf live lock --artifact art_...
+```
+
+Read supports `json` (ProseMirror JSON with block IDs) and `markdown`. The edit file contains an
+array of operations. Use `insertBlock`, `replaceBlock`, `deleteBlock`, or `replaceText` with a stable
+`blockId`. An insert uses `afterBlockId: null` at the start of the document. Pass a ProseMirror node
+as `block` for an insert or replacement. Text replacement changes the first match in the block.
+Use the same operation key when retrying an edit. If you omit the key, the CLI journals it.
+A `LIVE_EDIT_CONFLICT` includes `committedProgress`, the number of operations already committed.
+Read the document again before submitting a changed operation with a new key.
+
+Create, edit, checkpoint, restore, and lock need `live.edit`. Read and export need `revision.read`.
+Export supports `markdown` and `docx`. It writes the file atomically and reports the path as JSON.
+Use `--overwrite` to replace an existing file.
+
+### MCP server
+
+Launch `shelf mcp serve [--profile <name>]` as an MCP client subprocess. It uses the selected
+profile or `default`. Stdout carries the MCP stdio protocol. Tool errors include the Shelf error
+envelope. The client can discover `live_create`, `live_read`, `live_edit`, `live_checkpoint`,
+`live_push`, `live_lock`, `live_restore`, `artifacts_list`, and `artifacts_show`.
+
 ## Idempotency
 
 These commands require `--idempotency-key`:

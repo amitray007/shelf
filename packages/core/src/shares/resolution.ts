@@ -112,7 +112,11 @@ function publicResolution(
     return {
       ...common,
       ...(share.accessType === 'public' ? { publicCode: access.publicCode } : {}),
-      artifact: { ...common.artifact, kind: 'folder' },
+      artifact: {
+        ...common.artifact,
+        kind: 'folder',
+        ...(artifact.liveType !== undefined ? { liveType: artifact.liveType } : {}),
+      },
       revision: {
         ...publishedMetadata,
         ...(title ? { title } : {}),

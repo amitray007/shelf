@@ -303,9 +303,10 @@ export async function createShelfApp(options: CreateShelfAppOptions): Promise<Fa
           },
         }
       : undefined);
+  let mintLiveTicket: Awaited<ReturnType<typeof registerLiveRoutes>> | undefined;
   if (live !== undefined) {
     options.live?.yjs?.register(live.engines);
-    await registerLiveRoutes(app, dependencies, live);
+    mintLiveTicket = await registerLiveRoutes(app, dependencies, live);
   }
   if (options.liveArtifacts !== undefined || options.documentLiveRoutes === true) {
     registerLiveArtifactRoutes(
@@ -313,6 +314,7 @@ export async function createShelfApp(options: CreateShelfAppOptions): Promise<Fa
       dependencies,
       options.liveArtifacts,
       options.documentLiveRoutes,
+      mintLiveTicket,
     );
   }
   if (options.health !== undefined) registerHealthRoutes(app, options.health);
@@ -392,6 +394,7 @@ export async function createShelfApp(options: CreateShelfAppOptions): Promise<Fa
   if (options.webRoot !== undefined) {
     await registerWebApp(app, {
       root: options.webRoot,
+      ...(live === undefined ? {} : { origin: live.origin }),
       shareReader,
       ...(options.rendererPublicOrigin === undefined
         ? {}

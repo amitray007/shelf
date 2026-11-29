@@ -36,7 +36,7 @@ export default defineConfig({
               test: /node_modules[\\/](?:@cloudflare[\\/]kumo|@base-ui[\\/](?:react|utils))[\\/]/,
               minShareCount: 2,
               entriesAware: true,
-              entriesAwareMergeThreshold: 50_000,
+              entriesAwareMergeThreshold: 85_000,
             },
           ],
         },

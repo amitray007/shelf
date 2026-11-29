@@ -74,7 +74,15 @@ export interface PublicFolderPayload {
   readonly rendererOrigin?: string;
 }
 
-export type PublicSharePayload = PublicFilePayload | PublicFolderPayload;
+export interface PublicLivePayload {
+  readonly kind: 'live';
+  readonly resolution: FolderShareResolution;
+  readonly authority: ViewerAuthority;
+  readonly liveType: NonNullable<FolderShareResolution['artifact']['liveType']>;
+  readonly snapshot?: Readonly<Record<string, unknown>>;
+}
+
+export type PublicSharePayload = PublicFilePayload | PublicFolderPayload | PublicLivePayload;
 
 export type PublicShareFailure = 'terminal' | 'transient';
 
