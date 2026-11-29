@@ -52,6 +52,7 @@ describePostgres('live repositories', () => {
     await expect(migratePostgresToLatest(database)).resolves.toEqual([
       { migrationName: '0019_live_artifacts', status: 'Success' },
       { migrationName: '0020_live_snapshots', status: 'Success' },
+      { migrationName: '0021_live_restores', status: 'Success' },
     ]);
   });
 
