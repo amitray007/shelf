@@ -10,6 +10,7 @@ import {
   createRevisionComparisonService,
   createShareAccessService,
   createShareResolutionService,
+  ShelfCoreError,
   type StoredShare,
   type ContentReader,
   type ContentStore,
@@ -342,6 +343,37 @@ describePostgres('live repositories', () => {
     fail = false;
     await expect(live.grouping.checkpoint(key)).resolves.toEqual(expect.any(String));
     expect(await history(key.artifactId)).toHaveLength(2);
+  });
+
+  it('lets an edit repair the latest legacy group after a snapshot size error', async () => {
+    const key = await initialize('legacy-oversized-group', 'sheet');
+    const errors: unknown[] = [];
+    const live = lifecycle({
+      onError: (error) => errors.push(error),
+      async beforeSnapshot() {
+        if ((await repos.readState(key.artifactId))?.state.committedSequence === 1) {
+          throw new ShelfCoreError(
+            'LIVE_STATE_TOO_LARGE',
+            'Remove a slot binding before sealing.',
+            {
+              retryable: false,
+            },
+          );
+        }
+      },
+    });
+    await live.append(key, 0, 'legacy-writer', 'oversized');
+    await expect(live.grouping.checkpoint(key)).rejects.toMatchObject({
+      code: 'LIVE_STATE_TOO_LARGE',
+    });
+    expect(await repos.getOpenGroup(key.artifactId)).toMatchObject({ throughSequence: 1 });
+    expect(await repos.getFrozenGroup(key.artifactId)).toBeUndefined();
+    await expect(live.append(key, 15, 'repairer', 'repaired')).resolves.toBe(2);
+    await expect(live.grouping.checkpoint(key)).resolves.toEqual(expect.any(String));
+    expect(errors).toHaveLength(1);
+    expect(
+      (await history(key.artifactId)).map(({ contributor_ids }) => JSON.parse(contributor_ids)),
+    ).toEqual([['legacy-writer', 'repairer']]);
   });
 
   it('holds only the artifact with a failed startup orphan seal until its retry', async () => {

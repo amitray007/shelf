@@ -70,7 +70,10 @@ export function createLiveGroupingService(
     throw new Error('Live grouping durations must be positive timer-safe integers.');
   }
   const timers = new Map<string, { at: number; cancel(): void }>();
-  const retries = new Map<string, { groupId: string; delay: number; at: number }>();
+  const retries = new Map<
+    string,
+    { groupId: string; delay: number; at: number; keepOpen: boolean }
+  >();
   const running = new Map<string, Promise<unknown>>();
   const orphaned = new Set<string>();
   let closed = false;
@@ -87,17 +90,36 @@ export function createLiveGroupingService(
     return pending?.groupId === group.groupId ? pending : undefined;
   }
 
-  function reportSealFailure(group: LiveGroup, error: unknown): void {
+  function reportSealFailure(group: LiveGroup, error: unknown, keepOpen = false): void {
     if (closed) return;
     const delay = Math.min((retry(group)?.delay ?? 500) * 2, 60_000);
     const at = now().getTime() + delay;
-    retries.set(group.artifactId, { groupId: group.groupId, delay, at });
+    retries.set(group.artifactId, { groupId: group.groupId, delay, at, keepOpen });
     armTimer(group, at);
     onError(
       orphaned.has(group.artifactId)
         ? new Error(`Could not seal live edit group ${group.groupId}.`, { cause: error })
         : error,
     );
+  }
+
+  async function handleSealFailure(group: LiveGroup, error: unknown): Promise<void> {
+    if (
+      error instanceof ShelfCoreError &&
+      error.code === 'LIVE_STATE_TOO_LARGE' &&
+      !orphaned.has(group.artifactId)
+    ) {
+      // An older server may have stored a state that needs an edit before it can seal.
+      // Reopen only the newest group so no later boundary or contributor is discarded.
+      await repositories
+        .transaction(group.artifactId, async (transaction) => {
+          const reopened = await transaction.reopenLatestGroup(group);
+          reportSealFailure(group, error, reopened);
+        })
+        .catch((reopenError: unknown) => reportSealFailure(group, reopenError));
+      return;
+    }
+    reportSealFailure(group, error);
   }
 
   function clearRetry(group: LiveGroup): void {
@@ -118,6 +140,7 @@ export function createLiveGroupingService(
     assertWritable(update.artifactId);
     const group = await transaction.getOpenGroup(update.artifactId);
     if (group === undefined || group.epoch !== update.epoch) return;
+    if (retry(group)?.keepOpen === true) return group;
     const lastStep = (await transaction.listSteps(group.groupId)).at(-1);
     const handoff =
       lastStep !== undefined &&
@@ -250,7 +273,7 @@ export function createLiveGroupingService(
       await sealer.seal(repositories, group, now(), { background: true });
       clearRetry(group);
     } catch (error) {
-      reportSealFailure(attempted, error);
+      await handleSealFailure(attempted, error);
     }
   }
 
@@ -270,7 +293,7 @@ export function createLiveGroupingService(
         if (revision !== null) revisions.push(revision);
         clearRetry(group);
       } catch (error) {
-        reportSealFailure(group, error);
+        await handleSealFailure(group, error);
         if (!automatic) throw error;
         break;
       }
@@ -278,9 +301,14 @@ export function createLiveGroupingService(
     return revisions;
   }
 
-  async function freezeOpen(transaction: LiveRepositories, input: LiveEpoch): Promise<void> {
+  async function freezeOpen(
+    transaction: LiveRepositories,
+    input: LiveEpoch,
+    respectRetry = false,
+  ): Promise<void> {
     const open = await transaction.getOpenGroup(input.artifactId);
-    if (open?.epoch === input.epoch) await transaction.freezeGroup(open);
+    if (open?.epoch === input.epoch && (!respectRetry || retry(open) === undefined))
+      await transaction.freezeGroup(open);
   }
 
   async function checkpoint(input: LiveEpoch, automatic = false): Promise<string | null> {
@@ -288,7 +316,7 @@ export function createLiveGroupingService(
     if (closed) return null;
     const through = await repositories.transaction(artifactId, async (transaction) => {
       if ((await transaction.getSettings(artifactId))?.epoch !== input.epoch) return undefined;
-      await freezeOpen(transaction, input);
+      await freezeOpen(transaction, input, automatic);
       return transaction.lastGroupedSequence(input);
     });
     if (through === undefined) return null;

@@ -119,6 +119,7 @@ export interface LiveGroupRepository {
   getOpenGroup(artifactId: string): Promise<LiveGroup | undefined>;
   getFrozenGroup(artifactId: string): Promise<LiveGroup | undefined>;
   freezeGroup(group: LiveGroup): Promise<void>;
+  reopenLatestGroup(group: LiveGroup): Promise<boolean>;
   readFrozenBoardState(group: LiveGroup): Promise<Uint8Array | undefined>;
   extendGroup(
     input: LiveEpoch & { groupId: string; lastEditAt: Date; throughSequence?: number },

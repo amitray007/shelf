@@ -95,6 +95,25 @@ export function liveGroups(database: ShelfPostgresDatabase): LiveGroupRepository
         if (result.rows.length === 0) throw liveConflict('The live group boundary changed.');
       });
     },
+    reopenLatestGroup(input) {
+      const { artifactId, epoch, groupId } = input;
+      return writeLive(database, input, async (transaction) => {
+        const result = await sql`
+          update shelf_live_groups as candidate set frozen = false, frozen_board_state = null
+          where candidate.artifact_id = ${artifactId} and candidate.epoch = ${epoch}
+            and candidate.group_id = ${groupId} and candidate.sealed_at is null and candidate.frozen
+            and not exists (
+              select 1 from shelf_live_groups as other
+              where other.artifact_id = candidate.artifact_id and other.epoch = candidate.epoch
+                and other.group_id <> candidate.group_id and
+                  (other.through_sequence > candidate.through_sequence or
+                    (other.sealed_at is null and not other.frozen))
+            )
+          returning candidate.group_id
+        `.execute(transaction);
+        return result.rows.length === 1;
+      });
+    },
     async readFrozenBoardState({ artifactId, epoch, groupId }) {
       const result = await sql<{ state: Buffer | null }>`
         select frozen_board_state as state from shelf_live_groups
