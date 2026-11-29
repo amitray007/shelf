@@ -91,10 +91,9 @@ export function createLiveRestoreService(
     async restore({ artifactId, epoch, revisionId: sourceRevisionId, actorId, idempotencyKey }) {
       const key =
         idempotencyKey === undefined ? undefined : { artifactId, actorId, idempotencyKey };
-      let replayed = false;
-      const event = await repositories.transaction(artifactId, async (transaction) => {
+      async function replay(records: LiveRestoreRecords) {
         if (key !== undefined) {
-          const existing = await transaction.findRestore(key);
+          const existing = await records.findRestore(key);
           if (existing !== undefined) {
             const { sourceRevisionId: originalSource, ...result } = existing;
             if (originalSource !== sourceRevisionId) {
@@ -104,15 +103,22 @@ export function createLiveRestoreService(
                 { retryable: false },
               );
             }
-            replayed = true;
-            return result;
+            return { ...result, replayed: true };
           }
         }
-        if ((await transaction.getSettings(artifactId))?.epoch !== epoch) {
+      }
+      async function assertEpoch(current: LiveRepositories) {
+        if ((await current.getSettings(artifactId))?.epoch !== epoch) {
           throw new ShelfCoreError('LIVE_EDIT_CONFLICT', 'The live artifact epoch changed.', {
             retryable: false,
           });
         }
+      }
+
+      const plan = await repositories.transaction(artifactId, async (transaction) => {
+        const existing = await replay(transaction);
+        if (existing !== undefined) return { existing };
+        await assertEpoch(transaction);
         const source = await transaction.readLiveSnapshot(artifactId, sourceRevisionId);
         const stateFile = source?.entries.find(({ path }) => path === LIVE_SNAPSHOT_FILES.state);
         if (source === undefined || stateFile?.kind !== 'file') {
@@ -120,32 +126,45 @@ export function createLiveRestoreService(
             retryable: false,
           });
         }
-        const state = await readState(contentReader, stateFile.content);
-        for (
-          let frozen = await transaction.getFrozenGroup(artifactId);
-          frozen;
-          frozen = await transaction.getFrozenGroup(artifactId)
-        ) {
-          await sealer.seal(transaction, frozen, now());
-        }
-        const group = await transaction.getOpenGroup(artifactId);
-        if (group !== undefined) await sealer.seal(transaction, group, now());
-        // Restore copies the chosen revision under D4. The live slot tables keep current data.
-        const nextEpoch = await transaction.bumpEpoch({ artifactId, epoch, state });
-        const revisionId = generateRevisionId();
-        await transaction.insertLiveSnapshot({
-          ...source,
-          revisionId,
-          actorId,
-          sourceRevisionId,
-          contributors: [actorId],
-        });
-        const result = { artifactId, epoch: nextEpoch, previousEpoch: epoch, revisionId };
-        if (key !== undefined) await transaction.recordRestore(key, sourceRevisionId, result);
-        return result;
+        return { source, stateContent: stateFile.content };
       });
-      if (!replayed) onEpochChanged(event);
-      return { ...event, replayed };
+      if (plan.existing !== undefined) return plan.existing;
+      const { source } = plan;
+      const state = await readState(contentReader, plan.stateContent);
+
+      for (;;) {
+        const next = await repositories.transaction(artifactId, async (transaction) => {
+          const prior = await replay(transaction);
+          if (prior !== undefined) return { result: prior };
+          await assertEpoch(transaction);
+          const frozen = await transaction.getFrozenGroup(artifactId);
+          if (frozen !== undefined) return { group: frozen };
+          const open = await transaction.getOpenGroup(artifactId);
+          if (open !== undefined) {
+            await transaction.freezeGroup(open);
+            return { group: open };
+          }
+          // Restore reuses the immutable revision objects. Live slot versions keep their current data.
+          const nextEpoch = await transaction.bumpEpoch({ artifactId, epoch, state });
+          const revisionId = generateRevisionId();
+          await transaction.insertLiveSnapshot({
+            ...source,
+            revisionId,
+            actorId,
+            sourceRevisionId,
+            contributors: [actorId],
+          });
+          const result = { artifactId, epoch: nextEpoch, previousEpoch: epoch, revisionId };
+          if (key !== undefined) await transaction.recordRestore(key, sourceRevisionId, result);
+          return { result: { ...result, replayed: false } };
+        });
+        if (next.result !== undefined) {
+          const { replayed, ...event } = next.result;
+          if (!replayed) onEpochChanged(event);
+          return next.result;
+        }
+        await sealer.seal(repositories, next.group, now(), { background: true });
+      }
     },
   };
 }

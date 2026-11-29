@@ -5,38 +5,11 @@ import { slideChartSlots } from '@shelf/core/live/slides';
 import { replayYjsState } from '@shelf/core/live/yjs';
 import * as Y from 'yjs';
 import { readDoc } from './content/doc.js';
+import { projectRichText } from './content/rich-text.js';
+import { liveTreeBudget } from './content/tree.js';
 
 import { createSheetSnapshotSource } from './sheets/content.js';
 import { boardSnapshotSource } from './engines/tldraw/snapshot.js';
-
-function prosemirror(node: Y.XmlElement | Y.XmlText): unknown[] {
-  if (node instanceof Y.XmlText) {
-    return node
-      .toDelta()
-      .map(({ insert, attributes }: { insert: string; attributes?: Record<string, unknown> }) => ({
-        type: 'text',
-        text: insert,
-        ...(attributes === undefined
-          ? {}
-          : {
-              marks: Object.entries(attributes).map(([type, attrs]) => ({ type, attrs })),
-            }),
-      }));
-  }
-  const attrs = node.getAttributes();
-  const content = node
-    .toArray()
-    .flatMap((child) =>
-      child instanceof Y.XmlElement || child instanceof Y.XmlText ? prosemirror(child) : [],
-    );
-  return [
-    {
-      type: node.nodeName,
-      ...(Object.keys(attrs).length > 0 ? { attrs } : {}),
-      ...(content.length > 0 ? { content } : {}),
-    },
-  ];
-}
 
 function canonical(value: unknown): unknown {
   if (Array.isArray(value)) return value.map(canonical);
@@ -46,18 +19,6 @@ function canonical(value: unknown): unknown {
       .sort(([a], [b]) => (a < b ? -1 : Number(a > b)))
       .map(([key, item]) => [key, canonical(item)]),
   );
-}
-
-function slidesProjection(doc: Y.Doc) {
-  return {
-    type: 'doc',
-    content: doc
-      .getXmlFragment('default')
-      .toArray()
-      .flatMap((node) =>
-        node instanceof Y.XmlElement || node instanceof Y.XmlText ? prosemirror(node) : [],
-      ),
-  };
 }
 
 function slotNames(projection: ReturnType<typeof readDataDashboard> | { content?: unknown[] }) {
@@ -78,7 +39,7 @@ export async function committedSlotNames(
   try {
     replayYjsState(doc, stored);
     if (settings.liveType === 'data') return slotNames(readDataDashboard(doc));
-    if (settings.liveType === 'slides') return slotNames(slidesProjection(doc));
+    if (settings.liveType === 'slides') return slotNames(projectRichText(doc, 'slides'));
     if (settings.liveType === 'sheet')
       return new Set([...sheetModel(doc).bindings.values()].map(({ slot }) => slot));
     return slotNames(readDoc(doc).toJSON() as { content?: unknown[] });
@@ -95,11 +56,12 @@ export const yjsSnapshotSource: LiveSnapshotSource = {
       const type = settings.liveType;
       const projection =
         type === 'slides'
-          ? slidesProjection(doc)
+          ? projectRichText(doc, 'slides')
           : type === 'data'
             ? readDataDashboard(doc)
             : undefined;
-      const content = projection ?? (type === 'doc' ? readDoc(doc).toJSON() : doc.toJSON());
+      const content = projection ?? readDoc(doc).toJSON();
+      if (type === 'data') liveTreeBudget().json(content, 0);
       const slots: { slotName: string; version: number }[] = [];
       if ((type === 'data' || type === 'slides' || type === 'doc') && slotReader !== undefined) {
         for (const slotName of slotNames(projection ?? (content as { content?: unknown[] }))) {

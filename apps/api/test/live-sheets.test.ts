@@ -96,6 +96,26 @@ describe('sheet state', () => {
     ]);
   });
 
+  it.each(['evaluate', 'export'] as const)(
+    'rejects cumulative formula output before returning %s results',
+    async (kind) => {
+      const input = '=REPT("x",32767)';
+      await expect(
+        evaluateSheet({ kind: 'evaluate', inputs: [{ row: 1, column: 1, input }] }),
+      ).resolves.toEqual(['x'.repeat(32767)]);
+      const inputs = Array.from({ length: 1025 }, (_, index) => ({
+        row: (index % 1000) + 1,
+        column: Math.floor(index / 1000) + 1,
+        input,
+      }));
+      await expect(evaluateSheet({ kind, inputs })).rejects.toMatchObject({
+        code: 'LIVE_STATE_TOO_LARGE',
+        message: 'Evaluated sheet results exceed 32 MiB.',
+      });
+    },
+    15_000,
+  );
+
   it('limits distinct bound slots and lets a legacy sheet remove bindings', () => {
     const previous = new Y.Doc();
     const candidate = new Y.Doc();

@@ -1,6 +1,13 @@
 import type { Model } from '@ironcalc/wasm';
+import { LIVE_SHEET_RESULT_BYTES, LIVE_XLSX_EXPORT_BYTES } from '@shelf/contracts';
 
-import { assertSheetCap, type EngineCell, sheetColumnLimit, sheetRowLimit } from './model.js';
+import {
+  assertSheetCap,
+  type EngineCell,
+  sheetColumnLimit,
+  SheetModelError,
+  sheetRowLimit,
+} from './model.js';
 
 export interface SheetEngine {
   load(inputs: readonly EngineCell[]): void;
@@ -97,8 +104,21 @@ export function runSheetWork(engine: SheetEngine, work: SheetWork): SheetWorkRes
     if (work.kind === 'import') return engine.importXlsx(work.bytes);
     engine.load(work.inputs);
     engine.recalculate();
-    if (work.kind === 'export') return engine.exportXlsx();
-    return work.inputs.map(({ row, column }) => engine.readCell(row, column, work.escapeCsvText));
+    const encoder = new TextEncoder();
+    const values: string[] = [];
+    let remaining = LIVE_SHEET_RESULT_BYTES;
+    for (const { row, column } of work.inputs) {
+      const value = engine.readCell(row, column, work.kind === 'evaluate' && work.escapeCsvText);
+      remaining -= encoder.encode(JSON.stringify(value)).byteLength;
+      if (remaining < 0)
+        throw new SheetModelError('LIVE_STATE_TOO_LARGE', 'Evaluated sheet results exceed 32 MiB.');
+      if (work.kind === 'evaluate') values.push(value);
+    }
+    if (work.kind === 'evaluate') return values;
+    const bytes = engine.exportXlsx();
+    if (bytes.byteLength > LIVE_XLSX_EXPORT_BYTES)
+      throw new SheetModelError('LIVE_STATE_TOO_LARGE', 'The exported XLSX exceeds 32 MiB.');
+    return bytes;
   } finally {
     engine.dispose();
   }

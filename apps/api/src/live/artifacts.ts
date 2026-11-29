@@ -1,5 +1,6 @@
 import {
   ErrorEnvelopeSchema,
+  LIVE_CONTENT_RESPONSE_BYTES,
   LIVE_CREATE_BODY_BYTES,
   LIVE_EDIT_OPERATION,
   LIVE_PUSH_OPERATION,
@@ -53,15 +54,7 @@ import type { registerLiveRoutes } from './routes.js';
 import { registerDataSlotRoutes } from './data/routes.js';
 import { registerSlidesExportRoute } from './slides/export-route.js';
 import { liveRevocationsFor } from './revocations.js';
-import {
-  invalidSlot,
-  MAX_SLOT_BYTES,
-  readSlotRows,
-  slotRequestHash,
-  storeSlotPayload,
-  validateSlotRows,
-  validateSlotSettings,
-} from './slots.js';
+import { invalidSlot, MAX_SLOT_BYTES, pushLiveSlot, validateSlotSettings } from './slots.js';
 
 export interface LiveArtifactPersistence {
   repositories: LiveRepositories;
@@ -160,14 +153,13 @@ export function registerLiveArtifactRoutes(
     artifactId: string,
     repositories: LiveRepositories,
   ) {
-    if (
-      actor.authenticationMethod === 'human-session' &&
-      (await settings(artifactId, repositories)).editMode === 'locked'
-    ) {
+    const current = await settings(artifactId, repositories);
+    if (actor.authenticationMethod === 'human-session' && current.editMode === 'locked') {
       throw new ShelfCoreError('LIVE_ARTIFACT_LOCKED', 'The live artifact is locked.', {
         retryable: false,
       });
     }
+    return current;
   }
 
   app.post<{ Body: LiveCreateRequest }>(
@@ -349,38 +341,22 @@ export function registerLiveArtifactRoutes(
       const { actor, signal } = await authorize(request, reply, LIVE_PUSH_OPERATION);
       const { id: artifactId, slot: slotName } = request.params;
       const { rows, idempotencyKey } = request.body;
-      const store = persistence();
-      const requestHash = slotRequestHash(rows);
-      const key = { artifactId, slotName, actorId: actor.actorId, idempotencyKey };
-      const result = await store.repositories.transaction(artifactId, async (repositories) => {
-        const old = await repositories.findSlotPush({ ...key, requestHash });
-        if (old !== undefined) {
-          return { version: old, replayed: true };
-        }
-
-        await requireOpenForHuman(actor, artifactId, repositories);
-        const slot = await repositories.getSlot(key);
-        if (slot === undefined)
-          throw invalidSlot('The slot has not been declared.', 'slot', 'is unknown');
-        if (rows.length > slot.rowCap)
-          throw invalidSlot('The slot row cap was exceeded.', 'rows', 'exceeds the slot row cap');
-        const previous =
-          slot.mode === 'append' ? await repositories.readSlotVersion(key) : undefined;
-        const combined =
-          previous === undefined
-            ? rows
-            : [...(await readSlotRows(previous, dependencies, signal)), ...rows];
-        if (combined.length > slot.rowCap)
-          throw invalidSlot('The slot row cap was exceeded.', 'rows', 'exceeds the slot row cap');
-        validateSlotRows(slot.schema, combined);
-        const payload = await storeSlotPayload(dependencies.contentStore, combined, signal);
-        return repositories.pushSlotVersion({
-          ...key,
-          requestHash,
-          payload,
-          rowCount: combined.length,
-        });
-      });
+      const result = await pushLiveSlot(
+        {
+          repositories: persistence().repositories,
+          contentStore: dependencies.contentStore,
+          contentReader: dependencies.contentReader,
+          async writableEpoch(repositories) {
+            return (await requireOpenForHuman(actor, artifactId, repositories)).epoch;
+          },
+          reportCleanupError(err) {
+            request.log.error({ err }, 'Could not discard an uncommitted slot payload.');
+          },
+        },
+        { artifactId, slotName, actorId: actor.actorId, idempotencyKey },
+        rows,
+        signal,
+      );
       if (!result.replayed) options?.onSlotPushed?.(artifactId, slotName, result.version.version);
       return {
         ...version(artifactId),
@@ -509,6 +485,24 @@ function registerEngineRoutes(
   app.get<ContentRequest>(
     `${base}/:id/content`,
     {
+      onSend: async (request, reply, body: unknown) => {
+        const format = request.query.format ?? 'json';
+        if (
+          reply.statusCode === 200 &&
+          format !== 'tldr' &&
+          typeof body === 'string' &&
+          Buffer.byteLength(body) > LIVE_CONTENT_RESPONSE_BYTES[format]
+        ) {
+          throw new ShelfCoreError(
+            'LIVE_STATE_TOO_LARGE',
+            'The live content response exceeds its size limit.',
+            {
+              retryable: false,
+            },
+          );
+        }
+        return body;
+      },
       schema: {
         operationId: 'getLiveContentV1',
         params: LiveArtifactParamsSchema,

@@ -41,6 +41,8 @@ export interface ContentStore {
     staged: StagedContent,
     descriptor: { contentHash: string; byteCount: number },
   ): Promise<SealedContent>;
+  /** Remove an object known to be unreferenced after its owning write was abandoned. */
+  deleteSealed?(contentId: string): Promise<void>;
 }
 
 export interface ContentByteRange {

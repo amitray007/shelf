@@ -2,7 +2,9 @@ import { createHash } from 'node:crypto';
 import { openAsBlob } from 'node:fs';
 import { extname, resolve } from 'node:path';
 import {
+  LIVE_CONTENT_RESPONSE_BYTES,
   LIVE_LIMITS,
+  LIVE_XLSX_IMPORT_BYTES,
   LiveCheckpointResultSchema,
   LiveContentResultSchema,
   LiveEditRequestSchema,
@@ -135,7 +137,7 @@ export function readLive(
     {
       path: `${artifactPath(id)}/content?format=${format}`,
       method: 'GET',
-      ...(format === 'tldr' ? { maxResponseBytes: MAX_TLDR_BYTES } : {}),
+      maxResponseBytes: format === 'tldr' ? MAX_TLDR_BYTES : LIVE_CONTENT_RESPONSE_BYTES[format],
     },
     LiveContentResultSchema,
     fetch,
@@ -212,9 +214,10 @@ async function readImport(
   const sheet = type === 'sheet' && (extension === '.csv' || extension === '.xlsx');
   if (!markdown && !sheet)
     throw usageFailure('Use --from with Markdown for doc or slides, or CSV or XLSX for sheet.');
+  const maxBytes = extension === '.xlsx' ? LIVE_XLSX_IMPORT_BYTES : 7 * 1024 * 1024;
   try {
     const file = await openAsBlob(path);
-    if (file.size <= 7 * 1024 * 1024) {
+    if (file.size <= maxBytes) {
       if (extension === '.xlsx')
         return {
           format: 'xlsx',
@@ -225,7 +228,7 @@ async function readImport(
   } catch {
     throw usageFailure('The import must be a readable file.');
   }
-  throw usageFailure('The import exceeds 7 MiB.');
+  throw usageFailure(`The import exceeds ${maxBytes / (1024 * 1024)} MiB.`);
 }
 
 function validateLiveType(type: string): void {

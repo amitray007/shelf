@@ -3,7 +3,12 @@ import {
   LIVE_PROJECTION_BYTES,
   LiveArtifactParamsSchema,
 } from '@shelf/contracts';
-import { ArtifactNotFoundError, type LiveRepositories, ShelfCoreError } from '@shelf/core';
+import {
+  ArtifactNotFoundError,
+  type LiveRepositories,
+  type LiveSlotVersion,
+  ShelfCoreError,
+} from '@shelf/core';
 import { type JSONContent, slideChartSlots } from '@shelf/core/live/slides';
 import { slotFields } from '@shelf/core/live/data';
 import type { FastifyInstance, FastifyReply, FastifyRequest } from 'fastify';
@@ -54,12 +59,15 @@ export function registerSlidesExportRoute(
     async (request, reply) => {
       const { signal } = await authorize(request, reply);
       const artifactId = request.params.id;
-      const input = await repositories().transaction(artifactId, async (repository) => {
+      const captured = await repositories().transaction(artifactId, async (repository) => {
         const state = await repository.getSettings(artifactId);
         if (state?.liveType !== 'slides') throw new ArtifactNotFoundError();
         const content = await readSlidesContent(repository, state, 'json');
         const deck = content.content as JSONContent;
-        const slots = new Map<string, SlideExportSlot>();
+        const versions = new Map<
+          string,
+          { fields: ReadonlySet<string>; version: LiveSlotVersion | undefined }
+        >();
         let bytes = 0;
         for (const slotName of new Set(slideChartSlots(deck.content ?? []))) {
           const key = { artifactId, slotName };
@@ -76,23 +84,27 @@ export function registerSlidesExportRoute(
               },
             );
           }
-          slots.set(slotName, {
-            fields: slotFields(declaration.schema),
-            rows: version ? await readSlotRows(version, dependencies, signal) : [],
-          });
+          versions.set(slotName, { fields: slotFields(declaration.schema), version });
         }
-        return { deck, slots };
+        return { deck, versions };
       });
+      const slots = new Map<string, SlideExportSlot>();
+      for (const [slotName, { fields, version }] of captured.versions) {
+        slots.set(slotName, {
+          fields,
+          rows: version ? await readSlotRows(version, dependencies, signal) : [],
+        });
+      }
       if (request.query.format === 'html') {
         const { exportSlidesHtml } = await import('./html.js');
         return reply
           .header('Cache-Control', 'no-store')
           .header('Content-Disposition', 'attachment; filename="shelf-deck.html"')
           .type('text/html; charset=utf-8')
-          .send(exportSlidesHtml(input.deck, input.slots, signal));
+          .send(exportSlidesHtml(captured.deck, slots, signal));
       }
       const { exportPptx } = await import('./pptx.js');
-      const bytes = await exportPptx(input.deck, input.slots, signal);
+      const bytes = await exportPptx(captured.deck, slots, signal);
       return reply
         .header('Cache-Control', 'no-store')
         .header('Content-Disposition', 'attachment; filename="shelf-deck.pptx"')

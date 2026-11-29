@@ -7,17 +7,16 @@ import {
   liveDocField,
   MarkdownManager,
 } from '@shelf/core/live/doc';
-import { liveSlidesExtensions, liveSlidesField, liveSlidesSchema } from '@shelf/core/live/slides';
+import { liveSlidesExtensions, liveSlidesField } from '@shelf/core/live/slides';
 import { prosemirrorToYDoc } from '@tiptap/y-tiptap';
 import * as Y from 'yjs';
 
-import { docSchema } from './doc.js';
+import { docSchema, readRichText, slidesSchema } from './rich-text.js';
 import { invalidSlot } from '../slots.js';
 
 const extensions = liveDocExtensions();
 const markdown = new MarkdownManager({ extensions });
 const slidesExtensions = liveSlidesExtensions();
-const slidesSchema = liveSlidesSchema();
 const maxMarkdownBytes = 256 * 1024;
 const markdownOrigin = 'https://shelf.invalid';
 
@@ -88,6 +87,7 @@ export function importMarkdown(type: 'doc' | 'slides', content: string): Uint8Ar
     node.check();
     const doc = prosemirrorToYDoc(node, slides ? liveSlidesField : liveDocField);
     try {
+      readRichText(doc, type);
       return Y.encodeStateAsUpdate(doc);
     } finally {
       doc.destroy();

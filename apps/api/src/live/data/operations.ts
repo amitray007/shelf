@@ -6,6 +6,7 @@ import type { LiveSlotRepository } from '@shelf/core';
 import {
   applyDataOperation,
   dataMaps,
+  readDataDashboard,
   dataTileProblem,
   type DataTile,
   slotFields,
@@ -20,6 +21,7 @@ import * as Y from 'yjs';
 
 import type { YjsAgentSessionInput } from '../engines/yjs/agent.js';
 import { invalidSlot } from '../slots.js';
+import { liveTreeBudget } from '../content/tree.js';
 
 const validateSpec = new Ajv({
   strict: false,
@@ -150,6 +152,7 @@ export function validateDataTransition(
   if (tiles._length !== 0 || layout._length !== 0)
     reject('state', 'must contain only dashboard maps');
   if (tiles.size > 100 || layout.size > 100) reject('state', 'supports up to 100 tiles');
+  liveTreeBudget().json(readDataDashboard(candidate), 0);
   for (const [id, position] of layout) {
     if (!validTileId(id) || !validDataPosition(position))
       reject('layout', 'contains an invalid position');

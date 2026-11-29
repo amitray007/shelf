@@ -231,6 +231,7 @@ async function writeSnapshot(
   artifactId: string,
   snapshot: LiveSnapshot,
   previousHash?: string,
+  written?: string[],
 ): Promise<StoredLiveSnapshot | undefined> {
   const { contentStore, generateRevisionId = () => createOpaqueId('rev') } = dependencies;
   assertLiveSnapshotLimits(
@@ -267,8 +268,13 @@ async function writeSnapshot(
   if (canonical.contentHash === previousHash) return undefined;
 
   const entries: StoredFolderFileEntry[] = [];
-  for (const file of files) entries.push(await writeFile(file));
+  for (const file of files) {
+    const entry = await writeFile(file);
+    if (file.write !== undefined) written?.push(entry.content.contentId);
+    entries.push(entry);
+  }
   const manifest = await sealFolderManifest(contentStore, canonical);
+  written?.push(manifest.contentId);
   return {
     artifactId,
     revisionId: generateRevisionId(),
@@ -321,7 +327,7 @@ export function createLiveInitialSeal(
 }
 
 export function createLiveSealer(dependencies: LiveSealerDependencies): LiveSealer {
-  const { source } = dependencies;
+  const { source, contentStore } = dependencies;
   return {
     async seal(repositories, group, at, options) {
       const { artifactId, epoch, throughSequence = 0 } = group;
@@ -348,10 +354,16 @@ export function createLiveSealer(dependencies: LiveSealerDependencies): LiveSeal
         });
       }
       const read = (transaction: LiveRepositories) => readGroupState(transaction, group);
-      const { settings, committed } =
+      const input =
         options?.background === true
-          ? await repositories.transaction(artifactId, read)
+          ? await repositories.transaction(artifactId, async (transaction) =>
+              (await transaction.getFrozenGroup(artifactId))?.groupId === group.groupId
+                ? read(transaction)
+                : undefined,
+            )
           : await read(repositories);
+      if (input === undefined) return null;
+      const { settings, committed } = input;
       if (
         firstStep === undefined ||
         settings?.epoch !== epoch ||
@@ -368,28 +380,43 @@ export function createLiveSealer(dependencies: LiveSealerDependencies): LiveSeal
         sequence: throughSequence,
         slots: repositories,
       });
-      const sealed = await writeSnapshot(
-        dependencies,
-        repositories,
-        artifactId,
-        snapshot,
-        await repositories.latestSnapshotHash(artifactId),
-      );
-      return publish(async (transaction) => {
-        if (sealed !== undefined) {
-          await transaction.insertLiveSnapshot({
-            ...sealed,
-            actorId: firstStep.actorId,
-            contributors: [...new Set(steps.map(({ actorId }) => actorId))],
-          });
+      const written: string[] = [];
+      let mayHaveCommitted = false;
+      try {
+        const sealed = await writeSnapshot(
+          dependencies,
+          repositories,
+          artifactId,
+          snapshot,
+          await repositories.latestSnapshotHash(artifactId),
+          written,
+        );
+        return await publish(async (transaction) => {
+          if (sealed !== undefined) {
+            await transaction.insertLiveSnapshot({
+              ...sealed,
+              actorId: firstStep.actorId,
+              contributors: [...new Set(steps.map(({ actorId }) => actorId))],
+            });
+          }
+          // The current board state may already cover later groups.
+          if (settings.liveType !== 'board')
+            await transaction.compact({
+              artifactId,
+              epoch,
+              state: snapshot.state,
+              throughSequence,
+            });
+          const revisionId = sealed?.revisionId ?? null;
+          await close(transaction, revisionId);
+          mayHaveCommitted = true;
+          return revisionId;
+        });
+      } finally {
+        if (!mayHaveCommitted && options?.background === true) {
+          for (const id of written) await contentStore.deleteSealed?.(id).catch(() => undefined);
         }
-        // The current board state may already cover later groups.
-        if (settings.liveType !== 'board')
-          await transaction.compact({ artifactId, epoch, state: snapshot.state, throughSequence });
-        const revisionId = sealed?.revisionId ?? null;
-        await close(transaction, revisionId);
-        return revisionId;
-      });
+      }
     },
   };
 }

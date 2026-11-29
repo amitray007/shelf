@@ -76,12 +76,7 @@ it('exports 32 MiB of slide slot data and rejects overflow before opening the ne
     addChart('overflow');
     const result = await app.inject(url);
     expect(result.json()).toMatchObject({ error: { code: 'LIVE_STATE_TOO_LARGE' } });
-    expect(read.mock.calls.map(([payload]) => payload)).toMatchObject([
-      { contentId: 'one' },
-      { contentId: 'two' },
-      { contentId: 'three' },
-      { contentId: 'four' },
-    ]);
+    expect(read).not.toHaveBeenCalled();
   } finally {
     await app.close();
     doc.destroy();
