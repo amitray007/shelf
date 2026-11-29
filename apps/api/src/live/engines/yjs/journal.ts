@@ -7,12 +7,15 @@ import type {
   LiveSettings,
 } from '@shelf/core';
 import { ShelfCoreError } from '@shelf/core';
+import { liveDocField } from '@shelf/core/live/doc';
 import { validateSheetTransition } from '@shelf/core/live/sheets';
+import { liveSlidesField } from '@shelf/core/live/slides';
 import { assertDeclaredSheetSlots, sheetError } from '../../sheets/operations.js';
 import { planYjsAgentUpdate, replayYjsState, validateYjsUpdate } from '@shelf/core/live/yjs';
 import * as Y from 'yjs';
 
-import { validateDataUpdate } from '../../data/operations.js';
+import { changedCharts, validateChartReferences } from '../../content/charts.js';
+import { validateDataTile, validateDataTransition } from '../../data/operations.js';
 import type { AgentWrite } from './agent.js';
 import type { PresencePeer } from './presence.js';
 import { isEmptyYjsUpdate } from './wire.js';
@@ -200,16 +203,31 @@ export async function commitYjsUpdate(
   if (plan.update.byteLength > UPDATE_LIMIT) throw new Error('The Yjs update is too large.');
   const conflicted = !plan.planned;
   let sheetSlots: Set<string> | undefined;
-  const validate =
-    settings.liveType === 'sheet'
-      ? (candidate: Y.Doc) => {
-          try {
-            sheetSlots = validateSheetTransition(document, candidate, human);
-          } catch (error) {
-            sheetError(error);
-          }
+  let tiles: ReturnType<typeof validateDataTransition> = [];
+  let charts: ReturnType<typeof changedCharts> = [];
+  const validate = (candidate: Y.Doc) => {
+    switch (settings.liveType) {
+      case 'sheet':
+        try {
+          sheetSlots = validateSheetTransition(document, candidate, human);
+        } catch (error) {
+          sheetError(error);
         }
-      : undefined;
+        break;
+      case 'data':
+        tiles = validateDataTransition(document, candidate);
+        break;
+      case 'doc':
+      case 'slides':
+        charts = changedCharts(
+          document,
+          candidate,
+          settings.liveType === 'doc' ? liveDocField : liveSlidesField,
+        );
+        break;
+      // no default
+    }
+  };
   const update = conflicted ? undefined : validateYjsUpdate(document, plan.update, validate);
   const changed = update !== undefined;
   if (!changed && agent === undefined) {
@@ -240,8 +258,8 @@ export async function commitYjsUpdate(
       }
       if (sheetSlots !== undefined)
         await assertDeclaredSheetSlots(repository, artifactId, sheetSlots);
-      if (changed && settings.liveType === 'data')
-        await validateDataUpdate(document, update, artifactId, repository);
+      for (const tile of tiles) await validateDataTile(tile, artifactId, repository);
+      await validateChartReferences(charts, artifactId, repository);
       const sequence = changed
         ? await repository.append({ ...key, actorId, update })
         : room.sequence;

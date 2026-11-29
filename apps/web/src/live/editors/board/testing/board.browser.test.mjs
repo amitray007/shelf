@@ -29,6 +29,10 @@ import {
   createBoardEngine,
   emptyBoardSnapshot,
 } from '../../../../../../api/src/live/engines/tldraw/index.js';
+import {
+  boardSnapshotAssets,
+  decodeBoardSnapshot,
+} from '../../../../../../api/src/live/engines/tldraw/snapshot.js';
 
 const requireApi = createRequire(new URL('../../../../../../api/package.json', import.meta.url));
 const { Pool } = requireApi('pg');
@@ -187,6 +191,9 @@ describeBrowser(skipReason ?? 'Live board canvas on PostgreSQL', () => {
         code === selector ? share : undefined,
       );
       const agentCommit = Promise.withResolvers();
+      const imageCommit = Promise.withResolvers();
+      let holdImageCommit = false;
+      let imageCommitStarted = false;
       const board = createBoardEngine(
         {
           repositories,
@@ -194,6 +201,17 @@ describeBrowser(skipReason ?? 'Live board canvas on PostgreSQL', () => {
             ...grouping,
             async recordUpdate(tx, update) {
               if (update.actorId === 'agent') await agentCommit.promise;
+              if (update.actorId === 'owner' && holdImageCommit) {
+                const stored = await tx.readState(artifactId);
+                if (
+                  stored &&
+                  boardSnapshotAssets(decodeBoardSnapshot(stored.state.state), artifactId).length >
+                    0
+                ) {
+                  imageCommitStarted = true;
+                  await imageCommit.promise;
+                }
+              }
               await grouping.recordUpdate(tx, update);
             },
           },
@@ -291,8 +309,22 @@ describeBrowser(skipReason ?? 'Live board canvas on PostgreSQL', () => {
       const uploaded = first.waitForResponse(
         (response) => response.request().method() === 'POST' && response.url().endsWith('/assets'),
       );
-      await pasteImage(first);
-      expect((await uploaded).status()).toBe(201);
+      const visitorImageRequests = [];
+      visitor.on('request', (request) => {
+        if (request.url().includes('/live/assets/')) visitorImageRequests.push(request.url());
+      });
+      holdImageCommit = true;
+      try {
+        await pasteImage(first);
+        expect((await uploaded).status()).toBe(201);
+        await browserExpect(visitor.locator('[data-shape-type="image"]')).toHaveCount(1);
+        await browserExpect(second.locator('img.tl-image')).toBeVisible();
+        await browserExpect.poll(() => imageCommitStarted).toBe(true);
+        expect(visitorImageRequests).toEqual([]);
+      } finally {
+        holdImageCommit = false;
+        imageCommit.resolve();
+      }
       for (const page of [second, visitor]) {
         const image = page.locator('img.tl-image');
         await browserExpect(image).toBeVisible();
@@ -300,6 +332,7 @@ describeBrowser(skipReason ?? 'Live board canvas on PostgreSQL', () => {
           .poll(() => image.evaluate((element) => element.naturalWidth))
           .toBeGreaterThan(0);
       }
+      expect(visitorImageRequests).toHaveLength(1);
 
       const presence = (page) => page.getByRole('list', { name: 'Present collaborators' });
       await browserExpect(presence(first)).toContainText('Board collaborator');

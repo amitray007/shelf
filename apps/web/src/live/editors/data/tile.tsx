@@ -2,7 +2,7 @@ import { Table } from '@cloudflare/kumo/components/table';
 import type { LiveSlotRow } from '@shelf/contracts';
 import { lazy, Suspense, useEffect, useState } from 'react';
 
-import type { DataTile } from '@shelf/core/live/data';
+import { type DataTile, dataTileProblem } from '@shelf/core/live/data';
 
 import type { SlotState } from './slot-data.js';
 
@@ -66,7 +66,20 @@ function Kpi({
   );
 }
 
-export function TileBody({ tile, slot }: { tile: DataTile; slot: SlotState | undefined }) {
+export function TileBody({
+  tile,
+  slot,
+  sealed,
+}: {
+  tile: DataTile | undefined;
+  slot: SlotState | undefined;
+  sealed: boolean;
+}) {
+  // Sealed rows do not include the declared schema, and may omit optional fields.
+  const fields = !sealed && slot?.state === 'ready' ? new Set(slot.data.fields) : undefined;
+  const problem = dataTileProblem(tile, fields);
+  if (problem !== undefined || tile === undefined)
+    return <output>{problem ?? 'The tile is invalid.'}</output>;
   if (slot === undefined) return <output>Loading slot…</output>;
   if (slot.state === 'error') return <output>{slot.message}</output>;
   if (slot.data.version === null) return <output>This slot has no data yet.</output>;

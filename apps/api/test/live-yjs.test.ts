@@ -131,7 +131,7 @@ describePostgres('Yjs gateway with committed PostgreSQL state', () => {
     await admin.end();
   });
 
-  async function artifact(liveType: 'doc' | 'sheet' = 'doc') {
+  async function artifact(liveType: 'doc' | 'sheet' | 'data' | 'slides' = 'doc') {
     const artifactId = `art_${randomBytes(16).toString('base64url')}`;
     await sql.query(
       "insert into shelf_artifacts (artifact_id, kind, name, workspace_id, installation_id) values ($1, 'live', 'Example', 'workspace', 'installation')",
@@ -139,7 +139,7 @@ describePostgres('Yjs gateway with committed PostgreSQL state', () => {
     );
     const state = new Y.Doc();
     if (liveType === 'sheet') initializeSheet(state, 2, 2);
-    else state.getMap('doc').set('block', 'start');
+    else if (liveType === 'doc') state.getMap('doc').set('block', 'start');
     await repos.initialize({
       artifactId,
       editMode: 'open',
@@ -169,6 +169,105 @@ describePostgres('Yjs gateway with committed PostgreSQL state', () => {
     await vi.waitFor(() => expect(client.provider.synced).toBe(true));
     return client;
   }
+
+  const chart = {
+    mark: 'bar',
+    encoding: { x: { field: 'amount', type: 'quantitative' } },
+  };
+
+  function declare(artifactId: string, slotName: string) {
+    return repos.declareSlot({
+      artifactId,
+      slotName,
+      schema: { type: 'object', properties: { amount: { type: 'number' } } },
+      mode: 'replace',
+      rowCap: 20,
+      retainVersions: 2,
+    });
+  }
+
+  it.each(['map', 'sequence'] as const)(
+    'rejects a disallowed dashboard chart in a raw Yjs %s update',
+    async (root) => {
+      const artifactId = await artifact('data');
+      await declare(artifactId, 'metrics');
+      const client = await connect(await open(), { artifactId });
+      const doc = new Y.Doc();
+      const tile = {
+        type: 'chart',
+        title: 'Chart',
+        slot: 'metrics',
+        spec: { ...chart, width: 800 },
+      };
+      try {
+        if (root === 'map') doc.getMap('tiles').set('chart', tile);
+        else doc.getArray('tiles').push([tile]);
+        expect(await sendRawWrite(client, messageYjsUpdate, Y.encodeStateAsUpdate(doc))).toBe(-1);
+        expect((await repos.readState(artifactId))?.state.committedSequence).toBe(0);
+      } finally {
+        doc.destroy();
+      }
+    },
+  );
+
+  it.each(['doc', 'slides'] as const)(
+    'rejects a disallowed raw Yjs chart in a %s',
+    async (type) => {
+      const artifactId = await artifact(type);
+      await declare(artifactId, 'metrics');
+      const server = await open();
+      const client = await connect(server, { artifactId });
+      const doc = new Y.Doc();
+      try {
+        const node = new Y.XmlElement('chart');
+        node.setAttribute('slot', 'metrics');
+        node.setAttribute('spec', chart as unknown as string);
+        const root = doc.getXmlFragment('default');
+        if (type === 'slides') {
+          const slide = new Y.XmlElement('slide');
+          slide.setAttribute('slideId', 'opening');
+          slide.insert(0, [node]);
+          root.insert(0, [slide]);
+        } else root.insert(0, [node]);
+        expect(await sendRawWrite(client, messageYjsUpdate, Y.encodeStateAsUpdate(doc))).toBe(1);
+
+        node.setAttribute('spec', { ...chart, width: 800 } as unknown as string);
+        const committed = await repos.readState(artifactId);
+        expect(await sendRawWrite(client, messageYjsUpdate, Y.encodeStateAsUpdate(doc))).toBe(-1);
+        expect((await repos.readState(artifactId))?.state.committedSequence).toBe(
+          committed?.state.committedSequence,
+        );
+      } finally {
+        doc.destroy();
+      }
+    },
+  );
+
+  it('sends visitors slot events only for referenced slots in committed state', async () => {
+    const artifactId = await artifact('data');
+    await declare(artifactId, 'private-slot');
+    await declare(artifactId, 'metrics');
+    const server = await open();
+    const member = await connect(server, { artifactId });
+    const visitor = await connect(server, { artifactId, permission: 'view' });
+    const doc = new Y.Doc();
+    try {
+      doc
+        .getMap('tiles')
+        .set('chart', { type: 'chart', title: 'Chart', slot: 'metrics', spec: chart });
+      expect(await sendRawWrite(member, messageYjsUpdate, Y.encodeStateAsUpdate(doc))).toBe(1);
+      server.engine.slotPushed(artifactId, 'private-slot', 4);
+      await server.engine.drain();
+      server.engine.slotPushed(artifactId, 'metrics', 5);
+      await vi.waitFor(() => {
+        expect(member.messages).toContain('slot: private-slot v4');
+        expect(visitor.messages).toContain('slot: metrics v5');
+      });
+      expect(visitor.messages).not.toContain('slot: private-slot v4');
+    } finally {
+      doc.destroy();
+    }
+  });
 
   it('converges while view peers remain invisible and editor identity is stamped', async () => {
     const artifactId = await artifact();

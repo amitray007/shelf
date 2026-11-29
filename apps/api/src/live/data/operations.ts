@@ -1,4 +1,5 @@
 import { createHash } from 'node:crypto';
+import { isDeepStrictEqual } from 'node:util';
 
 import { type LiveDataOperation, LiveDataOperationSchema } from '@shelf/contracts';
 import type { LiveSlotRepository } from '@shelf/core';
@@ -6,6 +7,7 @@ import {
   applyDataOperation,
   dataMaps,
   dataTileProblem,
+  type DataTile,
   slotFields,
   validDataPosition,
   validTileId,
@@ -136,45 +138,45 @@ export function runDataOperations(
   return runAgentSession({ ...input, steps: dataEditSteps(operations, plan) });
 }
 
-export async function validateDataUpdate(
-  document: Y.Doc,
-  update: Uint8Array,
-  artifactId: string,
-  repository: SlotReader,
-): Promise<void> {
-  const candidate = new Y.Doc();
-  try {
-    Y.applyUpdate(candidate, Y.encodeStateAsUpdate(document));
-    const before = dataMaps(candidate);
-    const changed = new Set<string>();
-    before.tiles.observe((event) => {
-      for (const id of event.keysChanged) changed.add(id);
-    });
-    Y.applyUpdate(candidate, update);
-    for (const key of candidate.share.keys()) {
-      if (key !== 'tiles' && key !== 'layout') reject('state', 'contains an unknown dashboard map');
-    }
-    for (const [id, position] of before.layout) {
-      if (!validTileId(id) || !validDataPosition(position))
-        reject('layout', 'contains an invalid position');
-    }
-    if (before.tiles.size > 100 || before.layout.size > 100)
-      reject('state', 'supports up to 100 tiles');
-    for (const id of changed) {
-      if (!validTileId(id)) reject('tileId', 'must be a valid tile ID');
-      const tile: unknown = before.tiles.get(id);
-      if (tile === undefined) continue;
-      if (
-        typeof tile !== 'object' ||
-        tile === null ||
-        Array.isArray(tile) ||
-        tile instanceof Y.AbstractType
-      ) {
-        reject('tile', 'must be a JSON object');
-      }
-      await validateDataTile(tile as Record<string, unknown>, artifactId, repository);
-    }
-  } finally {
-    candidate.destroy();
+export function validateDataTransition(
+  previous: Y.Doc,
+  candidate: Y.Doc,
+): Record<string, unknown>[] {
+  for (const key of candidate.share.keys()) {
+    if (key !== 'tiles' && key !== 'layout') reject('state', 'contains an unknown dashboard map');
   }
+  const { tiles, layout } = dataMaps(candidate);
+  // Yjs can store sequence entries in a map root, where map iteration cannot see them.
+  if (tiles._length !== 0 || layout._length !== 0)
+    reject('state', 'must contain only dashboard maps');
+  if (tiles.size > 100 || layout.size > 100) reject('state', 'supports up to 100 tiles');
+  for (const [id, position] of layout) {
+    if (!validTileId(id) || !validDataPosition(position))
+      reject('layout', 'contains an invalid position');
+  }
+  const before = dataMaps(previous).tiles;
+  const changed: Record<string, unknown>[] = [];
+  for (const [id, value] of tiles) {
+    if (before.has(id) && unchangedTile(before.get(id), value)) continue;
+    if (!validTileId(id)) reject('tileId', 'must be a valid tile ID');
+    const tile: unknown = value;
+    if (
+      typeof tile !== 'object' ||
+      tile === null ||
+      Array.isArray(tile) ||
+      tile instanceof Y.AbstractType
+    ) {
+      reject('tile', 'must be a JSON object');
+    }
+    changed.push(tile as Record<string, unknown>);
+  }
+  return changed;
+}
+
+function unchangedTile(before: DataTile | undefined, next: DataTile): boolean {
+  return (
+    !(before instanceof Y.AbstractType) &&
+    !(next instanceof Y.AbstractType) &&
+    isDeepStrictEqual(before, next)
+  );
 }

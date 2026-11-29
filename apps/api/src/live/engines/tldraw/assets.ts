@@ -125,29 +125,35 @@ export function registerBoardAssets(
           throw new Error('Board asset storage must support sealed-object cleanup.');
         await store.deleteSealed(content.contentId);
       };
+      const path = `assets/${name}`;
 
       let registered: Awaited<ReturnType<typeof repositories.registerLiveAsset>>;
+      let registrationStarted = false;
       try {
         const current = await policy.authorize(
           { artifactId, engine: 'tldraw', permission: 'edit' },
           authority,
         );
         if (current?.epoch !== access.epoch) throw new AuthorizationDeniedError();
+        registrationStarted = true;
         registered = await repositories.registerLiveAsset({
           artifactId,
           epoch: access.epoch,
           mediaType,
-          path: `assets/${name}`,
+          path,
           content,
           maxTotalBytes: boardAssetMaxBytes,
         });
       } catch (error) {
-        if (
-          error instanceof ShelfCoreError &&
-          'deleteSealed' in store &&
-          typeof store.deleteSealed === 'function'
-        )
-          await store.deleteSealed(content.contentId);
+        // A connection failure can occur after the registration commits.
+        const canDiscard =
+          !registrationStarted ||
+          error instanceof ShelfCoreError ||
+          (await repositories
+            .readLiveAsset(artifactId, path)
+            .then((current) => current?.content.contentId !== content.contentId)
+            .catch(() => false));
+        if (canDiscard) await discardUpload().catch(() => undefined);
         throw error;
       }
       if (registered.contentId !== content.contentId) await discardUpload();

@@ -19,13 +19,20 @@ export function slideRecord(value: unknown): Record<string, unknown> | undefined
     : undefined;
 }
 
-function fieldEncoding(value: unknown, fields: ReadonlySet<string>): boolean {
-  const encoding = slideRecord(value);
+function chartRecord(value: unknown): Record<string, unknown> | undefined {
+  const record = slideRecord(value);
+  if (record === undefined) return;
+  const prototype: unknown = Object.getPrototypeOf(record);
+  return prototype === null || prototype === Object.prototype ? record : undefined;
+}
+
+function fieldEncoding(value: unknown, fields: ReadonlySet<string> | undefined): boolean {
+  const encoding = chartRecord(value);
   return (
     encoding !== undefined &&
     Object.keys(encoding).every((key) => ['field', 'type', 'title'].includes(key)) &&
     typeof encoding.field === 'string' &&
-    fields.has(encoding.field) &&
+    (fields === undefined || fields.has(encoding.field)) &&
     !/[.[\]\\]/u.test(encoding.field) &&
     typeof encoding.type === 'string' &&
     fieldTypes.has(encoding.type) &&
@@ -34,9 +41,9 @@ function fieldEncoding(value: unknown, fields: ReadonlySet<string>): boolean {
 }
 
 /** Embed a single view whose data comes only from the referenced Shelf slot. */
-export function validateSlotChart(spec: unknown, fields: ReadonlySet<string>): boolean {
-  const view = slideRecord(spec);
-  const encoding = slideRecord(view?.encoding);
+export function validateSlotChart(spec: unknown, fields?: ReadonlySet<string>): boolean {
+  const view = chartRecord(spec);
+  const encoding = chartRecord(view?.encoding);
   return (
     view !== undefined &&
     Object.keys(view).every((key) => ['mark', 'encoding', 'title'].includes(key)) &&

@@ -7,7 +7,7 @@ import {
   parseDataOperations,
   prepareDataPlan,
   validateDataTile,
-  validateDataUpdate,
+  validateDataTransition,
 } from './operations.js';
 
 const schema = { properties: { quarter: { type: 'string' }, total: { type: 'number' } } };
@@ -57,15 +57,13 @@ describe('live dashboard model', () => {
     });
   });
 
-  it('rejects row data embedded in a browser update', async () => {
+  it('rejects row data embedded in a browser update', () => {
     const current = new Y.Doc();
     const client = new Y.Doc();
     client.getMap('rows').set('revenue', [{ total: 12 }]);
-    await expect(
-      validateDataUpdate(current, Y.encodeStateAsUpdate(client), 'artifact', repository),
-    ).rejects.toMatchObject({
+    expect(() => validateDataTransition(current, client)).toThrow(expect.objectContaining({
       code: 'INVALID_REQUEST',
-    });
+    }));
     current.destroy();
     client.destroy();
   });

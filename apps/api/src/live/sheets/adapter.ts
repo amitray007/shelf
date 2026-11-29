@@ -38,7 +38,11 @@ export function createSheetAdapter(options: {
           };
         }
         const values = sheet.cells.length
-          ? await evaluateSheet<string[]>({ kind: 'evaluate', inputs: sheet.cells })
+          ? await evaluateSheet<string[]>({
+              kind: 'evaluate',
+              inputs: sheet.cells,
+              escapeCsvText: format === 'csv',
+            })
           : [];
         const cells = sheet.cells.map((cell, index) => ({ ...cell, value: values[index] ?? '' }));
         if (format === 'csv')

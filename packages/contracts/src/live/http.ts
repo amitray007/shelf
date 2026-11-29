@@ -9,6 +9,7 @@ import {
 import { WorkspaceIdSchema } from '../workspaces.js';
 import { LiveEditModeSchema, LiveTypeSchema } from './model.js';
 import {
+  LIVE_BOARD_EDIT_LIMIT,
   LiveBoardOperationSchema,
   LiveDataOperationSchema,
   LiveDocOperationSchema,
@@ -39,6 +40,10 @@ const publisherText = Type.String({
   pattern: '\\S',
 });
 
+export const LIVE_XLSX_IMPORT_BYTES = 10 * 1024 * 1024;
+const xlsxBase64Length = 4 * Math.ceil(LIVE_XLSX_IMPORT_BYTES / 3);
+export const LIVE_CREATE_BODY_BYTES = xlsxBase64Length + 1024 * 1024;
+
 export const LiveCreateRequestSchema = Type.Object(
   {
     workspaceId: WorkspaceIdSchema,
@@ -46,13 +51,22 @@ export const LiveCreateRequestSchema = Type.Object(
     title: publisherText,
     description: publisherText,
     importContent: Type.Optional(
-      Type.Object(
-        {
-          format: Type.Union([Type.Literal('markdown'), Type.Literal('csv'), Type.Literal('xlsx')]),
-          content: Type.String({ maxLength: 10 * 1024 * 1024 }),
-        },
-        { additionalProperties },
-      ),
+      Type.Union([
+        Type.Object(
+          {
+            format: Type.Union([Type.Literal('markdown'), Type.Literal('csv')]),
+            content: Type.String({ maxLength: 10 * 1024 * 1024 }),
+          },
+          { additionalProperties },
+        ),
+        Type.Object(
+          {
+            format: Type.Literal('xlsx'),
+            content: Type.String({ maxLength: xlsxBase64Length }),
+          },
+          { additionalProperties },
+        ),
+      ]),
     ),
     slots: Type.Optional(Type.Array(LiveSlotDeclarationSchema)),
   },
@@ -116,11 +130,15 @@ export const LiveContentResultSchema = Type.Union([
 function edits<Kind extends string, Operation extends TSchema>(
   liveType: Kind,
   operation: Operation,
+  maxItems?: number,
 ) {
   return Type.Object(
     {
       liveType: Type.Literal(liveType),
-      operations: Type.Array(operation, { minItems: 1 }),
+      operations: Type.Array(operation, {
+        minItems: 1,
+        ...(maxItems === undefined ? {} : { maxItems }),
+      }),
       status: Type.Optional(Type.String({ maxLength: 128 })),
       idempotencyKey: Type.Optional(LiveIdempotencyKeySchema),
     },
@@ -133,7 +151,7 @@ export const LiveEditRequestSchema = Type.Union([
   edits('slides', LiveSlidesOperationSchema),
   edits('sheet', LiveSheetOperationSchema),
   edits('data', LiveDataOperationSchema),
-  edits('board', LiveBoardOperationSchema),
+  edits('board', LiveBoardOperationSchema, LIVE_BOARD_EDIT_LIMIT),
 ]);
 
 // Validate this shape after the server decides that the edit should be paced.

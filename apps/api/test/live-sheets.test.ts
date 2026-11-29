@@ -13,6 +13,23 @@ import * as Y from 'yjs';
 import { evaluateSheet } from '../dist/live/sheets/evaluation.js';
 
 describe('sheet state', () => {
+  it('escapes text values in CSV, including a formula that returns text', async () => {
+    const inputs = ["'=Total", "'+Credit", "'-42", '@Notes', '="-10"', '-42'].map(
+      (input, index) => ({ input, row: 1, column: index + 1 }),
+    );
+    await expect(evaluateSheet({ kind: 'evaluate', inputs, escapeCsvText: true })).resolves.toEqual(
+      ["'=Total", "'+Credit", "'-42", "'@Notes", "'-10", '-42'],
+    );
+    await expect(evaluateSheet({ kind: 'evaluate', inputs })).resolves.toEqual([
+      '=Total',
+      '+Credit',
+      '-42',
+      '@Notes',
+      '-10',
+      '-42',
+    ]);
+  });
+
   it('limits distinct bound slots and lets a legacy sheet remove bindings', () => {
     const previous = new Y.Doc();
     const candidate = new Y.Doc();

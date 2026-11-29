@@ -1,8 +1,8 @@
 import { finished } from 'node:stream/promises';
+import { LIVE_XLSX_IMPORT_BYTES } from '@shelf/contracts';
 import { fromBufferPromise, type Entry, type ZipFile } from 'yauzl';
 
 const mib = 1024 * 1024;
-export const xlsxUploadLimit = 10 * mib;
 const entryLimit = 256;
 const totalLimit = 50 * mib;
 const entrySizeLimit = 16 * mib;
@@ -36,7 +36,7 @@ async function verifyEntry(zip: ZipFile, entry: Entry) {
 }
 
 export async function validateXlsxArchive(bytes: Uint8Array) {
-  if (bytes.byteLength > xlsxUploadLimit)
+  if (bytes.byteLength > LIVE_XLSX_IMPORT_BYTES)
     throw new ArchiveError('The compressed XLSX workbook exceeds 10 MiB.');
   let zip: ZipFile | undefined;
   try {

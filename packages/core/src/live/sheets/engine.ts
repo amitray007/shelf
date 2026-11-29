@@ -6,14 +6,14 @@ export interface SheetEngine {
   load(inputs: readonly EngineCell[]): void;
   setCell(cell: EngineCell): void;
   recalculate(): void;
-  readCell(row: number, column: number): string;
+  readCell(row: number, column: number, escapeCsvText?: boolean): string;
   importXlsx(bytes: Uint8Array): EngineCell[];
   exportXlsx(): Uint8Array;
   dispose(): void;
 }
 
 export type SheetWork =
-  | { kind: 'evaluate'; inputs: EngineCell[] }
+  | { kind: 'evaluate'; inputs: EngineCell[]; escapeCsvText?: boolean }
   | { kind: 'import'; bytes: Uint8Array }
   | { kind: 'export'; inputs: EngineCell[] };
 
@@ -21,6 +21,7 @@ export type SheetWorkResult = string[] | EngineCell[] | Uint8Array;
 
 type Workbook = typeof Model;
 type XlsxWorkbook = typeof import('@ironcalc/wasm-xlsx').Model;
+const textCellType = 2;
 
 export function ironCalcEngine(Model: Workbook, Xlsx?: XlsxWorkbook): SheetEngine {
   const book = new Model('Sheet', 'en', 'UTC', 'en');
@@ -40,8 +41,13 @@ export function ironCalcEngine(Model: Workbook, Xlsx?: XlsxWorkbook): SheetEngin
     recalculate() {
       book.evaluate();
     },
-    readCell(row, column) {
-      return book.getFormattedCellValue(0, row, column);
+    readCell(row, column, escapeCsvText) {
+      const value = book.getFormattedCellValue(0, row, column);
+      return escapeCsvText &&
+        /^[=+@-]/u.test(value) &&
+        book.getCellType(0, row, column) === textCellType
+        ? `'${value}`
+        : value;
     },
     importXlsx(bytes) {
       if (!Xlsx) throw new Error('XLSX support is unavailable.');
@@ -92,7 +98,7 @@ export function runSheetWork(engine: SheetEngine, work: SheetWork): SheetWorkRes
     engine.load(work.inputs);
     engine.recalculate();
     if (work.kind === 'export') return engine.exportXlsx();
-    return work.inputs.map(({ row, column }) => engine.readCell(row, column));
+    return work.inputs.map(({ row, column }) => engine.readCell(row, column, work.escapeCsvText));
   } finally {
     engine.dispose();
   }

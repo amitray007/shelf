@@ -14,7 +14,8 @@ import type { FastifyInstance } from 'fastify';
 import { Pool } from 'pg';
 import { afterAll, beforeAll, describe, expect, it } from 'vitest';
 
-import { createShelfApp } from '../src/app.js';
+// XLSX imports run the compiled sheet worker in a Node worker thread.
+import { createShelfApp } from '../dist/app.js';
 
 const adminUrl = process.env.SHELF_TEST_POSTGRES_URL;
 const suite = adminUrl === undefined ? describe.skip : describe;
@@ -209,6 +210,46 @@ suite('live artifact HTTP routes with PostgreSQL', () => {
     ).toMatchObject({ latest_revision_id: expect.stringMatching(/^rev_/u) });
   });
 
+  it('authenticates live create and slot push before parsing JSON', async () => {
+    const artifactId = await create();
+    const malformed = (url: string, role?: string) =>
+      app.inject({
+        method: 'POST',
+        url,
+        headers: { 'content-type': 'application/json', ...(role ? headers(role) : {}) },
+        payload: '{',
+      });
+    for (const url of [createPath, `${createPath}/${artifactId}/slots/metrics/versions`]) {
+      expect((await malformed(url)).json()).toMatchObject({
+        error: { code: 'AUTHENTICATION_REQUIRED' },
+      });
+      expect((await malformed(url, 'editor')).statusCode).toBe(400);
+    }
+  });
+
+  it('passes a 10 MiB decoded workbook through to XLSX archive validation', async () => {
+    const response = await sheetsApp.inject({
+      method: 'POST',
+      url: createPath,
+      headers: headers('editor'),
+      payload: {
+        ...createBody,
+        liveType: 'sheet',
+        importContent: {
+          format: 'xlsx',
+          content: Buffer.alloc(10 * 1024 * 1024).toString('base64'),
+        },
+      },
+    });
+    expect(response.statusCode).toBe(400);
+    expect(response.json()).toMatchObject({
+      error: {
+        code: 'INVALID_REQUEST',
+        message: expect.stringContaining('The XLSX archive is invalid'),
+      },
+    });
+  }, 15_000);
+
   it.each(['board', 'sheet'])('gates %s creation by configuration', async (liveType) => {
     const response = await app.inject({
       method: 'POST',
@@ -291,6 +332,9 @@ suite('live artifact HTTP routes with PostgreSQL', () => {
 
     const push = (payload: Record<string, unknown>, role = 'feeder') =>
       app.inject({ method: 'POST', url: `${slot}/versions`, headers: headers(role), payload });
+    expect(
+      (await push({ rows: [{ count: 1 }], idempotencyKey: 'locked-human' }, 'human')).json(),
+    ).toMatchObject({ error: { code: 'LIVE_ARTIFACT_LOCKED' } });
     expect((await push({ rows: [{ count: 1 }] })).statusCode).toBe(400);
     expect(
       (await push({ rows: [{ count: 1 }], idempotencyKey: 'first' }, 'viewer')).statusCode,

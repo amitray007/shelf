@@ -1,4 +1,4 @@
-import { type Document, Hocuspocus, MessageType } from '@hocuspocus/server';
+import { type Connection, type Document, Hocuspocus, MessageType } from '@hocuspocus/server';
 import type {
   LiveEpoch,
   LiveGroupingService,
@@ -9,6 +9,7 @@ import type { WebSocket } from 'ws';
 
 import type { LiveAgentPacing } from '../../../server-config.js';
 import type { LiveEngine, LiveFirstMessage } from '../../engines.js';
+import { committedSlotNames } from '../../snapshot.js';
 import { createFrameBudget } from '../frame-budget.js';
 import { type AgentPeer, createYjsAgentRunner } from './agent.js';
 import {
@@ -35,6 +36,14 @@ interface Context extends PresencePeer {
   invalidated: AbortController;
   ready: { connected: boolean };
   saved?: number | undefined;
+}
+
+function activeConnection({ context }: Connection<Context>, epoch: number): boolean {
+  return context.ready.connected && !context.signal.aborted && context.claims.epoch === epoch;
+}
+
+function visitor({ context }: Connection<Context>): boolean {
+  return 'shareId' in context.claims.authority;
 }
 
 const SOCKET_REQUEST = new Request('http://localhost/api/v1/live/connect');
@@ -316,17 +325,35 @@ export function createYjsEngine(options: YjsEngineOptions) {
     },
   });
 
+  async function broadcastSlot(artifactId: string, slotName: string, version: number) {
+    const document = hocuspocus.documents.get(artifactId);
+    const room = document === undefined ? undefined : rooms.get(document);
+    if (document === undefined || room === undefined) return;
+    const { epoch } = room;
+    const message = `slot: ${slotName} v${version}`;
+    document.broadcastStateless(message, (c) => activeConnection(c, epoch) && !visitor(c));
+    if (!document.getConnections().some((c) => activeConnection(c, epoch) && visitor(c))) return;
+    const settings = await options.repositories.getSettings(artifactId);
+    const type = settings?.liveType;
+    if (settings?.epoch !== epoch || type === undefined || type === 'board') return;
+    const names = await committedSlotNames(options.repositories, {
+      artifactId,
+      epoch,
+      liveType: type,
+    });
+    if (names?.has(slotName))
+      document.broadcastStateless(message, (c) => activeConnection(c, epoch) && visitor(c));
+  }
+
   return {
     register,
     async drain(): Promise<void> {
       while (pending.size > 0) await Promise.allSettled(pending);
     },
     slotPushed(artifactId: string, slotName: string, version: number): void {
-      try {
-        hocuspocus.documents.get(artifactId)?.broadcastStateless(`slot: ${slotName} v${version}`);
-      } catch (error) {
-        options.reportError?.(error);
-      }
+      void track(broadcastSlot(artifactId, slotName, version)).catch(
+        options.reportError ?? (() => undefined),
+      );
     },
     lockChanged(artifactId: string): void {
       const document = hocuspocus.documents.get(artifactId);
