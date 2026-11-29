@@ -849,6 +849,20 @@ async function requestContentStream(
   throw failure('INTERNAL_ERROR', 'Shelf returned too many redirects.');
 }
 
+export async function downloadLivePptx(
+  context: RemoteContext,
+  artifactId: string,
+  fetch: typeof globalThis.fetch = defaultDependencies.fetch,
+): Promise<RevisionContentDownload> {
+  const allowInsecureLoopback = context.allowInsecureLoopback ?? false;
+  const origin = installationOrigin(context.installationUrl, allowInsecureLoopback);
+  const url = new URL(
+    `/api/v1/live/artifacts/${encodeURIComponent(artifactId)}/export?format=pptx`,
+    origin,
+  );
+  return requestContentStream(url, { token: context.token, allowInsecureLoopback }, { fetch });
+}
+
 export async function downloadRevisionContent(
   options: DownloadRevisionContentOptions,
   dependencies: Pick<ShelfClientDependencies, 'fetch'> = defaultDependencies,

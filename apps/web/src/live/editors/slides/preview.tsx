@@ -1,5 +1,9 @@
 import { DOMSerializer, type Node as ProseMirrorNode } from '@tiptap/pm/model';
 
+import { useLayoutEffect, useMemo, useRef } from 'react';
+import { createPortal } from 'react-dom';
+
+import { SlideChart } from './chart.js';
 import { readShelfDesignTokens } from '../../../design/tokens.js';
 
 function renderSlide(node: ProseMirrorNode): HTMLElement {
@@ -7,13 +11,27 @@ function renderSlide(node: ProseMirrorNode): HTMLElement {
 }
 
 export function SlidePreview({ node }: { node: ProseMirrorNode }) {
+  const container = useRef<HTMLDivElement>(null);
+  const { slide, charts } = useMemo(() => {
+    const element = renderSlide(node);
+    const figures = [...element.querySelectorAll('.shelf-slide-chart')];
+    const portals: ReturnType<typeof createPortal>[] = [];
+    node.descendants((child) => {
+      if (child.type.name !== 'chart') return;
+      const figure = figures.shift();
+      if (!figure) return;
+      figure.replaceChildren();
+      portals.push(createPortal(<SlideChart attrs={child.attrs} />, figure));
+    });
+    return { slide: element, charts: portals };
+  }, [node]);
+  useLayoutEffect(() => {
+    container.current?.replaceChildren(slide);
+  }, [slide]);
   return (
-    <div
-      className="doc-content slides-content"
-      ref={(element) => {
-        if (element) element.replaceChildren(renderSlide(node));
-      }}
-    />
+    <div className="doc-content slides-content" ref={container}>
+      {charts}
+    </div>
   );
 }
 

@@ -158,7 +158,8 @@ export function registerDataSlotRoutes(
     return { type: 'protected-session' as const, shareId, sessionId: session.sessionId };
   }
 
-  async function pinnedDashboard(
+  async function pinnedContent(
+    liveType: 'data' | 'slides',
     authority: Parameters<typeof resolve>[0]['authority'],
     signal: AbortSignal,
   ) {
@@ -166,7 +167,7 @@ export function registerDataSlotRoutes(
     if (share.target.mode !== 'pinned') throw new ShareNotFoundError();
     const repository = repositories();
     const { artifactId } = share.artifact;
-    if ((await repository.getSettings(artifactId))?.liveType !== 'data')
+    if ((await repository.getSettings(artifactId))?.liveType !== liveType)
       throw new ShareNotFoundError();
     const snapshot = await repository.readLiveSnapshot(artifactId, share.target.revisionId);
     const file = snapshot?.entries.find((entry) => entry.path === 'content.json');
@@ -187,7 +188,8 @@ export function registerDataSlotRoutes(
     const share = await resolve({ authority, signal });
     const repository = repositories();
     const { artifactId } = share.artifact;
-    if ((await repository.getSettings(artifactId))?.liveType !== 'data')
+    const liveType = (await repository.getSettings(artifactId))?.liveType;
+    if (liveType !== 'data' && liveType !== 'slides')
       throw new ShareNotFoundError();
     // Share visitors may read the current payload, or the exact payload sealed into their pin.
     if (share.target.mode === 'pinned') {
@@ -223,7 +225,8 @@ export function registerDataSlotRoutes(
       const { signal } = await authorizeMember(request, reply);
       const { id, slot } = request.params;
       const repository = repositories();
-      if ((await repository.getSettings(id))?.liveType !== 'data')
+      const liveType = (await repository.getSettings(id))?.liveType;
+      if (liveType !== 'data' && liveType !== 'slides')
         throw new ArtifactNotFoundError();
       return workingSlot(repository, dependencies, id, slot, request.query, signal);
     },
@@ -286,7 +289,8 @@ export function registerDataSlotRoutes(
     },
     async (request, reply) => {
       protect(reply);
-      return pinnedDashboard(
+      return pinnedContent(
+        'data',
         protectedAuthority(request, request.params.shareId),
         requestCancellationSignal(request, reply),
       );
@@ -303,7 +307,46 @@ export function registerDataSlotRoutes(
     },
     async (request, reply) => {
       protect(reply);
-      return pinnedDashboard(
+      return pinnedContent(
+        'data',
+        { type: 'public', publicCode: request.params.selector },
+        requestCancellationSignal(request, reply),
+      );
+    },
+  );
+
+  const slides = Type.Object({ type: Type.Literal('doc'), content: Type.Array(Type.Unknown()) });
+  app.get<{ Params: Omit<ProtectedParams, 'slot'> }>(
+    '/api/v1/public/shares/:shareId/live/slides',
+    {
+      schema: {
+        operationId: 'readProtectedSealedSlidesV1',
+        params: Type.Object({ shareId: OpaqueShareIdSchema }),
+        response: { 200: slides, '4xx': ErrorEnvelopeSchema, '5xx': ErrorEnvelopeSchema },
+      },
+    },
+    async (request, reply) => {
+      protect(reply);
+      return pinnedContent(
+        'slides',
+        protectedAuthority(request, request.params.shareId),
+        requestCancellationSignal(request, reply),
+      );
+    },
+  );
+  app.get<{ Params: Omit<PublicParams, 'slot'> }>(
+    '/api/v1/public/shares/by-selector/:selector/live/slides',
+    {
+      schema: {
+        operationId: 'readPublicSealedSlidesV1',
+        params: Type.Object({ selector: PublicShareCodeSchema }),
+        response: { 200: slides, '4xx': ErrorEnvelopeSchema, '5xx': ErrorEnvelopeSchema },
+      },
+    },
+    async (request, reply) => {
+      protect(reply);
+      return pinnedContent(
+        'slides',
         { type: 'public', publicCode: request.params.selector },
         requestCancellationSignal(request, reply),
       );

@@ -7,7 +7,8 @@ export function LiveShareView({ payload }: { payload: PublicLivePayload }) {
     authority.accessType === 'protected'
       ? { kind: 'protected' as const, shareId: authority.shareId }
       : { kind: 'public' as const, selector: authority.publicCode };
-  const pinnedData = liveType === 'data' && resolution.target.mode === 'pinned';
+  const pinnedData =
+    (liveType === 'data' || liveType === 'slides') && resolution.target.mode === 'pinned';
   const sealed = pinnedData || snapshot !== undefined;
   const accessKey = sync.kind === 'protected' ? sync.shareId : sync.selector;
   return (

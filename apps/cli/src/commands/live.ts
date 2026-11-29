@@ -26,7 +26,7 @@ import { Type } from 'typebox';
 import { Value } from 'typebox/value';
 
 import { downloadToPath } from '../download.js';
-import { requestLiveArtifact } from '../client.js';
+import { downloadLivePptx, requestLiveArtifact } from '../client.js';
 import {
   type RemoteContextOptions,
   resolveRemoteContext,
@@ -236,8 +236,8 @@ export function registerLiveCommands(
     },
   );
 
-  withArtifact(live.command('export').description('Export a live document'))
-    .requiredOption('--format <format>', 'markdown or docx')
+  withArtifact(live.command('export').description('Export a live artifact'))
+    .requiredOption('--format <format>', 'markdown, docx or pptx')
     .requiredOption('--output <path>', 'destination file')
     .option('--overwrite', 'replace an existing output file')
     .action(
@@ -245,16 +245,21 @@ export function registerLiveCommands(
         options: ArtifactOptions & { format: string; output: string; overwrite?: boolean },
       ) => {
         const { format, output, overwrite } = options;
-        if (format !== 'markdown' && format !== 'docx')
-          throw usageFailure('The export format must be markdown or docx.');
+        if (format !== 'markdown' && format !== 'docx' && format !== 'pptx')
+          throw usageFailure('The export format must be markdown, docx or pptx.');
         finish(
           await downloadToPath(
             {
               outputPath: output,
               ...(overwrite === undefined ? {} : { overwrite }),
-              failureMessage: 'Could not write the document export.',
+              failureMessage: 'Could not write the live export.',
             },
             async () => {
+              if (format === 'pptx') {
+                artifactPath(options.artifact);
+                const context = await resolveRemoteContext(options, runtime);
+                return downloadLivePptx(context, options.artifact, runtime.fetch);
+              }
               const result = await readLive(
                 options,
                 format === 'docx' ? 'json' : 'markdown',

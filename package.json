@@ -14,7 +14,7 @@
     "backup:create:dev": "node --env-file=.env.dev apps/api/dist/operator/cli.js backup create",
     "backup:restore": "node apps/api/dist/operator/cli.js backup restore",
     "backup:restore:dev": "node --env-file=.env.dev apps/api/dist/operator/cli.js backup restore",
-    "build": "tsc -b packages/contracts packages/core packages/auth packages/postgres packages/storage apps/renderer apps/api apps/cli && pnpm --filter @shelf/web build",
+    "build": "tsc -b packages/contracts packages/core packages/auth packages/postgres packages/storage apps/renderer apps/api apps/cli && node apps/api/src/live/slides/build-theme.mjs && pnpm --filter @shelf/web build",
     "check": "pnpm format:check && pnpm lint && pnpm typecheck && pnpm test",
     "dev": "node apps/api/scripts/dev-runner.mjs",
     "dev:check": "node apps/api/scripts/dev-runner.mjs --check",

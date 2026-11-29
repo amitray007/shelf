@@ -45,7 +45,7 @@ const Slide = Node.create({
   },
 });
 
-const Chart = Node.create({
+export const SlideChartNode = Node.create({
   name: 'chart',
   group: 'block',
   atom: true,
@@ -67,7 +67,10 @@ const Chart = Node.create({
   },
 });
 
-export function liveSlidesExtensions(ids: Partial<typeof UniqueID.options> = {}) {
+export function liveSlidesExtensions(
+  ids: Partial<typeof UniqueID.options> = {},
+  chart = SlideChartNode,
+) {
   return [
     ...liveDocExtensions(ids).map((extension) =>
       extension.name === 'starterKit'
@@ -76,7 +79,7 @@ export function liveSlidesExtensions(ids: Partial<typeof UniqueID.options> = {})
     ),
     Node.create({ name: 'doc', topNode: true, content: 'slide*' }),
     Slide,
-    Chart,
+    chart,
   ];
 }
 
@@ -85,7 +88,7 @@ export function liveSlidesSchema() {
 }
 
 function markdownManager() {
-  return new MarkdownManager({ extensions: [...liveDocExtensions(), Chart] });
+  return new MarkdownManager({ extensions: [...liveDocExtensions(), SlideChartNode] });
 }
 
 export function parseSlideMarkdown(markdown: string): JSONContent[] {

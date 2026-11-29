@@ -6,6 +6,7 @@ import {
   liveSlidesExtensions,
   liveSlidesField,
   slideLayouts,
+  slideChartSlots,
   type SlideLayout,
 } from '@shelf/core/live/slides';
 import { type Editor, Extension } from '@tiptap/core';
@@ -24,6 +25,7 @@ import { editor as placeholder } from '../../placeholder-editor.js';
 import { renderLiveCaret } from '../doc/caret.js';
 import '../doc/editor.css';
 import { DocToolbar } from '../doc/toolbar.js';
+import { PinnedDeck, SlideChartExtension, SlideSlots, useSlideSlots } from './chart.js';
 import { downloadDeck, SlidePreview } from './preview.js';
 import './editor.css';
 
@@ -203,7 +205,13 @@ function Deck({
   editor,
   editable,
   author,
+  source,
+  artifactId,
+  provider = null,
 }: {
+  source: LiveEditorProps['sync'];
+  artifactId: string;
+  provider?: HocuspocusProvider | null;
   editor: Editor;
   editable: boolean;
   author: boolean;
@@ -214,6 +222,12 @@ function Deck({
     equalityFn: Object.is,
   });
   const slides = readSlides(doc);
+  const slots = useSlideSlots(
+    source,
+    artifactId,
+    slideChartSlots(doc.toJSON().content ?? []),
+    provider,
+  );
   const [selection, setSelection] = useState<string>();
   const [presenting, setPresenting] = useState(false);
   const [exportError, setExportError] = useState(false);
@@ -330,7 +344,9 @@ function Deck({
           {!editable && author && <div aria-hidden style={{ blockSize: toolbarHeight }} />}
           {!selected && <p className="slides-empty">No slides yet.</p>}
           <div className="slides-canvas" hidden={!selected}>
-            <EditorContent editor={editor} />
+            <SlideSlots.Provider value={slots}>
+              <EditorContent editor={editor} />
+            </SlideSlots.Provider>
           </div>
         </div>
       </div>
@@ -347,7 +363,9 @@ function Deck({
       >
         {presenting && selected && (
           <div className="slides-canvas">
-            <SlidePreview node={selected.node} />
+            <SlideSlots.Provider value={slots}>
+              <SlidePreview node={selected.node} />
+            </SlideSlots.Provider>
           </div>
         )}
         <div className="slides-present-controls">
@@ -375,10 +393,14 @@ function Deck({
 
 function DeckEditor({
   provider,
+  artifactId,
+  source,
   author,
   editable,
 }: {
   provider: HocuspocusProvider;
+  artifactId: string;
+  source: LiveEditorProps['sync'];
   author: boolean;
   editable: boolean;
 }) {
@@ -396,10 +418,13 @@ function DeckEditor({
     },
     extensions: [
       protectOtherSlides,
-      ...liveSlidesExtensions({
-        updateDocument: author,
-        filterTransaction: (transaction) => !isChangeOrigin(transaction),
-      }),
+      ...liveSlidesExtensions(
+        {
+          updateDocument: author,
+          filterTransaction: (transaction) => !isChangeOrigin(transaction),
+        },
+        SlideChartExtension,
+      ),
       Collaboration.configure({ document: provider.document, field: liveSlidesField }),
       ...(author
         ? [
@@ -416,7 +441,18 @@ function DeckEditor({
         : []),
     ],
   });
-  return editor && <Deck editor={editor} editable={editable} author={author} />;
+  return (
+    editor && (
+      <Deck
+        editor={editor}
+        editable={editable}
+        author={author}
+        provider={provider}
+        artifactId={artifactId}
+        source={source}
+      />
+    )
+  );
 }
 
 function ConnectedDeck({ artifactId, permission, sync, onSync }: LiveEditorProps) {
@@ -467,6 +503,8 @@ function ConnectedDeck({ artifactId, permission, sync, onSync }: LiveEditorProps
       <DeckEditor
         key={room.provider.document.clientID}
         provider={room.provider}
+        artifactId={artifactId}
+        source={sync}
         author={room.author}
         editable={state?.connection === 'connected' && state.permission === 'edit'}
       />
@@ -474,7 +512,15 @@ function ConnectedDeck({ artifactId, permission, sync, onSync }: LiveEditorProps
   );
 }
 
-function SnapshotDeck({ snapshot }: { snapshot: JSONContent }) {
+function SnapshotDeck({
+  snapshot,
+  artifactId,
+  source,
+}: {
+  snapshot: JSONContent;
+  artifactId: string;
+  source: LiveEditorProps['pinnedDataSource'];
+}) {
   const editor = useEditor({
     immediatelyRender: false,
     injectCSS: false,
@@ -487,9 +533,22 @@ function SnapshotDeck({ snapshot }: { snapshot: JSONContent }) {
         role: 'document',
       },
     },
-    extensions: [...liveSlidesExtensions({ updateDocument: false }), protectOtherSlides],
+    extensions: [
+      ...liveSlidesExtensions({ updateDocument: false }, SlideChartExtension),
+      protectOtherSlides,
+    ],
   });
-  return editor && <Deck editor={editor} editable={false} author={false} />;
+  return (
+    editor && (
+      <Deck
+        editor={editor}
+        editable={false}
+        author={false}
+        artifactId={artifactId}
+        source={source}
+      />
+    )
+  );
 }
 
 function validSnapshot(value: unknown): JSONContent | undefined {
@@ -507,12 +566,35 @@ function validSnapshot(value: unknown): JSONContent | undefined {
 export const editor: LiveEditorModule = {
   mount(container, props) {
     const snapshot = 'snapshot' in props ? validSnapshot(props.snapshot) : undefined;
-    if (props.sync === undefined && !snapshot) return placeholder.mount(container, props);
+    if (props.sync === undefined && !snapshot && !props.pinnedDataSource)
+      return placeholder.mount(container, props);
     const stage = container.appendChild(document.createElement('div'));
     stage.className = 'slides-editor';
     const root = createRoot(stage);
     const update = (next: LiveEditorProps) =>
-      root.render(snapshot ? <SnapshotDeck snapshot={snapshot} /> : <ConnectedDeck {...next} />);
+      root.render(
+        snapshot ? (
+          <SnapshotDeck
+            snapshot={snapshot}
+            artifactId={next.artifactId}
+            source={next.pinnedDataSource}
+          />
+        ) : next.pinnedDataSource ? (
+          <PinnedDeck
+            source={next.pinnedDataSource}
+            validate={validSnapshot}
+            render={(deck) => (
+              <SnapshotDeck
+                snapshot={deck}
+                artifactId={next.artifactId}
+                source={next.pinnedDataSource}
+              />
+            )}
+          />
+        ) : (
+          <ConnectedDeck {...next} />
+        ),
+      );
     update(props);
     return {
       update,

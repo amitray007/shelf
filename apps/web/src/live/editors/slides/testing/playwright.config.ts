@@ -4,7 +4,7 @@ import { defineConfig, devices } from '@playwright/test';
 const baseURL = 'http://127.0.0.1:43890';
 
 export default defineConfig({
-  testMatch: '**/*.e2e.ts',
+  testMatch: 'slides.e2e.ts',
   workers: 1,
   timeout: 60_000,
   outputDir: '../../../../../test-results/live-slides',

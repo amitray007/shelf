@@ -1,5 +1,6 @@
 import type { LiveSnapshotSource } from '@shelf/core';
 import { dataMaps, readDataDashboard } from '@shelf/core/live/data';
+import { slideChartSlots } from '@shelf/core/live/slides';
 import { replayYjsState } from '@shelf/core/live/yjs';
 import * as Y from 'yjs';
 import { readDoc } from './content/doc.js';
@@ -70,8 +71,12 @@ export const yjsSnapshotSource: LiveSnapshotSource = {
               ? readDataDashboard(doc)
               : doc.toJSON();
       const slots: { slotName: string; version: number }[] = [];
-      if (type === 'data' && slotReader !== undefined) {
-        const names = new Set([...dataMaps(doc).tiles.values()].map((tile) => tile.slot));
+      if ((type === 'data' || type === 'slides') && slotReader !== undefined) {
+        const names = new Set(
+          type === 'data'
+            ? [...dataMaps(doc).tiles.values()].map((tile) => tile.slot)
+            : slideChartSlots((content as { content: unknown[] }).content),
+        );
         for (const slotName of names) {
           const version = await slotReader.readSlotVersion({
             artifactId: settings.artifactId,

@@ -48,6 +48,7 @@ import { requestCancellationSignal } from '../request-cancellation.js';
 import type { LiveContentRegistry } from './content/registry.js';
 import type { registerLiveRoutes } from './routes.js';
 import { readSlotRows, registerDataSlotRoutes } from './data/routes.js';
+import { registerSlidesExportRoute } from './slides/export-route.js';
 import { liveRevocationsFor } from './revocations.js';
 import {
   invalidSlot,
@@ -242,6 +243,13 @@ export function registerLiveArtifactRoutes(
       }
       return { ...version(artifactId), editMode };
     },
+  );
+
+  registerSlidesExportRoute(
+    app,
+    dependencies,
+    () => persistence().repositories,
+    (request, reply) => authorize(request, reply, READ_REVISION_OPERATION),
   );
 
   registerDataSlotRoutes(
