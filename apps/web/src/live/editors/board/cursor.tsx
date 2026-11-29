@@ -1,6 +1,17 @@
 import { RobotIcon } from '@phosphor-icons/react/Robot';
 import { DefaultCursor, useEditor, useValue, type TLCursorProps } from 'tldraw';
 
+// Match the doc caret's name-based collaborator colors.
+const humanColors = ['--action-ink', '--warning', '--danger', '--text-subtle'];
+
+function humanCursorColor(name: string) {
+  let hash = 2_166_136_261;
+  for (const character of name) {
+    hash = Math.imul(hash ^ (character.codePointAt(0) ?? 0), 16_777_619);
+  }
+  return `var(${humanColors[(hash >>> 0) % humanColors.length]})`;
+}
+
 export function BoardCursor(props: TLCursorProps) {
   const editor = useEditor();
   const agent = useValue(
@@ -11,11 +22,11 @@ export function BoardCursor(props: TLCursorProps) {
         .some((peer) => peer.userId === props.userId && peer.meta.kind === 'agent'),
     [editor, props.userId],
   );
-  if (!agent) return <DefaultCursor {...props} />;
+  if (!agent) return <DefaultCursor {...props} color={humanCursorColor(props.name ?? '')} />;
 
   return (
     <div className="live-board-agent-cursor">
-      <DefaultCursor {...props} color="var(--action-ink)" name={null} chatMessage="" />
+      <DefaultCursor {...props} color="var(--proof)" name={null} chatMessage="" />
       {props.point !== null && (
         <div
           className="live-board-agent-label"
@@ -24,8 +35,8 @@ export function BoardCursor(props: TLCursorProps) {
           }}
         >
           <span>
-            <RobotIcon aria-hidden="true" size={16} />
-            {props.name}
+            <RobotIcon aria-hidden="true" size="1em" />
+            <span>{props.name}</span>
           </span>
           {props.chatMessage && <span>{props.chatMessage}</span>}
         </div>
