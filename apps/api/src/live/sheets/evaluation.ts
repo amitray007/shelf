@@ -36,7 +36,9 @@ async function runSheetWorker<T extends SheetWorkResult>(work: SheetWork): Promi
   const result = Promise.withResolvers<T>();
   const timer = setTimeout(() => {
     result.reject(
-      new ShelfCoreError('SERVICE_UNAVAILABLE', 'The sheet engine timed out.', { retryable: true }),
+      new ShelfCoreError('SERVICE_UNAVAILABLE', 'The sheet engine timed out.', {
+        retryable: work.kind !== 'import',
+      }),
     );
   }, SHEET_JOB_TIMEOUT_MS);
   worker.once('message', (reply: { result: T } | { error: string; code?: unknown }) => {
