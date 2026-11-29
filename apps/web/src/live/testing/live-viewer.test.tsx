@@ -1,5 +1,5 @@
 import { renderToStaticMarkup } from 'react-dom/server';
-import { describe, expect, it } from 'vitest';
+import { describe, expect, expectTypeOf, it } from 'vitest';
 
 import {
   editorTypography,
@@ -7,7 +7,7 @@ import {
   tldrawTheme,
   vegaLiteConfig,
 } from '../../design/tokens.js';
-import type { LiveConnection } from '../editor-module.js';
+import type { LiveConnection, LiveParticipant } from '../editor-module.js';
 import { LiveViewer, PresenceBar, SaveState } from '../live-viewer.js';
 
 const presence = [
@@ -16,6 +16,13 @@ const presence = [
 ] as const;
 
 describe('live viewer', () => {
+  it('allows only member kinds in the presence bar', () => {
+    expectTypeOf<LiveParticipant['kind']>().toEqualTypeOf<'human' | 'agent'>();
+    expectTypeOf<
+      Parameters<typeof PresenceBar>[0]['presence'][number]
+    >().toEqualTypeOf<LiveParticipant>();
+  });
+
   it('renders human initials and a robot, name, and status for the agent', () => {
     const html = renderToStaticMarkup(<PresenceBar presence={presence} />);
     expect(html).toContain('>NS</span>');
@@ -68,6 +75,11 @@ describe('live viewer', () => {
 
 describe('live token adapters', () => {
   const source: Record<string, string> = {
+    '--canvas-light': 'rgb(250, 251, 252)',
+    '--surface-light': 'rgb(240, 241, 242)',
+    '--text-light': 'rgb(22, 24, 26)',
+    '--action-ink-light': 'rgb(12, 54, 156)',
+    '--line-strong-light': 'rgb(160, 162, 164)',
     '--canvas': '  rgb(12, 14, 16)  ',
     '--surface': 'rgb(22, 24, 26)',
     '--line': 'rgb(42, 44, 46)',
@@ -101,9 +113,22 @@ describe('live token adapters', () => {
   it('uses the same canvas for tldraw editing and export', () => {
     expect(tldrawTheme(tokens)).toMatchObject({
       cssVariables: { '--tl-color-background': 'rgb(12, 14, 16)' },
+      light: {
+        background: 'rgb(250, 251, 252)',
+        text: 'rgb(22, 24, 26)',
+        cursor: 'rgb(12, 54, 156)',
+      },
       dark: { background: 'rgb(12, 14, 16)', text: 'rgb(232, 234, 236)' },
       fontFamily: '"Fixture Sans", sans-serif',
     });
+  });
+
+  it('returns finite values for absent or malformed typography lengths', () => {
+    const incomplete = readShelfDesignTokens({
+      fontFamily: 'sans-serif',
+      getPropertyValue: (name) => (name === '--font-title' ? 'auto' : ''),
+    });
+    expect(incomplete.typography).toMatchObject({ bodySize: 0, titleSize: 0 });
   });
 
   it('maps the typography scale to the document and slides editors', () => {

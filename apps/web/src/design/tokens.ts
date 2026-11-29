@@ -15,6 +15,9 @@ type TokenStyles = Pick<CSSStyleDeclaration, 'fontFamily' | 'getPropertyValue'>;
 
 export interface ShelfDesignTokens {
   readonly colors: Readonly<Record<keyof typeof colorProperties, string>>;
+  readonly lightColors: Readonly<
+    Record<'canvas' | 'surface' | 'text' | 'action' | 'lineStrong', string>
+  >;
   readonly typography: {
     readonly fontFamily: string;
     readonly primaryFont: string;
@@ -26,7 +29,8 @@ export interface ShelfDesignTokens {
 }
 
 function lengthInPixels(styles: TokenStyles, property: string): number {
-  return Number(styles.getPropertyValue(property).trim().replace(/px$/u, ''));
+  const value = Number(styles.getPropertyValue(property).trim().replace(/px$/u, ''));
+  return Number.isFinite(value) ? value : 0;
 }
 
 export function readShelfDesignTokens(
@@ -41,6 +45,13 @@ export function readShelfDesignTokens(
 
   return {
     colors,
+    lightColors: {
+      canvas: styles.getPropertyValue('--canvas-light').trim(),
+      surface: styles.getPropertyValue('--surface-light').trim(),
+      text: styles.getPropertyValue('--text-light').trim(),
+      action: styles.getPropertyValue('--action-ink-light').trim(),
+      lineStrong: styles.getPropertyValue('--line-strong-light').trim(),
+    },
     typography: {
       fontFamily: styles.fontFamily,
       primaryFont:
@@ -79,20 +90,25 @@ export function vegaLiteConfig({ colors, typography }: ShelfDesignTokens) {
   };
 }
 
-export function tldrawTheme({ colors, typography }: ShelfDesignTokens) {
+function tldrawPalette(colors: ShelfDesignTokens['lightColors']) {
+  return {
+    background: colors.canvas,
+    negativeSpace: colors.canvas,
+    solid: colors.surface,
+    text: colors.text,
+    cursor: colors.action,
+    noteBorder: colors.lineStrong,
+    selectionStroke: colors.action,
+  };
+}
+
+export function tldrawTheme({ colors, lightColors, typography }: ShelfDesignTokens) {
   return {
     cssVariables: { '--tl-color-background': colors.canvas },
     fontFamily: typography.fontFamily,
     fontSize: typography.bodySize,
-    dark: {
-      background: colors.canvas,
-      negativeSpace: colors.canvas,
-      solid: colors.surface,
-      text: colors.text,
-      cursor: colors.action,
-      noteBorder: colors.lineStrong,
-      selectionStroke: colors.action,
-    },
+    light: tldrawPalette(lightColors),
+    dark: tldrawPalette(colors),
   };
 }
 

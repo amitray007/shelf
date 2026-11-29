@@ -8,6 +8,7 @@ interface Participant {
   readonly name: string;
 }
 
+// Only members publish presence. Visitor access is modeled separately in LiveSyncSource.
 export type LiveParticipant =
   | (Participant & { readonly kind: 'human' })
   | (Participant & { readonly kind: 'agent'; readonly status: string });

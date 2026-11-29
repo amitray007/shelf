@@ -7,6 +7,7 @@
     "build": "tsc -b && vite build && node scripts/build-share-prefetch.mjs && node scripts/compress-dist.mjs",
     "dev": "vite",
     "test:browser": "playwright test",
+    "test:browser:live": "playwright test --config src/live/testing/playwright.config.ts",
     "test:browser:install": "playwright install chromium firefox webkit",
     "typecheck": "tsc -b"
   },
