@@ -451,7 +451,11 @@ export function createArtifactLifecycleService(dependencies: {
         );
       }
       if (outcome.liveBoundary !== undefined) {
-        await dependencies.liveLifecycle?.afterRecovery(outcome.liveBoundary);
+        try {
+          await dependencies.liveLifecycle?.afterRecovery(outcome.liveBoundary);
+        } catch {
+          // Recovery is already committed. The sealing service owns retries.
+        }
       }
       return storedArtifactToArtifact(outcome.artifact);
     },
