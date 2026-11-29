@@ -44,14 +44,14 @@ async function seedOversizedDocument(connectionString: string, artifactId: strin
       ['deepest', 78],
       ['second', 70],
     ] as const) {
-      let nested = new Y.XmlElement('paragraph');
+      let parent = new Y.XmlElement('blockquote');
+      parent.setAttribute('id', blockId);
+      fragment.push([parent]);
       for (let level = 0; level < depth; level++) {
-        const parent = new Y.XmlElement('blockquote');
-        parent.push([nested]);
-        nested = parent;
+        const child = new Y.XmlElement(level === depth - 1 ? 'paragraph' : 'blockquote');
+        parent.push([child]);
+        parent = child;
       }
-      nested.setAttribute('id', blockId);
-      fragment.push([nested]);
     }
     await createPostgresLiveRepositories(db).transaction(artifactId, async (transaction) => {
       const key = { artifactId, epoch: 1 };
@@ -545,8 +545,9 @@ it.skipIf(adminUrl === undefined)(
           ],
         }),
       });
-      expect(partial.status, await partial.text()).toBe(200);
-      expect(await partial.json()).toMatchObject({ committedProgress: 1, committedSequence: 2 });
+      const partialBody = await partial.text();
+      expect(partial.status, partialBody).toBe(200);
+      expect(JSON.parse(partialBody)).toMatchObject({ committedProgress: 1, committedSequence: 2 });
       expect(
         (await fetch(`${legacyPath}/content?format=json`, { headers: slotHeaders })).status,
       ).toBe(413);
