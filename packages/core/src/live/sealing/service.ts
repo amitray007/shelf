@@ -180,6 +180,14 @@ async function writeFile({
   return { path, kind, mediaType, content: write === undefined ? content : await write() };
 }
 
+export function assertLiveSnapshotLimits(stateBytes: number, payloadFiles: number): void {
+  if (stateBytes > LIVE_LIMITS.stateBytes || payloadFiles + 3 > FOLDER_LIMITS.maxFiles) {
+    throw new ShelfCoreError('LIVE_STATE_TOO_LARGE', 'The live snapshot exceeds its limits.', {
+      retryable: false,
+    });
+  }
+}
+
 async function writeSnapshot(
   dependencies: LiveSealerDependencies,
   repositories: LiveRepositories,
@@ -188,14 +196,10 @@ async function writeSnapshot(
   previousHash?: string,
 ): Promise<StoredLiveSnapshot | undefined> {
   const { contentStore, generateRevisionId = () => createOpaqueId('rev') } = dependencies;
-  if (
-    snapshot.state.byteLength > LIVE_LIMITS.stateBytes ||
-    snapshot.assets.length + snapshot.slots.length + 3 > FOLDER_LIMITS.maxFiles
-  ) {
-    throw new ShelfCoreError('LIVE_STATE_TOO_LARGE', 'The live snapshot exceeds its limits.', {
-      retryable: false,
-    });
-  }
+  assertLiveSnapshotLimits(
+    snapshot.state.byteLength,
+    snapshot.assets.length + snapshot.slots.length,
+  );
   const slots = snapshot.slots.toSorted((a, b) =>
     a.slotName < b.slotName ? -1 : Number(a.slotName > b.slotName),
   );

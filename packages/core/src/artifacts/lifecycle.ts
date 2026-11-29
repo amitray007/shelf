@@ -3,6 +3,7 @@ import { createHash } from 'node:crypto';
 import {
   type Artifact,
   type ArtifactDeletionResult,
+  LIVE_EDIT_OPERATION,
   PUBLISH_OPERATION,
   READ_REVISION_OPERATION,
   RECOVER_OPERATION,
@@ -12,6 +13,8 @@ import {
 
 import { boundaryFailure, ShelfCoreError } from '../errors.js';
 import type { StoredFolderRestore, StoredFolderRevision } from '../folders/publish.js';
+import type { LiveRepositories } from '../live/model.js';
+import type { LiveRestoreService } from '../live/restore/service.js';
 import type {
   Authorizer,
   OpaqueIdGenerator,
@@ -58,7 +61,9 @@ export interface ArtifactLifecycleRepository {
     name: string;
   }): Promise<StoredArtifact | undefined>;
   findRevision(revisionId: string): Promise<StoredRevision | undefined>;
-  findFolderRevision?(revisionId: string): Promise<StoredFolderRevision | undefined>;
+  findFolderRevision?(
+    revisionId: string,
+  ): Promise<(StoredFolderRevision & { revisionNumber?: number }) | undefined>;
   findRestoreIdempotency(
     namespace: RestoreIdempotencyNamespace,
   ): Promise<RestoreIdempotencyRecord | undefined>;
@@ -298,6 +303,7 @@ export function createArtifactLifecycleService(dependencies: {
   authorizer: Authorizer;
   artifacts: ArtifactLifecycleRepository;
   deletions?: ArtifactDeletionRepository;
+  live?: { repositories: Pick<LiveRepositories, 'getSettings'>; restore: LiveRestoreService };
   generateId?: OpaqueIdGenerator;
   clock?: () => Date;
 }) {
@@ -496,6 +502,7 @@ export function createArtifactLifecycleService(dependencies: {
       sourceRevisionId: string;
       idempotencyKey: string;
       requestId: string;
+      isAccessCredential?: boolean;
       signal?: AbortSignal;
     }): Promise<RestoreResult> {
       validateRestoreRequest(request);
@@ -519,7 +526,10 @@ export function createArtifactLifecycleService(dependencies: {
           installationId: request.installationId,
           workspaceId: request.workspaceId,
           actorId: request.actorId,
-          action: PUBLISH_OPERATION,
+          action:
+            artifact.kind === 'live' && request.isAccessCredential
+              ? LIVE_EDIT_OPERATION
+              : PUBLISH_OPERATION,
         },
         request.signal,
       );
@@ -533,6 +543,44 @@ export function createArtifactLifecycleService(dependencies: {
         request.signal,
       );
       request.signal?.throwIfAborted();
+
+      if (artifact.kind === 'live') {
+        const live = dependencies.live;
+        if (live === undefined) {
+          throw new ShelfCoreError('SERVICE_UNAVAILABLE', 'Live restore is unavailable.', {
+            retryable: false,
+          });
+        }
+        const settings = await live.repositories.getSettings(request.artifactId);
+        if (settings === undefined) throw new ArtifactNotFoundError();
+        request.signal?.throwIfAborted();
+        const outcome = await live.restore.restore({
+          artifactId: request.artifactId,
+          actorId: request.actorId,
+          epoch: settings.epoch,
+          revisionId: request.sourceRevisionId,
+          idempotencyKey: request.idempotencyKey,
+        });
+        const restored = await dependencies.artifacts.findFolderRevision?.(outcome.revisionId);
+        if (
+          restored?.liveSnapshot !== true ||
+          restored.artifactId !== artifact.artifactId ||
+          restored.installationId !== artifact.installationId ||
+          restored.workspaceId !== artifact.workspaceId ||
+          restored.provenance.classification !== 'restore' ||
+          restored.revisionNumber === undefined
+        ) {
+          throw new ShelfCoreError('SERVICE_UNAVAILABLE', 'Live restore metadata is unavailable.', {
+            retryable: true,
+          });
+        }
+        return restoreResult(
+          restored as StoredFolderRestore,
+          restored.revisionNumber,
+          request.requestId,
+          outcome.replayed,
+        );
+      }
 
       let source: StoredRevision | StoredFolderRevision | undefined;
       try {

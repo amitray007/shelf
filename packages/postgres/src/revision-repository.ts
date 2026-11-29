@@ -191,7 +191,7 @@ function parseStoredRecoveryArtifact(value: unknown): StoredArtifact {
     typeof artifact.installationId !== 'string' ||
     typeof artifact.workspaceId !== 'string' ||
     typeof artifact.artifactId !== 'string' ||
-    (artifact.kind !== 'file' && artifact.kind !== 'folder') ||
+    (artifact.kind !== 'file' && artifact.kind !== 'folder' && artifact.kind !== 'live') ||
     typeof artifact.name !== 'string' ||
     typeof artifact.createdAt !== 'string' ||
     typeof artifact.updatedAt !== 'string' ||
@@ -967,7 +967,9 @@ export class PostgresRevisionRepository
       .execute((transaction) => commitNewFolderPublish(transaction, input));
   }
 
-  async findFolderRevision(revisionId: string): Promise<StoredFolderRevision | undefined> {
+  async findFolderRevision(
+    revisionId: string,
+  ): Promise<(StoredFolderRevision & { revisionNumber?: number }) | undefined> {
     const row = await this.#database
       .selectFrom('shelf_revisions as revision')
       .innerJoin('shelf_artifacts as artifact', (join) =>
@@ -981,7 +983,14 @@ export class PostgresRevisionRepository
       .where('revision.kind', 'in', ['folder', 'live'])
       .where('artifact.deleted_at', 'is', null)
       .executeTakeFirst();
-    return row === undefined ? undefined : storedFolderRevision(row);
+    return row === undefined
+      ? undefined
+      : {
+          ...storedFolderRevision(row),
+          ...(row.kind === 'live'
+            ? { revisionNumber: parseRevisionNumber(row.revision_number) }
+            : {}),
+        };
   }
 
   async findFolderEntry(request: {

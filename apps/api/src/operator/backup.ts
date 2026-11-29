@@ -335,6 +335,7 @@ export async function createLocalBackup(options: {
   inventory: ContentInventory;
   now?: () => Date;
   liveGroups: Pick<LiveGroupRepository, 'listOpenGroups'>;
+  assertLease?: () => void;
 }): Promise<{
   apiVersion: 'v1';
   status: 'created';
@@ -374,7 +375,7 @@ export async function createLocalBackup(options: {
       includeTrashed: true,
     });
     if (groups.length > 0) {
-      throw new Error('Stop live admissions, drain writes, and run live seal-all before backup.');
+      throw new Error('Stop live admissions, drain writes, and run backup create with --seal-all.');
     }
   }
   await assertLiveGroupsSealed();
@@ -431,7 +432,9 @@ export async function createLocalBackup(options: {
         },
       },
     };
+    options.assertLease?.();
     await writeManifest(resolve(outputDirectory, 'manifest.json'), manifest);
+    options.assertLease?.();
     return {
       apiVersion: 'v1',
       status: 'created',

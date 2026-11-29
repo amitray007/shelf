@@ -37,7 +37,7 @@ interface LiveRestoreDependencies {
 export interface LiveRestoreService {
   restore(
     input: LiveEpoch & { revisionId: string; actorId: string; idempotencyKey?: string },
-  ): Promise<LiveEpochChanged>;
+  ): Promise<LiveEpochChanged & { replayed: boolean }>;
 }
 
 async function readState(reader: ContentReader, descriptor: SealedContent): Promise<Uint8Array> {
@@ -127,7 +127,7 @@ export function createLiveRestoreService(
         return result;
       });
       if (!replayed) onEpochChanged(event);
-      return event;
+      return { ...event, replayed };
     },
   };
 }

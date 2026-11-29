@@ -23,13 +23,19 @@ import { installationIdFromEnvironment, requiredEnvironmentValue } from '../envi
 import { createShelfPersistence } from '../persistence.js';
 import { shelfPersistenceConfigFromEnv } from '../persistence-env.js';
 import { loadShelfServerConfig, type ShelfServerEnvironment } from '../server-config.js';
-import { createLocalBackup, restoreLocalBackup, runBackupCommand } from './backup.js';
+import {
+  type BackupCommandRunner,
+  createLocalBackup,
+  restoreLocalBackup,
+  runBackupCommand,
+} from './backup.js';
 import { sealAllLiveGroups } from './live.js';
 import { createOperatorService, type OperatorGrant } from './service.js';
 
 export interface ShelfAdminRuntime {
   env: ShelfServerEnvironment;
   liveSnapshotSource?: LiveSnapshotSource;
+  backupCommandRunner?: BackupCommandRunner;
   stdout: (chunk: string) => void;
   stderr: (chunk: string) => void;
   readStdin: (maxBytes: number) => Promise<string>;
@@ -249,41 +255,65 @@ export async function runShelfAdmin(
       result = await withOperator(runtime.env, (service) => service.revoke(options.credentialId));
     });
 
+  async function withOfflinePersistence<T>(
+    confirmation: string,
+    run: (
+      persistence: ReturnType<typeof createShelfPersistence>,
+      assertLease: () => void,
+    ) => Promise<T>,
+  ): Promise<T> {
+    if (confirmation !== installationIdFromEnvironment(runtime.env)) {
+      throw new Error('The offline confirmation does not match this installation.');
+    }
+    const config = shelfPersistenceConfigFromEnv(runtime.env);
+    let leaseFailure: Error | undefined;
+    const release = await acquireLiveAdmissionLease(config.postgres, 'offline', (error) => {
+      leaseFailure = error;
+    });
+    function assertLease(): void {
+      if (leaseFailure !== undefined) throw leaseFailure;
+    }
+    try {
+      const persistence = createShelfPersistence(config);
+      try {
+        await persistence.assertMetadataCurrent();
+        assertLease();
+        return await run(persistence, assertLease);
+      } finally {
+        await persistence.close();
+      }
+    } finally {
+      await release();
+    }
+  }
+
+  function sealAll(
+    persistence: ReturnType<typeof createShelfPersistence>,
+    offlineConfirmation: string,
+  ) {
+    return sealAllLiveGroups({
+      installationId: installationIdFromEnvironment(runtime.env),
+      offlineConfirmation,
+      repositories: persistence.liveRepositories,
+      contentStore: persistence.contentStore,
+      contentReader: persistence.contentReader,
+      ...(runtime.liveSnapshotSource === undefined ? {} : { source: runtime.liveSnapshotSource }),
+    });
+  }
+
   program
     .command('live')
     .command('seal-all')
     .requiredOption('--confirm-offline <installation-id>')
     .action(async (options: { confirmOffline: string }) => {
-      const installationId = installationIdFromEnvironment(runtime.env);
-      if (options.confirmOffline !== installationId) {
-        throw new Error('The offline confirmation does not match this installation.');
-      }
-      const config = shelfPersistenceConfigFromEnv(runtime.env);
-      let leaseFailure: Error | undefined;
-      const release = await acquireLiveAdmissionLease(config.postgres, 'offline', (error) => {
-        leaseFailure = error;
-      });
-      try {
-        const persistence = createShelfPersistence(config);
-        try {
-          await persistence.assertMetadataCurrent();
-          result = await sealAllLiveGroups({
-            installationId,
-            offlineConfirmation: options.confirmOffline,
-            repositories: persistence.liveRepositories,
-            contentStore: persistence.contentStore,
-            contentReader: persistence.contentReader,
-            ...(runtime.liveSnapshotSource === undefined
-              ? {}
-              : { source: runtime.liveSnapshotSource }),
-          });
-          if (leaseFailure !== undefined) throw leaseFailure;
-        } finally {
-          await persistence.close();
-        }
-      } finally {
-        await release();
-      }
+      result = await withOfflinePersistence(
+        options.confirmOffline,
+        async (persistence, assertLease) => {
+          const sealed = await sealAll(persistence, options.confirmOffline);
+          assertLease();
+          return sealed;
+        },
+      );
     });
 
   const backup = program.command('backup');
@@ -291,27 +321,27 @@ export async function runShelfAdmin(
     .command('create')
     .requiredOption('--output <directory>')
     .requiredOption('--confirm-offline <installation-id>')
-    .action(async (options: { output: string; confirmOffline: string }) => {
-      if (options.confirmOffline !== installationIdFromEnvironment(runtime.env)) {
-        throw new Error('The offline confirmation does not match this installation.');
-      }
-      const persistence = createShelfPersistence(shelfPersistenceConfigFromEnv(runtime.env));
-      try {
-        await persistence.assertMetadataCurrent();
-        result = await createLocalBackup({
-          environment: runtime.env,
-          outputDirectory: options.output,
-          offlineConfirmation: options.confirmOffline,
-          installations: persistence.installationInventory,
-          references: persistence.referencedContentInventory,
-          content: persistence.contentReader,
-          inventory: persistence.contentInventory,
-          liveGroups: persistence.liveRepositories,
-          runCommand: runBackupCommand,
-        });
-      } finally {
-        await persistence.close();
-      }
+    .option('--seal-all', 'Seal all live edit groups before taking the backup')
+    .action(async (options: { output: string; confirmOffline: string; sealAll?: boolean }) => {
+      result = await withOfflinePersistence(
+        options.confirmOffline,
+        async (persistence, assertLease) => {
+          if (options.sealAll) await sealAll(persistence, options.confirmOffline);
+          assertLease();
+          return createLocalBackup({
+            environment: runtime.env,
+            outputDirectory: options.output,
+            offlineConfirmation: options.confirmOffline,
+            installations: persistence.installationInventory,
+            references: persistence.referencedContentInventory,
+            content: persistence.contentReader,
+            inventory: persistence.contentInventory,
+            liveGroups: persistence.liveRepositories,
+            runCommand: runtime.backupCommandRunner ?? runBackupCommand,
+            assertLease,
+          });
+        },
+      );
     });
   backup
     .command('restore')

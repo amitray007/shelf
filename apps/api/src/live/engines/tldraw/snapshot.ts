@@ -56,6 +56,12 @@ function assetPath(record: TLRecord, artifactId: string): string[] {
   return /^[a-f0-9]{64}$/u.test(name) ? [`assets/${name}`] : [];
 }
 
+export function boardSnapshotAssets(snapshot: RoomSnapshot, artifactId: string): string[] {
+  return [
+    ...new Set(snapshot.documents.flatMap(({ state }) => assetPath(state as TLRecord, artifactId))),
+  ].sort();
+}
+
 export const boardSnapshotSource: LiveSnapshotSource = {
   async snapshot({ settings, state, sequence }) {
     if (settings.liveType !== 'board' || state.committedSequence !== sequence) {
@@ -63,16 +69,14 @@ export const boardSnapshotSource: LiveSnapshotSource = {
         retryable: false,
       });
     }
-    const { documents } = decodeBoardSnapshot(state.state);
-    const records = documents
+    const snapshot = decodeBoardSnapshot(state.state);
+    const records = snapshot.documents
       .map(({ state: record }) => record as TLRecord)
       .sort((a, b) => compare(a.id, b.id));
     return {
       state: state.state,
       content: Buffer.from(JSON.stringify(canonicalJson(records))),
-      assets: [
-        ...new Set(records.flatMap((record) => assetPath(record, settings.artifactId))),
-      ].sort(),
+      assets: boardSnapshotAssets(snapshot, settings.artifactId),
       slots: [],
     };
   },

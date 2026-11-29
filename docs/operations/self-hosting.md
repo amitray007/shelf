@@ -104,6 +104,14 @@ as `1` for exactly one proxy. A hop count requires every request to take that pa
 to set or append the actual client IP in `X-Forwarded-For`. The default is `false`, which uses
 the connection's peer IP.
 
+Route WebSocket upgrades on `/api/v1/live/connect` to the Shelf API. Preserve the browser's
+`Origin` header. It must match the origin in `SHELF_AUTH_BASE_URL`. Use `wss:` on HTTPS
+deployments. Keep query strings out of access logs for this route because they can carry live tickets.
+
+Set `SHELF_TLDRAW_LICENSE_KEY` on the Shelf service to enable board editing. Leave it empty to
+disable the board editor. Set `SHELF_LIVE_SHEETS=true` to enable live sheets. Sheets are off by
+default.
+
 Live revocation events reach sockets in the API process that handled the change. Other API
 processes recheck each socket's authority within 60 seconds. That recheck also reads the
 Protected share's session budget. Reaching the budget blocks new visitor sessions. An existing
@@ -280,6 +288,36 @@ docker compose run --rm --no-deps shelf node dist/operator/cli.js reconcile scan
 The JSON report uses a 24-hour candidate age by default and never deletes content. See the
 [persistence operation](persistence.md#read-only-reconciliation) for classifications and the
 explicit `--minimum-age-seconds` override.
+
+## Offline backup with live artifacts
+
+For host-native PostgreSQL and Local File storage, use the
+[offline backup prerequisites](persistence.md#offline-local-file-backup-and-restore).
+When upgrading an existing installation, update any backup job that runs `backup create`.
+Backup creation refuses to proceed while a live edit group is open, including groups in Trash.
+
+1. Stop every Shelf API process and other writer. Wait for the API processes to exit so they
+   can drain in-flight edits.
+2. Load the installation's normal Shelf environment in the operator shell. Build the checkout
+   with `pnpm build` if you run the operator from source.
+3. Seal open edit groups and take the backup in one command. Use a new output directory and
+   the exact value of `SHELF_INSTALLATION_ID`.
+
+   ```sh
+   mkdir -p backups
+   pnpm backup:create --seal-all \
+     --output backups/installation-main-2026-11-29 \
+     --confirm-offline "$SHELF_INSTALLATION_ID"
+   ```
+
+4. Wait for the command to report `status: created`. Store the complete backup directory, then
+   restart Shelf.
+
+The combined command holds the exclusive PostgreSQL admission lease from the start of sealing
+through the database dump, content archive, and backup verification. An attempted API start fails
+while the lease is held. For maintenance that only seals edit groups, use
+`node apps/api/dist/operator/cli.js live seal-all --confirm-offline "$SHELF_INSTALLATION_ID"`.
+That command releases the lease as soon as it finishes.
 
 ## Current limits
 
