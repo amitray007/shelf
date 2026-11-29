@@ -104,6 +104,60 @@ afterEach(() => {
   vi.useRealTimers();
 });
 
+it.each([2, 3])('keeps %i alternating editors connected during a drawing burst', async (count) => {
+  vi.useFakeTimers();
+  const fixture = setup(snapshots.emptyBoardSnapshot());
+  const actorIds = Array.from({ length: count }, (_, index) => `editor-${index}`);
+  const editors = actorIds.map((id) => fixture.attach(id));
+  const authors = Array.from({ length: 10 }, (_, index) => actorIds[index % count]);
+  try {
+    for (const [index] of authors.entries()) {
+      editors[index % count]?.sendRecord(Math.floor(index / count) + 1, page(`edit-${index}`));
+      await vi.advanceTimersByTimeAsync(8);
+    }
+    for (const { socket } of editors) {
+      expect(socket.terminate).not.toHaveBeenCalled();
+      expect(socket.close).not.toHaveBeenCalled();
+    }
+    await vi.advanceTimersByTimeAsync(920);
+    expect(fixture.recordUpdate.mock.calls.map(([, update]) => update.actorId)).toEqual(authors);
+    expect(
+      fixture.commitSnapshot.mock.calls.map(
+        ([{ state }]) => snapshots.decodeBoardSnapshot(state).documentClock,
+      ),
+    ).toEqual([1, 2, 3, 4, 5, 6, 7, 8, 9, 10]);
+  } finally {
+    fixture.room.close();
+  }
+});
+
+it('holds pushes in order when snapshot commits temporarily fall behind', async () => {
+  vi.useFakeTimers();
+  const fixture = setup(snapshots.emptyBoardSnapshot());
+  const editors = [fixture.attach('first'), fixture.attach('second')];
+  const gate = Promise.withResolvers<undefined>();
+  fixture.commitSnapshot.mockImplementationOnce(async ({ expectedSequence }) => {
+    await gate.promise;
+    return expectedSequence + 1;
+  });
+  try {
+    for (let index = 0; index < 12; index += 1) {
+      editors[index % 2]?.sendRecord(Math.floor(index / 2) + 1, page(`queued-${index}`));
+      await vi.advanceTimersByTimeAsync(8);
+    }
+    expect(fixture.commitSnapshot).toHaveBeenCalledTimes(1);
+    for (const { socket } of editors) expect(socket.terminate).not.toHaveBeenCalled();
+    gate.resolve(undefined);
+    await vi.advanceTimersByTimeAsync(1);
+    expect(fixture.recordUpdate.mock.calls.map(([, update]) => update.actorId)).toEqual(
+      Array.from({ length: 12 }, (_, index) => (index % 2 === 0 ? 'first' : 'second')),
+    );
+  } finally {
+    gate.resolve(undefined);
+    fixture.room.close();
+  }
+});
+
 it('encodes once per actor batch and commits each actor at their own clock', async () => {
   vi.useFakeTimers();
   const fixture = setup(snapshots.emptyBoardSnapshot());

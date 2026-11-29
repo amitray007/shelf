@@ -102,11 +102,12 @@ export class BoardRoom {
   readonly #evict: () => void;
   readonly #peers = new Map<string, { socket: WebSocket; peer: BoardPeer }>();
   readonly #pending: DirtyBatch[] = [];
+  readonly #waitingPushes: (() => void)[] = [];
   #inFlight: DirtyBatch | undefined;
   #writer: Promise<void> | undefined;
   #agents = Promise.resolve();
   #agentActive = false;
-  #queuedPushes: (() => void)[] | undefined;
+  #agentWriting = false;
   #agentDeadline: number | undefined;
   #agentPresence: object | undefined;
   #agentCursor: BoardAgentCursor | undefined;
@@ -142,12 +143,7 @@ export class BoardRoom {
 
   #writesPaused(): boolean {
     const oldest = this.#inFlight ?? this.#pending[0];
-    return (
-      this.#closed ||
-      this.#draining ||
-      this.#pending.length >= MAX_PENDING_SNAPSHOTS ||
-      (oldest !== undefined && performance.now() - oldest.since >= PAUSE_MS)
-    );
+    return oldest !== undefined && performance.now() - oldest.since >= PAUSE_MS;
   }
 
   attach(socket: WebSocket, peer: BoardPeer, signal: AbortSignal, first: LiveFirstMessage): void {
@@ -242,13 +238,22 @@ export class BoardRoom {
       if (message.type === 'push') {
         const push = message as unknown as BoardPush;
         sanitizePresence(push, peer);
-        if (peer.writable && this.#queuedPushes !== undefined && !this.#draining) {
-          // Keep client push acknowledgements in order, including presence-only pushes.
-          this.#queuedPushes.push(dispatch);
+        if (
+          push.diff !== undefined &&
+          peer.writable &&
+          (this.#draining || (!this.#agentWriting && this.#writesPaused()))
+        ) {
+          socket.terminate();
           return;
         }
-        if (push.diff !== undefined && peer.writable && this.#writesPaused()) {
-          socket.terminate();
+        if (
+          peer.writable &&
+          (this.#agentWriting ||
+            this.#waitingPushes.length > 0 ||
+            (push.diff !== undefined && this.#pending.length >= MAX_PENDING_SNAPSHOTS))
+        ) {
+          // Keep push acknowledgements in order and retain the frame budget until dispatch.
+          this.#waitingPushes.push(dispatch);
           return;
         }
       }
@@ -312,10 +317,17 @@ export class BoardRoom {
     if (coalesce) this.#pending[this.#pending.length - 1] = batch;
     else this.#pending.push(batch);
     this.#armDeadline();
-    this.#saveTimer ??= setTimeout(() => {
+    if (!coalesce && this.#pending.length === 2) {
+      clearTimeout(this.#saveTimer);
       this.#saveTimer = undefined;
-      void this.#flush().catch(() => undefined);
-    }, FLUSH_MS).unref();
+    }
+    this.#saveTimer ??= setTimeout(
+      () => {
+        this.#saveTimer = undefined;
+        void this.#flush().catch(() => undefined);
+      },
+      this.#pending.length > 1 ? 0 : FLUSH_MS,
+    ).unref();
   }
 
   #armDeadline(): void {
@@ -411,7 +423,10 @@ export class BoardRoom {
   }
 
   #flush(): Promise<void> {
-    this.#writer ??= this.#drain().finally(() => {
+    if (this.#writer !== undefined) return this.#writer;
+    clearTimeout(this.#saveTimer);
+    this.#saveTimer = undefined;
+    this.#writer = this.#drain().finally(() => {
       this.#writer = undefined;
     });
     return this.#writer;
@@ -422,6 +437,19 @@ export class BoardRoom {
       state: encodeBoardSnapshot(snapshot),
       assets: boardSnapshotAssets(snapshot, this.#artifactId),
     };
+  }
+
+  #dispatchWaitingPushes(): void {
+    while (
+      !this.#closed &&
+      !this.#agentWriting &&
+      this.#pending.length < MAX_PENDING_SNAPSHOTS &&
+      !this.#writesPaused()
+    ) {
+      const dispatch = this.#waitingPushes.shift();
+      if (dispatch === undefined) return;
+      dispatch();
+    }
   }
 
   async #drain(): Promise<void> {
@@ -436,6 +464,7 @@ export class BoardRoom {
         );
         this.#saved(update, batch.clock);
         this.#inFlight = undefined;
+        this.#dispatchWaitingPushes();
         this.#armDeadline();
       }
     } catch (error) {
@@ -605,8 +634,7 @@ export class BoardRoom {
     final: boolean,
   ): Promise<LiveEditOperation> {
     // Keep the room's clock fixed from staging through durable commit and replay.
-    const queued: (() => void)[] = [];
-    this.#queuedPushes = queued;
+    this.#agentWriting = true;
     try {
       await this.#flush();
       if (this.#closed) throw boardConflict('The board room closed before saving.');
@@ -626,8 +654,8 @@ export class BoardRoom {
       return result.operation;
     } finally {
       this.#agentDeadline = undefined;
-      this.#queuedPushes = undefined;
-      for (const dispatch of queued) dispatch();
+      this.#agentWriting = false;
+      this.#dispatchWaitingPushes();
       this.#armDeadline();
     }
   }
@@ -690,6 +718,7 @@ export class BoardRoom {
   close(rejected?: { actorId: string; reason: string }): void {
     if (this.#closed) return;
     this.#closed = true;
+    this.#waitingPushes.length = 0;
     clearTimeout(this.#saveTimer);
     clearTimeout(this.#idleTimer);
     clearTimeout(this.#dirtyTimer);
