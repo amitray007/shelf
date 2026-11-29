@@ -86,7 +86,7 @@ function RenameDialog({
       void revalidator.revalidate();
     } catch (caught) {
       setError(caught instanceof DashboardApiError ? caught.message : 'Rename failed.');
-      // oxlint-disable-next-line react/todo -- Keep the cleanup and error propagation of this try/finally block.
+      // oxlint-disable-next-line react/todo -- React Compiler skips functions with a finally clause.
     } finally {
       setBusy(false);
     }
@@ -165,7 +165,7 @@ function RestoreDialog({
       void revalidator.revalidate();
     } catch (caught) {
       setError(caught instanceof DashboardApiError ? caught.message : 'Restore failed.');
-      // oxlint-disable-next-line react/todo -- Keep the cleanup and error propagation of this try/finally block.
+      // oxlint-disable-next-line react/todo -- React Compiler skips functions with a finally clause.
     } finally {
       setBusy(false);
     }
@@ -222,7 +222,7 @@ function ShareRow({ share }: { readonly share: ShareManagementSummary }) {
       void revalidator.revalidate();
     } catch (caught) {
       setError(caught instanceof DashboardApiError ? caught.message : 'Share revocation failed.');
-      // oxlint-disable-next-line react/todo -- Keep the cleanup and error propagation of this try/finally block.
+      // oxlint-disable-next-line react/todo -- React Compiler skips functions with a finally clause.
     } finally {
       setBusy(false);
     }
@@ -504,7 +504,7 @@ export function ArtifactPage() {
     } catch (cause) {
       setCommentError(cause instanceof Error ? cause.message : 'Could not reply to this thread.');
       throw cause;
-      // oxlint-disable-next-line react/todo -- Keep the cleanup and error propagation of this try/finally block.
+      // oxlint-disable-next-line react/todo -- React Compiler skips functions with a finally clause.
     } finally {
       setCommentSaving(false);
     }
@@ -525,7 +525,7 @@ export function ArtifactPage() {
     } catch (cause) {
       setCommentError(cause instanceof Error ? cause.message : 'Could not update this thread.');
       throw cause;
-      // oxlint-disable-next-line react/todo -- Keep the cleanup and error propagation of this try/finally block.
+      // oxlint-disable-next-line react/todo -- React Compiler skips functions with a finally clause.
     } finally {
       setCommentSaving(false);
     }
@@ -549,7 +549,7 @@ export function ArtifactPage() {
     } catch (cause) {
       setCommentError(cause instanceof Error ? cause.message : fallbackMessage);
       throw cause;
-      // oxlint-disable-next-line react/todo -- Keep the cleanup and error propagation of this try/finally block.
+      // oxlint-disable-next-line react/todo -- React Compiler skips functions with a finally clause.
     } finally {
       setCommentSaving(false);
     }
@@ -563,7 +563,7 @@ export function ArtifactPage() {
   const loadOlderComments = async () => {
     if (commentNextCursor === null || loadingOlderComments) return;
     setLoadingOlderComments(true);
-    // oxlint-disable-next-line react/todo -- Keep the cleanup and error propagation of this try/finally block.
+    // oxlint-disable-next-line react/todo -- React Compiler skips functions with a finally clause.
     try {
       const page = await loadArtifactComments(
         artifact.workspaceId,

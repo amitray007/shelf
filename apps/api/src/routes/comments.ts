@@ -263,9 +263,7 @@ function anonymousKey(key: string | Uint8Array, installationId: string): string 
   return `visitor_${hmac(key, `anonymous:v1:${installationId}`)}`;
 }
 
-function browserFamily(value: string | undefined): string {
-  // oxlint-disable-next-line unicorn/prefer-default-parameters -- The fallback covers null as well as undefined and preserves the current parameter contract.
-  const ua = value ?? '';
+function browserFamily(ua = ''): string {
   if (/edg\//iu.test(ua)) return 'edge';
   if (/chrome\//iu.test(ua)) return 'chrome';
   if (/firefox\//iu.test(ua)) return 'firefox';
@@ -274,9 +272,7 @@ function browserFamily(value: string | undefined): string {
   return 'other';
 }
 
-function operatingSystem(value: string | undefined): string {
-  // oxlint-disable-next-line unicorn/prefer-default-parameters -- The fallback covers null as well as undefined and preserves the current parameter contract.
-  const ua = value ?? '';
+function operatingSystem(ua = ''): string {
   if (/android/iu.test(ua)) return 'android';
   if (/iphone|ipad|ios/iu.test(ua)) return 'ios';
   if (/windows/iu.test(ua)) return 'windows';

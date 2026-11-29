@@ -336,7 +336,7 @@ export function FolderBrowser({
     )
       return;
     const frame = window.requestAnimationFrame(() => {
-      // oxlint-disable-next-line unicorn/prefer-query-selector -- The caller supplies a literal ID, which can be empty or contain selector syntax.
+      // oxlint-disable-next-line unicorn/prefer-query-selector -- The caller can pass an empty ID or a null character, which CSS.escape cannot preserve in an ID selector.
       const sidebar = document.getElementById(sidebarControlsId);
       const target = sidebar?.querySelector<HTMLElement>('.review-sidebar-close, button, input');
       target?.focus();

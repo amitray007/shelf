@@ -135,7 +135,7 @@ function IssueCredentialDialog({
       setError(
         caught instanceof DashboardApiError ? caught.message : 'Credential creation failed.',
       );
-      // oxlint-disable-next-line react/todo -- Keep the cleanup and error propagation of this try/finally block.
+      // oxlint-disable-next-line react/todo -- React Compiler skips functions with a finally clause.
     } finally {
       setBusy(false);
     }
@@ -433,7 +433,7 @@ function RevokeCredentialDialog({
       void revalidator.revalidate();
     } catch (caught) {
       setError(caught instanceof DashboardApiError ? caught.message : 'Revocation failed.');
-      // oxlint-disable-next-line react/todo -- Keep the cleanup and error propagation of this try/finally block.
+      // oxlint-disable-next-line react/todo -- React Compiler skips functions with a finally clause.
     } finally {
       setBusy(false);
     }

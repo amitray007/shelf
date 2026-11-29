@@ -128,7 +128,7 @@ export class MemoryCommentRepository implements CommentRepository {
       thread.installationId !== input.installationId ||
       thread.workspaceId !== input.workspaceId
     ) {
-      // oxlint-disable-next-line unicorn/no-useless-promise-resolve-reject -- Preserve the timing of the rejected promise returned by this adapter.
+      // oxlint-disable-next-line unicorn/no-useless-promise-resolve-reject -- The async method adopts this rejected promise, which defers rejection compared with throwing directly.
       return Promise.reject(new Error('Comment thread not found.'));
     }
     if (thread.posts.length >= 100) throw new CommentThreadPostLimitError();

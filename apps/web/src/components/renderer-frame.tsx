@@ -200,7 +200,7 @@ function RendererDocument({
     }
 
     document.body.append(form);
-    // oxlint-disable-next-line react/todo -- Keep the cleanup and error propagation of this try/finally block.
+    // oxlint-disable-next-line react/todo -- React Compiler skips functions with a finally clause.
     try {
       submittedRef.current = true;
       form.submit();
