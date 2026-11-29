@@ -119,8 +119,8 @@ export function createLiveTicketService(options: {
         expiresAt,
         authorityKey,
       });
-        outstandingByAuthority.set(authorityKey, outstanding + 1);
-        return { ticket, expiresAt: new Date(expiresAt).toISOString(), epoch: claims.epoch };
+      outstandingByAuthority.set(authorityKey, outstanding + 1);
+      return { ticket, expiresAt: new Date(expiresAt).toISOString(), epoch: claims.epoch };
     },
     consume({ ticket, artifactId, engine }) {
       const entry = tickets.get(ticket);
