@@ -1,7 +1,7 @@
 import type {
+  DashboardCredentialAction,
   PUBLISH_OPERATION,
   PublisherMetadata,
-  READ_REVISION_OPERATION,
   RESTORE_OPERATION,
 } from '@shelf/contracts';
 
@@ -9,7 +9,7 @@ export interface AuthorizationRequest {
   installationId: string;
   workspaceId: string;
   actorId: string;
-  action: typeof PUBLISH_OPERATION | typeof READ_REVISION_OPERATION;
+  action: DashboardCredentialAction;
 }
 
 export interface Authorizer {

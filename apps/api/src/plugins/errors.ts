@@ -14,10 +14,16 @@ function statusFor(code: ErrorCode): number {
     case 'AUTHENTICATION_REQUIRED':
       return 401;
     case 'AUTHORIZATION_DENIED':
+    case 'LIVE_ARTIFACT_LOCKED':
       return 403;
+    case 'LIVE_TYPE_UNAVAILABLE':
+      return 422;
+    case 'LIVE_STATE_TOO_LARGE':
+      return 413;
     case 'INVALID_REQUEST':
       return 400;
     case 'IDEMPOTENCY_CONFLICT':
+    case 'LIVE_EDIT_CONFLICT':
     case 'WORKSPACE_ALREADY_EXISTS':
     case 'WORKSPACE_NOT_EMPTY':
       return 409;
@@ -58,10 +64,11 @@ export function registerErrorHandler(app: FastifyInstance): void {
     let code: ErrorCode = 'INTERNAL_ERROR';
     let message = 'An internal error occurred.';
     let retryable = false;
+    let committedProgress: number | undefined;
     let details: ErrorDetail[] | undefined;
 
     if (error instanceof ShelfCoreError) {
-      ({ code, message, retryable, details } = error);
+      ({ code, message, retryable, details, committedProgress } = error);
     } else if (
       error.validation !== undefined ||
       (typeof error.code === 'string' && error.code.startsWith('FST_'))
@@ -79,6 +86,7 @@ export function registerErrorHandler(app: FastifyInstance): void {
         message,
         retryable,
         requestId: request.id,
+        ...(committedProgress === undefined ? {} : { committedProgress }),
         ...(details === undefined ? {} : { details }),
       },
     };

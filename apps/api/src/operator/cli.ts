@@ -4,7 +4,12 @@ import { open } from 'node:fs/promises';
 import { pathToFileURL } from 'node:url';
 
 import { type CredentialAction, createAccessCredentialService, createHumanAuth } from '@shelf/auth';
-import { PUBLISH_OPERATION, READ_REVISION_OPERATION } from '@shelf/contracts';
+import {
+  LIVE_EDIT_OPERATION,
+  LIVE_PUSH_OPERATION,
+  PUBLISH_OPERATION,
+  READ_REVISION_OPERATION,
+} from '@shelf/contracts';
 import { createReconciliationService } from '@shelf/core';
 import { createPostgresDatabase, migratePostgresToLatest } from '@shelf/postgres';
 import { Command } from 'commander';
@@ -25,7 +30,12 @@ export interface ShelfAdminRuntime {
 
 const MAX_PASSWORD_BYTES = 4096;
 const DEFAULT_RECONCILIATION_MINIMUM_AGE_SECONDS = 86_400;
-const CREDENTIAL_ACTIONS = [PUBLISH_OPERATION, READ_REVISION_OPERATION] as const;
+const CREDENTIAL_ACTIONS = [
+  PUBLISH_OPERATION,
+  READ_REVISION_OPERATION,
+  LIVE_EDIT_OPERATION,
+  LIVE_PUSH_OPERATION,
+] as const;
 
 function collect(value: string, previous: string[]): string[] {
   previous.push(value);
@@ -46,7 +56,9 @@ function grants(values: string[]): OperatorGrant[] {
     const workspaceId = value.slice(0, separator);
     const action = value.slice(separator + 1);
     if (workspaceId.length === 0 || !isCredentialAction(action)) {
-      throw new Error('Each grant must be workspace:file.publish or workspace:revision.read.');
+      throw new Error(
+        `Each grant must be workspace:action. Allowed actions: ${CREDENTIAL_ACTIONS.join(', ')}.`,
+      );
     }
     return { workspaceId, action };
   });

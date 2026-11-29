@@ -394,6 +394,10 @@
                   "REQUEST_CANCELLED",
                   "CONTENT_UNAVAILABLE",
                   "SERVICE_UNAVAILABLE",
+                  "LIVE_TYPE_UNAVAILABLE",
+                  "LIVE_ARTIFACT_LOCKED",
+                  "LIVE_EDIT_CONFLICT",
+                  "LIVE_STATE_TOO_LARGE",
                   "INTERNAL_ERROR"
                 ],
                 "title": "ErrorCode"
@@ -410,6 +414,11 @@
                 "type": "string",
                 "minLength": 1,
                 "maxLength": 128
+              },
+              "committedProgress": {
+                "type": "integer",
+                "minimum": 0,
+                "maximum": 9007199254740991
               },
               "details": {
                 "type": "array",
@@ -459,6 +468,10 @@
           "REQUEST_CANCELLED",
           "CONTENT_UNAVAILABLE",
           "SERVICE_UNAVAILABLE",
+          "LIVE_TYPE_UNAVAILABLE",
+          "LIVE_ARTIFACT_LOCKED",
+          "LIVE_EDIT_CONFLICT",
+          "LIVE_STATE_TOO_LARGE",
           "INTERNAL_ERROR"
         ],
         "title": "ErrorCode"
@@ -7562,11 +7575,19 @@
                       {
                         "type": "string",
                         "enum": ["revision.read"]
+                      },
+                      {
+                        "type": "string",
+                        "enum": ["live.edit"]
+                      },
+                      {
+                        "type": "string",
+                        "enum": ["live.push"]
                       }
                     ]
                   },
                   "minItems": 1,
-                  "maxItems": 2,
+                  "maxItems": 4,
                   "uniqueItems": true
                 }
               },
@@ -7672,6 +7693,14 @@
                           {
                             "type": "string",
                             "enum": ["revision.read"]
+                          },
+                          {
+                            "type": "string",
+                            "enum": ["live.edit"]
+                          },
+                          {
+                            "type": "string",
+                            "enum": ["live.push"]
                           }
                         ]
                       }
@@ -7767,6 +7796,14 @@
                     {
                       "type": "string",
                       "enum": ["revision.read"]
+                    },
+                    {
+                      "type": "string",
+                      "enum": ["live.edit"]
+                    },
+                    {
+                      "type": "string",
+                      "enum": ["live.push"]
                     }
                   ]
                 }
@@ -7828,6 +7865,14 @@
                 {
                   "type": "string",
                   "enum": ["revision.read"]
+                },
+                {
+                  "type": "string",
+                  "enum": ["live.edit"]
+                },
+                {
+                  "type": "string",
+                  "enum": ["live.push"]
                 }
               ]
             },
@@ -24598,6 +24643,14 @@
                             {
                               "type": "string",
                               "enum": ["revision.read"]
+                            },
+                            {
+                              "type": "string",
+                              "enum": ["live.edit"]
+                            },
+                            {
+                              "type": "string",
+                              "enum": ["live.push"]
                             }
                           ]
                         }

@@ -1,8 +1,8 @@
 import { createHash, randomBytes } from 'node:crypto';
 
-import type { PUBLISH_OPERATION, READ_REVISION_OPERATION } from '@shelf/contracts';
+import type { DashboardCredentialAction } from '@shelf/contracts';
 
-export type CredentialAction = typeof PUBLISH_OPERATION | typeof READ_REVISION_OPERATION;
+export type CredentialAction = DashboardCredentialAction;
 
 export interface CredentialGrant {
   installationId: string;

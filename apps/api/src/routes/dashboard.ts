@@ -11,6 +11,7 @@ import {
   WorkspaceNotFoundError,
 } from '@shelf/auth';
 import {
+  type DashboardCredentialIssueRequest,
   DashboardCredentialIssueRequestSchema,
   WORKSPACE_ID_PATTERN,
   WorkspaceCreateRequestSchema,
@@ -272,11 +273,7 @@ export function registerDashboardRoutes(
     async (request, reply) => {
       noStore(reply);
       const identity = await authenticateHumanSession(request, dependencies.authenticator);
-      const body = request.body as {
-        actorName: string;
-        grants: Array<{ workspaceId: string; action: 'file.publish' | 'revision.read' }>;
-        expiresAt?: string | null;
-      };
+      const body = request.body as DashboardCredentialIssueRequest;
       try {
         const expiresAt = optionalExpiry(body.expiresAt);
         const issued = await dependencies.access.issue({

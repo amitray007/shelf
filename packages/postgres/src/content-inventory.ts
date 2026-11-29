@@ -42,6 +42,11 @@ export class PostgresReferencedContentInventory implements ReferencedContentInve
         select content_id, content_hash, byte_count
         from shelf_revision_entries
         where installation_id = ${installationId} and kind = 'file'
+        union all
+        select version.content_id, version.content_hash, version.byte_count
+        from shelf_live_slot_versions as version
+        join shelf_artifacts as artifact using (artifact_id)
+        where artifact.installation_id = ${installationId} and version.content_id is not null
       ) referenced_objects
       group by content_id, content_hash, byte_count
       order by content_id

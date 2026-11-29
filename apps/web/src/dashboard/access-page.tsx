@@ -42,6 +42,14 @@ const grantCopy: Record<DashboardCredentialAction, { label: string; description:
     label: 'Publish files',
     description: 'Create artifacts and publish new revisions.',
   },
+  'live.edit': {
+    label: 'Edit live artifacts',
+    description: 'Create and edit live artifacts, save checkpoints, and change edit mode.',
+  },
+  'live.push': {
+    label: 'Push live data',
+    description: 'Push rows to existing live data slots.',
+  },
   'revision.read': {
     label: 'Read revisions',
     description: 'Read artifact metadata and immutable content.',
