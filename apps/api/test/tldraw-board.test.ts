@@ -592,11 +592,32 @@ describePostgres('tldraw board gateway on PostgreSQL', () => {
         });
       expect((await upload('viewer')).statusCode).toBe(403);
       const beforeUpload = (await store.inventory()).sealed.length;
-      const registerAsset = vi.spyOn(repositories, 'registerLiveAsset');
-      registerAsset.mockRejectedValueOnce(new Error('Database connection failed.'));
+      const transact = repositories.transaction.bind(repositories);
+      const transaction = vi.spyOn(repositories, 'transaction');
+      const writeFailed = new Error('Write failed.');
+      const directRegistration = vi.spyOn(repositories, 'registerLiveAsset');
+      directRegistration.mockRejectedValueOnce(writeFailed);
+      transaction.mockImplementationOnce((id, work, options) =>
+        transact(
+          id,
+          (tx) =>
+            work({
+              ...tx,
+              registerLiveAsset: vi.fn().mockRejectedValue(writeFailed),
+            }),
+          options,
+        ),
+      );
       expect((await upload('owner')).statusCode).toBe(500);
       expect((await store.inventory()).sealed).toHaveLength(beforeUpload);
-      registerAsset.mockRestore();
+      directRegistration.mockRestore();
+      transaction.mockImplementationOnce(async (id, work, options) => {
+        await transact(id, work, options);
+        throw new Error('Commit acknowledgement lost.');
+      });
+      expect((await upload('owner')).statusCode).toBe(500);
+      expect((await store.inventory()).sealed).toHaveLength(beforeUpload + 1);
+      transaction.mockRestore();
       const [uploaded, duplicate] = await Promise.all([upload('owner'), upload('owner')]);
       expect(uploaded.statusCode, uploaded.body).toBe(201);
       expect(duplicate.statusCode, duplicate.body).toBe(201);

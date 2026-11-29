@@ -128,32 +128,37 @@ export function registerBoardAssets(
       const path = `assets/${name}`;
 
       let registered: Awaited<ReturnType<typeof repositories.registerLiveAsset>>;
-      let registrationStarted = false;
+      let mayHaveCommitted = false;
       try {
         const current = await policy.authorize(
           { artifactId, engine: 'tldraw', permission: 'edit' },
           authority,
         );
         if (current?.epoch !== access.epoch) throw new AuthorizationDeniedError();
-        registrationStarted = true;
-        registered = await repositories.registerLiveAsset({
-          artifactId,
-          epoch: access.epoch,
-          mediaType,
-          path,
-          content,
-          maxTotalBytes: boardAssetMaxBytes,
+        registered = await repositories.transaction(artifactId, async (transaction) => {
+          const registeredContent = await transaction.registerLiveAsset({
+            artifactId,
+            epoch: access.epoch,
+            mediaType,
+            path,
+            content,
+            maxTotalBytes: boardAssetMaxBytes,
+          });
+          mayHaveCommitted = registeredContent.contentId === content.contentId;
+          return registeredContent;
         });
       } catch (error) {
-        // A connection failure can occur after the registration commits.
+        // The artifact lock waits for an in-flight commit before checking its outcome.
         const canDiscard =
-          !registrationStarted ||
-          error instanceof ShelfCoreError ||
+          !mayHaveCommitted ||
           (await repositories
-            .readLiveAsset(artifactId, path)
+            .transaction(artifactId, (transaction) => transaction.readLiveAsset(artifactId, path))
             .then((current) => current?.content.contentId !== content.contentId)
             .catch(() => false));
-        if (canDiscard) await discardUpload().catch(() => undefined);
+        if (canDiscard)
+          await discardUpload().catch((err: unknown) => {
+            request.log.error({ err }, 'Could not discard failed board asset upload.');
+          });
         throw error;
       }
       if (registered.contentId !== content.contentId) await discardUpload();
