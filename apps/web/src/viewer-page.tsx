@@ -413,15 +413,26 @@ function RevisionViewerPage({ payload }: { payload: PublicSharePayload }) {
   const selectRevision = useCallback(
     (revisionId: string | null) => {
       const next = new URLSearchParams(location.search);
-      if (revisionId === null) next.delete('revision');
-      else next.set('revision', revisionId);
+      next.delete('sealed');
+      next.delete('revision');
+      if (revisionId !== null) {
+        if (
+          payload.kind === 'live' &&
+          payload.resolution.target.mode === 'latest' &&
+          shareRevisionAccess(payload.resolution) === 'target-only'
+        ) {
+          next.set('sealed', '1');
+        } else {
+          next.set('revision', revisionId);
+        }
+      }
       next.delete('thread');
       void navigate(
         { pathname: location.pathname, search: next.size === 0 ? '' : `?${next}` },
         { replace: false },
       );
     },
-    [location.pathname, location.search, navigate],
+    [location.pathname, location.search, navigate, payload],
   );
   const handleRevisionMismatch = useCallback(
     (anchor: CommentAnchor) => {

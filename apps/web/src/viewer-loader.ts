@@ -82,6 +82,7 @@ export async function viewerLoader({
     prepared.config,
     revisionId,
     prepared.resolution,
+    url.searchParams.get('sealed') === '1',
   );
   // The route loaded, so an earlier exhausted request no longer needs a revalidation.
   consumeViewerRecovery();
@@ -99,12 +100,13 @@ export async function loadViewerPayload(
     | (() => Promise<{ readonly rendererOrigin?: string }>),
   revisionId?: string,
   initialResolution?: FileShareResolution | FolderShareResolution,
+  sealedLatest = false,
 ): Promise<PublicSharePayload> {
   const resolution =
     initialResolution ?? (await resolveViewerShare(reference, authority, signal, revisionId));
   if (isFolderShareResolution(resolution)) {
     const liveType = resolution.artifact.liveType;
-    const sealed = resolution.target.mode === 'pinned' || revisionId !== undefined;
+    const sealed = sealedLatest || resolution.target.mode === 'pinned' || revisionId !== undefined;
     if (liveType !== undefined) {
       if (!sealed || liveType === 'data')
         return { kind: 'live', resolution, authority, liveType, sealed };

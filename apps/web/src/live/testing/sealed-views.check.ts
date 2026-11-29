@@ -335,7 +335,7 @@ test('Latest target-only link shows discussion and only the current seal', async
   await add('previous', 'Previous release');
   const earlier = await doc.checkpoint();
   await add('current', 'Current release');
-  const sealed = await doc.checkpoint();
+  await doc.checkpoint();
   await add('working', 'Unsealed release notes');
   const link = await doc.share({
     accessType: 'public',
@@ -360,7 +360,7 @@ test('Latest target-only link shows discussion and only the current seal', async
     path: join(fx15Screenshots, info.project.name, 'latest-discussion-revision.png'),
   });
   await page.getByRole('option', { name: '3rd Revision' }).click();
-  await expect(page).toHaveURL(new RegExp(`revision=${sealed}`, 'u'));
+  await expect(page).toHaveURL(new URL(`${link}?sealed=1`, origin).href);
   await expect(content).toContainText('Current release');
   await expect(content).not.toContainText('Unsealed release notes');
   await expect(discussion).toBeVisible();
@@ -494,4 +494,41 @@ test('document chart updates in Latest and survives eviction in a pin', async ({
   } finally {
     await Promise.all([latest.close(), pinned.close()]);
   }
+});
+
+test('an open target-only Latest share selects the newly sealed revision', async ({
+  page,
+  request,
+}) => {
+  const doc = await createFixture(request, 'doc', 'Current sealed document');
+  await doc.edit([
+    {
+      op: 'insertBlock',
+      blockId: 'summary',
+      afterBlockId: null,
+      block: { type: 'paragraph', content: [{ type: 'text', text: 'First seal' }] },
+    },
+  ]);
+  const first = await doc.checkpoint();
+  const link = await doc.share({ accessType: 'public', target: { mode: 'latest' } });
+  await page.goto(link);
+  const content = page.getByRole('document', { name: 'Document' });
+  await expect(content).toHaveText('First seal');
+
+  await doc.edit([
+    {
+      op: 'replaceText',
+      blockId: 'summary',
+      search: 'First seal',
+      replacement: 'Second seal',
+    },
+  ]);
+  expect(await doc.checkpoint()).not.toBe(first);
+  await expect(content).toHaveText('Second seal');
+
+  await page.getByRole('button', { name: 'Open artifact details' }).click();
+  await page.getByRole('tab', { name: 'View & actions' }).click();
+  await page.getByRole('button', { name: 'View previous revision' }).click();
+  await expect(page.getByText('Sealed revision', { exact: true })).toBeVisible();
+  await expect(content).toHaveText('Second seal');
 });
