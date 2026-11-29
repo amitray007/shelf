@@ -11,6 +11,10 @@
     "./live/yjs": {
       "types": "./dist/live/yjs/index.d.ts",
       "import": "./dist/live/yjs/index.js"
+    },
+    "./live/doc": {
+      "types": "./dist/live/doc/schema.d.ts",
+      "import": "./dist/live/doc/schema.js"
     }
   },
   "files": [
@@ -22,6 +26,13 @@
   },
   "dependencies": {
     "@shelf/contracts": "workspace:*",
+    "@tiptap/core": "3.35.1",
+    "@tiptap/extension-image": "3.35.1",
+    "@tiptap/extension-table": "3.35.1",
+    "@tiptap/extension-unique-id": "3.35.1",
+    "@tiptap/markdown": "3.35.1",
+    "@tiptap/pm": "3.35.1",
+    "@tiptap/starter-kit": "3.35.1",
     "yjs": "13.6.33"
   }
 }

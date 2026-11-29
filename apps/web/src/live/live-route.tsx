@@ -47,6 +47,8 @@ export async function liveArtifactLoader({
   return { artifactId, liveType: artifact.liveType, title: artifact.name };
 }
 
+const member = { kind: 'member' } as const;
+
 export function LiveArtifactRoute() {
   const artifact = useLoaderData<typeof liveArtifactLoader>();
 
@@ -54,7 +56,8 @@ export function LiveArtifactRoute() {
     <LiveViewer
       {...artifact}
       connection="offline"
-      permission="read-only"
+      permission={artifact.liveType === 'doc' ? 'edit' : 'read-only'}
+      {...(artifact.liveType === 'doc' ? { sync: member } : {})}
       presence={[]}
       save={{ editedThrough: null, persistedThrough: null }}
     />

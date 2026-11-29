@@ -1,8 +1,14 @@
+import { useState } from 'react';
 import { Badge } from '@cloudflare/kumo/components/badge';
 import { RobotIcon } from '@phosphor-icons/react/Robot';
 
 import { liveEditors } from './editor-host.js';
-import type { LiveConnection, LiveEditorProps, LiveParticipant } from './editor-module.js';
+import type {
+  LiveConnection,
+  LiveEditorProps,
+  LiveParticipant,
+  LiveSyncState,
+} from './editor-module.js';
 import './live-viewer.css';
 
 // Both watermarks belong to the current artifact session and engine sequence.
@@ -78,7 +84,12 @@ export function SaveState({
   );
 }
 
-export function LiveViewer({ title, save, ...editorProps }: LiveViewerProps) {
+export function LiveViewer(props: LiveViewerProps) {
+  return <LiveViewerSession key={props.artifactId} {...props} />;
+}
+
+function LiveViewerSession({ title, save, ...editorProps }: LiveViewerProps) {
+  const [session, setSession] = useState<LiveSyncState>();
   const Editor = liveEditors[editorProps.liveType];
 
   return (
@@ -87,15 +98,25 @@ export function LiveViewer({ title, save, ...editorProps }: LiveViewerProps) {
         <div className="live-title-row">
           <h1>{title}</h1>
           <div className="live-state">
-            {editorProps.permission === 'read-only' && <Badge variant="secondary">Read-only</Badge>}
-            <SaveState connection={editorProps.connection} save={save} />
+            {(session?.permission ?? editorProps.permission) === 'read-only' && (
+              <Badge variant="secondary">Read-only</Badge>
+            )}
+            <SaveState
+              connection={session?.connection ?? editorProps.connection}
+              save={session?.save ?? save}
+            />
           </div>
         </div>
-        <PresenceBar presence={editorProps.presence} />
+        <PresenceBar presence={session?.presence ?? editorProps.presence} />
+        {session?.lostEdits && (
+          <output>
+            Connection lost before some edits were confirmed. Check the document before continuing.
+          </output>
+        )}
       </header>
       {/* oxlint-disable-next-line jsx-a11y/no-noninteractive-tabindex -- Keyboard users must be able to scroll the editor stage. */}
       <section aria-label="Artifact content" className="live-stage" tabIndex={0}>
-        <Editor {...editorProps} />
+        <Editor {...editorProps} onSync={setSession} />
       </section>
     </section>
   );

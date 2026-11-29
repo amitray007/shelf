@@ -11,7 +11,7 @@ import type {
 const placeholder = () => import('./placeholder-editor.js');
 
 const editorLoaders = {
-  doc: placeholder,
+  doc: () => import('./editors/doc/editor.js'),
   sheet: placeholder,
   slides: placeholder,
   data: placeholder,

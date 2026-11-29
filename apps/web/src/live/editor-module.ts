@@ -12,7 +12,25 @@ export type LiveParticipant =
   | (Participant & { readonly kind: 'human' })
   | (Participant & { readonly kind: 'agent'; readonly status: string });
 
+export type LiveSyncSource =
+  | { readonly kind: 'member' }
+  | { readonly kind: 'protected'; readonly shareId: string }
+  | { readonly kind: 'public'; readonly selector: string };
+
+export interface LiveSyncState {
+  readonly connection: LiveConnection;
+  readonly permission: LivePermission;
+  readonly presence: readonly LiveParticipant[];
+  readonly save: {
+    readonly editedThrough: number | null;
+    readonly persistedThrough: number | null;
+  };
+  readonly lostEdits: boolean;
+}
+
 export interface LiveEditorProps {
+  readonly sync?: LiveSyncSource;
+  readonly onSync?: (state: LiveSyncState) => void;
   readonly artifactId: string;
   readonly liveType: LiveType;
   readonly connection: LiveConnection;
