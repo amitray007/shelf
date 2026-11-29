@@ -118,13 +118,18 @@ describeBrowser('Live board canvas on PostgreSQL', () => {
       contentReader: store,
       source: boardSnapshotSource,
     });
+    const scheduled = new Set();
     const grouping = createLiveGroupingService({
       repositories,
       sealer,
       now,
       onError,
       schedule(delay, run) {
-        const timer = setTimeout(() => void run(), delay);
+        const timer = setTimeout(() => {
+          const pending = run().catch(onError);
+          scheduled.add(pending);
+          void pending.then(() => scheduled.delete(pending));
+        }, delay);
         return () => clearTimeout(timer);
       },
     });
@@ -374,9 +379,10 @@ describeBrowser('Live board canvas on PostgreSQL', () => {
       await disabledApp?.close();
       await app?.close();
       grouping.close();
+      await Promise.all(scheduled);
       await pg.end();
       await database.destroy();
-      await admin.query(`drop database ${db} with (force)`);
+      await admin.query(`drop database ${db}`);
       await admin.end();
       await rm(root, { recursive: true, force: true });
     }
