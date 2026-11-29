@@ -1,0 +1,21 @@
+import { defineConfig, devices } from '@playwright/test';
+import { fileURLToPath } from 'node:url';
+
+const baseURL = 'http://127.0.0.1:43876';
+
+export default defineConfig({
+  testMatch: '**/*.e2e.ts',
+  outputDir: '../../../test-results/live-shell',
+  use: { baseURL, colorScheme: 'dark' },
+  projects: [
+    { name: 'chromium', use: { ...devices['Desktop Chrome'] } },
+    { name: 'webkit', use: { ...devices['Desktop Safari'] } },
+  ],
+  webServer: {
+    command: 'pnpm build && pnpm exec vite --port 43876 --strictPort',
+    cwd: fileURLToPath(new URL('../../../', import.meta.url)),
+    url: baseURL,
+    reuseExistingServer: false,
+    timeout: 120_000,
+  },
+});
