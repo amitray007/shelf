@@ -1,0 +1,192 @@
+import { createHash } from 'node:crypto';
+import { Readable } from 'node:stream';
+
+import {
+  AuthorizationDeniedError,
+  ShelfCoreError,
+  type LiveAuthority,
+  type LiveRepositories,
+} from '@shelf/core';
+import type { FastifyInstance, FastifyRequest } from 'fastify';
+
+import type { ShelfAppDependencies } from '../../../app.js';
+import { AuthenticationRequiredError } from '../../../plugins/errors.js';
+import { readViewerSessionCookie } from '../../../routes/shares.js';
+import { createLiveAccessPolicy } from '../../access.js';
+import type { LiveRoutesOptions } from '../../routes.js';
+import { boardAssetUrl } from './snapshot.js';
+
+const MAX_IMAGE_BYTES = 10 * 1024 * 1024;
+const route = '/api/v1/live/:artifactId/assets';
+const publicRoute = '/api/v1/public/shares';
+
+function unavailable() {
+  return new ShelfCoreError('ARTIFACT_NOT_FOUND', 'The board asset was not found.', {
+    retryable: false,
+  });
+}
+
+function imageType(bytes: Buffer): string {
+  if (bytes.subarray(0, 8).equals(Buffer.from('89504e470d0a1a0a', 'hex'))) return 'image/png';
+  if (bytes.subarray(0, 3).equals(Buffer.from('ffd8ff', 'hex'))) return 'image/jpeg';
+  if (/^GIF8[79]a$/u.test(bytes.toString('ascii', 0, 6))) return 'image/gif';
+  if (bytes.toString('ascii', 0, 4) === 'RIFF' && bytes.toString('ascii', 8, 12) === 'WEBP') {
+    return 'image/webp';
+  }
+  throw new ShelfCoreError('INVALID_REQUEST', 'Upload a PNG, JPEG, GIF, or WebP image.', {
+    retryable: false,
+  });
+}
+
+async function* chunks(bytes: Uint8Array): AsyncIterable<Uint8Array> {
+  yield bytes;
+}
+
+export function registerBoardAssets(
+  app: FastifyInstance,
+  dependencies: ShelfAppDependencies,
+  { artifacts, origin }: LiveRoutesOptions,
+  repositories: LiveRepositories,
+): void {
+  const policy = createLiveAccessPolicy(dependencies, artifacts);
+  const now = dependencies.shareClock ?? (() => new Date());
+
+  async function member(request: FastifyRequest): Promise<LiveAuthority> {
+    const authority = await dependencies.authenticator.authenticateLive?.(request);
+    if (authority === undefined) throw new AuthenticationRequiredError();
+    return authority;
+  }
+
+  async function asset(artifactId: string, name: string, authority: LiveAuthority) {
+    const access = await policy.authorize(
+      { artifactId, engine: 'tldraw', permission: 'view' },
+      authority,
+    );
+    if (access === undefined || !/^[a-f0-9]{64}$/u.test(name)) throw unavailable();
+    const file = await repositories.readLiveAsset(artifactId, `assets/${name}`);
+    if (file === undefined) throw unavailable();
+    return file;
+  }
+
+  app.post<{ Params: { artifactId: string } }>(
+    route,
+    { schema: { hide: true } },
+    async (request, reply) => {
+      const { artifactId } = request.params;
+      const authority = await member(request);
+      if (
+        authority.kind === 'human-session' &&
+        request.headers.origin !== undefined &&
+        request.headers.origin !== origin
+      ) {
+        throw new AuthorizationDeniedError();
+      }
+      const access = await policy.authorize(
+        { artifactId, engine: 'tldraw', permission: 'edit' },
+        authority,
+      );
+      if (access === undefined) throw new AuthorizationDeniedError();
+      const file = await request.file({
+        limits: { fileSize: MAX_IMAGE_BYTES, files: 1, parts: 1 },
+      });
+      if (file === undefined)
+        throw new ShelfCoreError('INVALID_REQUEST', 'An image file is required.', {
+          retryable: false,
+        });
+      const bytes = await file.toBuffer();
+      const mediaType = imageType(bytes);
+      const name = createHash('sha256').update(bytes).digest('hex');
+      const staged = await dependencies.contentStore.stage(chunks(bytes), {});
+      let content: Awaited<ReturnType<typeof dependencies.contentStore.seal>>;
+      try {
+        content = await dependencies.contentStore.seal(staged, {
+          byteCount: bytes.byteLength,
+          contentHash: `sha256:${name}`,
+        });
+      } catch (error) {
+        await dependencies.contentStore.discard(staged).catch(() => undefined);
+        throw error;
+      }
+      const current = await policy.authorize(
+        { artifactId, engine: 'tldraw', permission: 'edit' },
+        authority,
+      );
+      if (current?.epoch !== access.epoch) throw new AuthorizationDeniedError();
+      await repositories.registerLiveAsset({
+        artifactId,
+        epoch: access.epoch,
+        mediaType,
+        path: `assets/${name}`,
+        content,
+      });
+      return reply
+        .code(201)
+        .header('Cache-Control', 'no-store')
+        .send({ src: boardAssetUrl(artifactId, name) });
+    },
+  );
+
+  const send = async (file: Awaited<ReturnType<typeof asset>>) =>
+    Readable.from(await dependencies.contentReader.read(file.content, {}));
+
+  app.get<{ Params: { artifactId: string; name: string } }>(
+    `${route}/:name`,
+    { schema: { hide: true } },
+    async (request, reply) => {
+      const { artifactId, name } = request.params;
+      const file = await asset(artifactId, name, await member(request));
+      return reply
+        .type(file.mediaType)
+        .header('Cache-Control', 'private, no-store')
+        .header('X-Content-Type-Options', 'nosniff')
+        .send(await send(file));
+    },
+  );
+
+  app.get<{ Params: { shareId: string; name: string } }>(
+    `${publicRoute}/:shareId/live/assets/:name`,
+    { schema: { hide: true } },
+    async (request, reply) => {
+      const { shareId, name } = request.params;
+      const token = readViewerSessionCookie(request, shareId);
+      const session =
+        token === undefined
+          ? undefined
+          : dependencies.viewerSessionTokenCodec.verify(token, { shareId, now: now() });
+      const share =
+        session === undefined ? undefined : await dependencies.shareRepository.findShare(shareId);
+      if (session === undefined || share === undefined) throw unavailable();
+      const file = await asset(share.artifactId, name, {
+        kind: 'protected-session',
+        shareId,
+        sessionId: session.sessionId,
+        expiresAt: Date.parse(session.accessExpiresAt),
+      });
+      return reply
+        .type(file.mediaType)
+        .header('Cache-Control', 'private, no-store')
+        .header('X-Content-Type-Options', 'nosniff')
+        .send(await send(file));
+    },
+  );
+
+  app.get<{ Params: { selector: string; name: string } }>(
+    `${publicRoute}/by-selector/:selector/live/assets/:name`,
+    { schema: { hide: true } },
+    async (request, reply) => {
+      const { selector, name } = request.params;
+      const share = await dependencies.shareRepository.findShareByPublicCode(selector);
+      if (share === undefined) throw unavailable();
+      const file = await asset(share.artifactId, name, {
+        kind: 'public',
+        shareId: share.shareId,
+        selector,
+      });
+      return reply
+        .type(file.mediaType)
+        .header('Cache-Control', 'private, no-store')
+        .header('X-Content-Type-Options', 'nosniff')
+        .send(await send(file));
+    },
+  );
+}

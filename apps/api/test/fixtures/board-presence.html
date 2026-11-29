@@ -1,0 +1,29 @@
+<!doctype html>
+<html lang="en">
+<meta charset="utf-8">
+<title>Board presence test</title>
+<p id="connection">Connecting</p>
+<p id="presence" role="status"></p>
+<script>
+  window.joinBoard = (proof, schema) => {
+    const ws = new WebSocket(new URL('/api/v1/live/connect', location.href.replace(/^http/, 'ws')));
+    const connection = document.querySelector('#connection');
+    ws.addEventListener('close', ({ code }) => { connection.textContent = 'Closed ' + code; });
+    ws.addEventListener('error', () => { connection.textContent = 'WebSocket failed'; });
+    ws.addEventListener('open', () => {
+      connection.textContent = 'Authenticating';
+      ws.send(JSON.stringify({
+      type: 'connect', connectRequestId: 'browser', lastServerClock: -1, protocolVersion: 8, schema,
+      ...proof,
+      }));
+    });
+    ws.addEventListener('message', async ({ data }) => {
+      const event = JSON.parse(typeof data === 'string' ? data : await data.text());
+      if (event.type === 'connect') document.querySelector('#connection').textContent = 'Connected';
+      if (event.type === 'custom' && event.data.type === 'agentPresence') {
+        const { name, status, active } = event.data;
+        document.querySelector('#presence').textContent = active ? name + ' · ' + status : '';
+      }
+    });
+  };
+</script>

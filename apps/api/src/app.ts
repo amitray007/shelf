@@ -63,6 +63,7 @@ import { registerHumanAuthRoutes } from './auth/runtime.js';
 import type { Authenticator } from './authenticate.js';
 import { type ReadinessState, registerHealthRoutes } from './health.js';
 import type { DashboardHtmlPreviewSettings } from './html-preview-settings.js';
+import type { BoardEngine } from './live/engines/tldraw/index.js';
 import { liveRevocationsFor } from './live/revocations.js';
 import { type LiveRoutesOptions, registerLiveRoutes } from './live/routes.js';
 import { registerErrorHandler } from './plugins/errors.js';
@@ -165,7 +166,7 @@ export interface CreateShelfAppOptions {
   generatePublicCode?: PublicShareCodeGenerator;
   commentRepository?: CommentRepository;
   privacyKey?: string | Uint8Array;
-  live?: LiveRoutesOptions;
+  live?: LiveRoutesOptions & { board?: BoardEngine };
   multipartLimits?: Partial<ShelfMultipartLimits>;
   logger?: FastifyServerOptions['logger'];
   humanAuth?: HumanAuth;
@@ -278,6 +279,7 @@ export async function createShelfApp(options: CreateShelfAppOptions): Promise<Fa
   });
   await app.register(multipart, { throwFileSizeLimit: true, limits });
   registerErrorHandler(app);
+  options.live?.board?.register(app, dependencies, options.live);
   if (options.live !== undefined) await registerLiveRoutes(app, dependencies, options.live);
   if (options.health !== undefined) registerHealthRoutes(app, options.health);
   if (options.humanAuth !== undefined) {

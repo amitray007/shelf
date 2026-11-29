@@ -1,0 +1,250 @@
+import { type LiveBoardOperation, LiveBoardOperationSchema } from '@shelf/contracts';
+import { ShelfCoreError } from '@shelf/core';
+import type { TLSyncStorageTransaction } from '@tldraw/sync-core';
+import {
+  createBindingId,
+  createShapeId,
+  isBinding,
+  isShape,
+  toRichText,
+  type TLArrowShape,
+  type TLRecord,
+  type TLShape,
+  type TLShapeId,
+} from '@tldraw/tlschema';
+import { getIndexAbove } from '@tldraw/utils';
+import { Value } from 'typebox/value';
+
+import { boardSchema } from './snapshot.js';
+
+type Transaction = Pick<TLSyncStorageTransaction<TLRecord>, 'get' | 'set' | 'delete' | 'values'>;
+interface ShapeInput {
+  shapeId: string;
+  shape: Record<string, unknown>;
+}
+
+export function boardConflict(message: string): ShelfCoreError {
+  return new ShelfCoreError('LIVE_EDIT_CONFLICT', message, {
+    retryable: false,
+    committedProgress: 0,
+  });
+}
+
+function invalidShape(): ShelfCoreError {
+  return new ShelfCoreError('INVALID_REQUEST', 'Invalid tldraw shape payload.', {
+    retryable: false,
+  });
+}
+
+export function validateOperations(operations: readonly LiveBoardOperation[]): void {
+  if (
+    operations.length === 0 ||
+    operations.some((op) => !Value.Check(LiveBoardOperationSchema, op))
+  ) {
+    throw new ShelfCoreError('INVALID_REQUEST', 'Invalid board operations.', { retryable: false });
+  }
+}
+
+function shapeId(id: string): TLShapeId {
+  return createShapeId(id.startsWith('shape:') ? id.slice(6) : id);
+}
+
+function requireShape(tx: Transaction, id: TLShapeId): TLShape {
+  const shape = tx.get(id);
+  if (!isShape(shape)) throw boardConflict('A referenced shape does not exist.');
+  return shape;
+}
+
+function nextIndex(tx: Transaction, parentId: TLShape['parentId']) {
+  const last = Array.from(tx.values())
+    .filter(isShape)
+    .filter((shape) => shape.parentId === parentId)
+    .map(({ index }) => index)
+    .sort()
+    .at(-1);
+  return getIndexAbove(last);
+}
+
+function pagePosition(tx: Transaction, shape: TLShape) {
+  let { x, y } = shape;
+  let parent = tx.get(shape.parentId);
+  const visited = new Set<string>([shape.id]);
+  while (isShape(parent)) {
+    if (visited.has(parent.id)) throw invalidShape();
+    visited.add(parent.id);
+    const sin = Math.sin(parent.rotation);
+    const cos = Math.cos(parent.rotation);
+    [x, y] = [parent.x + x * cos - y * sin, parent.y + x * sin + y * cos];
+    parent = tx.get(parent.parentId);
+  }
+  if (parent?.typeName !== 'page') throw invalidShape();
+  return { x, y, pageId: parent.id };
+}
+
+function putShape(tx: Transaction, shape: TLShape): void {
+  pagePosition(tx, shape);
+  try {
+    tx.set(shape.id, boardSchema.types.shape.validate(shape));
+  } catch {
+    throw invalidShape();
+  }
+}
+
+function createShape(tx: Transaction, { shapeId: id, shape }: ShapeInput): void {
+  const key = shapeId(id);
+  if (tx.get(key) !== undefined) throw boardConflict('The shape already exists.');
+  const parentId =
+    shape.parentId ?? Array.from(tx.values()).find((record) => record.typeName === 'page')?.id;
+  if (typeof parentId !== 'string') throw invalidShape();
+  putShape(tx, {
+    x: 0,
+    y: 0,
+    rotation: 0,
+    opacity: 1,
+    isLocked: false,
+    meta: {},
+    index: nextIndex(tx, parentId as TLShape['parentId']),
+    ...shape,
+    id: key,
+    typeName: 'shape',
+    parentId,
+  } as TLShape);
+}
+
+function updateShape(tx: Transaction, { shapeId: id, shape }: ShapeInput): void {
+  const existing = requireShape(tx, shapeId(id));
+  if (shape.type !== undefined && shape.type !== existing.type) throw invalidShape();
+  if (
+    shape.props !== undefined &&
+    (shape.props === null || typeof shape.props !== 'object' || Array.isArray(shape.props))
+  ) {
+    throw invalidShape();
+  }
+  putShape(tx, {
+    ...existing,
+    ...shape,
+    id: existing.id,
+    typeName: 'shape',
+    props: { ...existing.props, ...shape.props },
+  } as TLShape);
+}
+
+function deleteShapes(tx: Transaction, ids: readonly string[]): void {
+  const deleted = new Set(ids.map((id) => requireShape(tx, shapeId(id)).id));
+  const records = [...tx.values()];
+  const children = new Map<string, TLShapeId[]>();
+  for (const shape of records.filter(isShape)) {
+    const siblings = children.get(shape.parentId) ?? [];
+    siblings.push(shape.id);
+    children.set(shape.parentId, siblings);
+  }
+  for (const id of deleted) {
+    for (const child of children.get(id) ?? []) deleted.add(child);
+    tx.delete(id);
+  }
+  for (const record of records.filter(isBinding)) {
+    if (deleted.has(record.fromId) || deleted.has(record.toId)) tx.delete(record.id);
+  }
+}
+
+function connect(tx: Transaction, operation: Extract<LiveBoardOperation, { op: 'connect' }>): void {
+  const from = requireShape(tx, shapeId(operation.fromShapeId));
+  const to = requireShape(tx, shapeId(operation.toShapeId));
+  const start = pagePosition(tx, from);
+  const end = pagePosition(tx, to);
+  if (from.id === to.id || start.pageId !== end.pageId) {
+    throw boardConflict('Connector endpoints must be different shapes on the same page.');
+  }
+  const key = shapeId(operation.connectorId);
+  const props: TLArrowShape['props'] = {
+    kind: 'arc',
+    labelColor: 'black',
+    color: 'black',
+    fill: 'none',
+    dash: 'solid',
+    size: 'm',
+    arrowheadStart: 'none',
+    arrowheadEnd: 'arrow',
+    font: 'draw',
+    start: { x: 0, y: 0 },
+    end: { x: end.x - start.x, y: end.y - start.y },
+    bend: 0,
+    richText: toRichText(''),
+    labelPosition: 0.5,
+    scale: 1,
+    elbowMidPoint: 0.5,
+  };
+  createShape(tx, {
+    shapeId: key,
+    shape: { type: 'arrow', parentId: start.pageId, x: start.x, y: start.y, props },
+  });
+  for (const [terminal, target] of [
+    ['start', from],
+    ['end', to],
+  ] as const) {
+    const id = createBindingId();
+    tx.set(
+      id,
+      boardSchema.types.binding.validate({
+        id,
+        typeName: 'binding',
+        type: 'arrow',
+        fromId: key,
+        toId: target.id,
+        meta: {},
+        props: {
+          terminal,
+          normalizedAnchor: { x: 0.5, y: 0.5 },
+          isExact: false,
+          isPrecise: false,
+          snap: 'none',
+        },
+      }),
+    );
+  }
+}
+
+function applyOperations(tx: Transaction, operations: readonly LiveBoardOperation[]): void {
+  for (const operation of operations) {
+    switch (operation.op) {
+      case 'createShapes':
+        for (const shape of operation.shapes) createShape(tx, shape);
+        break;
+      case 'updateShapes':
+        for (const shape of operation.shapes) updateShape(tx, shape);
+        break;
+      case 'deleteShapes':
+        deleteShapes(tx, operation.shapeIds);
+        break;
+      case 'connect':
+        connect(tx, operation);
+        break;
+      // no default
+    }
+  }
+}
+
+export function stageOperations(
+  tx: Transaction,
+  operations: readonly LiveBoardOperation[],
+): (target: Transaction) => void {
+  const mutations: ((target: Transaction) => void)[] = [];
+  applyOperations(
+    {
+      get: tx.get.bind(tx),
+      values: tx.values.bind(tx),
+      set(id, record) {
+        tx.set(id, record);
+        mutations.push((target) => target.set(id, record));
+      },
+      delete(id) {
+        tx.delete(id);
+        mutations.push((target) => target.delete(id));
+      },
+    },
+    operations,
+  );
+  return (target) => {
+    for (const mutate of mutations) mutate(target);
+  };
+}

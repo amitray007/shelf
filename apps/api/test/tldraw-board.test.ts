@@ -1,0 +1,533 @@
+import { randomBytes } from 'node:crypto';
+import { once } from 'node:events';
+import { mkdtemp, readFile, rm } from 'node:fs/promises';
+import { createServer } from 'node:net';
+import { tmpdir } from 'node:os';
+import { join } from 'node:path';
+
+import { type Browser, chromium, expect as expectBrowser } from '@playwright/test';
+import type { DashboardAccessService } from '@shelf/auth';
+import { createLiveGroupingService, createLiveRestoreService, createLiveSealer } from '@shelf/core';
+import {
+  createPostgresDatabase,
+  createPostgresLiveRepositories,
+  migratePostgresToLatest,
+} from '@shelf/postgres';
+import {
+  createUserId,
+  InstancePresenceRecordType,
+  PageRecordType,
+  UserRecordType,
+} from '@tldraw/tlschema';
+import { Pool } from 'pg';
+import { describe, expect, it, vi } from 'vitest';
+import { WebSocket } from 'ws';
+
+import { TemporaryContentStore } from '../src/adapters/temporary-content-store.js';
+import { createShelfApp } from '../src/app.js';
+import { createLiveEngineRegistry } from '../src/live/engines.js';
+import {
+  boardSnapshotSource,
+  createBoardEngine,
+  emptyBoardSnapshot,
+} from '../src/live/engines/tldraw/index.js';
+import { boardSchema, decodeBoardSnapshot } from '../src/live/engines/tldraw/snapshot.js';
+import { checkBoardCrashRecovery } from './fixtures/board-crash-check.js';
+import { connectHeadlessBoardPeer } from './fixtures/board-headless-peer.js';
+
+const adminUrl = process.env.SHELF_TEST_POSTGRES_URL;
+const describePostgres = adminUrl === undefined ? describe.skip : describe;
+const artifactId = 'art_0123456789abcdefghijkl';
+async function availablePort(): Promise<number> {
+  const listener = createServer();
+  listener.listen(0, '127.0.0.1');
+  await once(listener, 'listening');
+  const address = listener.address();
+  await new Promise<void>((resolve) => {
+    listener.close(() => resolve());
+  });
+  if (address === null || typeof address === 'string') throw new Error('Expected a loopback port.');
+  return address.port;
+}
+const page = PageRecordType.create({
+  id: PageRecordType.createId('page2'),
+  name: 'Second page',
+  index: 'a2' as never,
+});
+
+interface Event {
+  type: string;
+  data?: Record<string, unknown> | Event[];
+  diff?: Record<string, unknown>;
+  isReadonly?: boolean;
+  clientClock?: number;
+}
+
+describePostgres('tldraw board gateway on PostgreSQL', () => {
+  it('commits edits, strips untrusted presence, restores epochs and scopes assets', async () => {
+    const port = await availablePort();
+    const origin = `http://127.0.0.1:${port}`;
+    const name = `shelf_board_${randomBytes(8).toString('hex')}`;
+    const url = new URL(adminUrl ?? 'postgres://localhost/postgres');
+    const admin = new Pool({ connectionString: url.toString() });
+    await admin.query(`create database ${name}`);
+    url.pathname = `/${name}`;
+    const database = createPostgresDatabase({ connectionString: url.toString() });
+    const pg = new Pool({ connectionString: url.toString() });
+    const repositories = createPostgresLiveRepositories(database);
+    const root = await mkdtemp(join(tmpdir(), 'shelf-board-'));
+    const store = new TemporaryContentStore(root);
+    const errors: unknown[] = [];
+    const now = () => new Date();
+    const sealer = createLiveSealer({
+      contentStore: store,
+      contentReader: store,
+      source: boardSnapshotSource,
+    });
+    const grouping = createLiveGroupingService({
+      repositories,
+      sealer,
+      now,
+      schedule(delay, run) {
+        const timer = setTimeout(() => void run(), delay);
+        return () => clearTimeout(timer);
+      },
+      onError: (error) => errors.push(error),
+    });
+    const connections: WebSocket[] = [];
+    let app: Awaited<ReturnType<typeof createShelfApp>> | undefined;
+    try {
+      await migratePostgresToLatest(database);
+      await pg.query(
+        "insert into shelf_artifacts (artifact_id, kind, name, workspace_id, installation_id) values ($1, 'live', 'Board', 'workspace', 'installation')",
+        [artifactId],
+      );
+      await repositories.initialize({
+        artifactId,
+        liveType: 'board',
+        editMode: 'open',
+        engineVersion: '5.6.2',
+        state: emptyBoardSnapshot(),
+      });
+      const dependencies = {
+        repositories,
+        grouping,
+        now,
+        onError: (error: unknown) => errors.push(error),
+      };
+      expect(createBoardEngine(dependencies, '')).toBeUndefined();
+      const board = createBoardEngine(dependencies, 'server-test-only');
+      if (board === undefined) throw new Error('Board engine missing.');
+      const engines = createLiveEngineRegistry();
+      const fixtureHtml = await readFile(new URL('fixtures/board-presence.html', import.meta.url));
+      app = await createShelfApp({
+        stagingRoot: root,
+        dashboardAccess: {} as DashboardAccessService,
+        authenticator: {
+          async authenticate() {},
+          async authenticateLive(request) {
+            const actorId = request.headers.authorization;
+            if (actorId === undefined) return undefined;
+            return {
+              kind: actorId === 'agent' ? 'access-credential' : 'human-session',
+              id: actorId,
+              actorId,
+              installationId: 'installation',
+              async isActive() {
+                return true;
+              },
+            };
+          },
+        },
+        authorizer: { async authorize() {} },
+        contentStore: store,
+        contentReader: store,
+        live: {
+          origin,
+          engines,
+          board: {
+            ...board,
+            register(fastify, appDependencies, live) {
+              board.register(fastify, appDependencies, live);
+              fastify.get('/board-presence-test', (_request, reply) =>
+                reply.type('text/html').send(fixtureHtml),
+              );
+            },
+          },
+          artifacts: {
+            async findActiveLiveArtifact(id) {
+              const settings = await repositories.getSettings(id);
+              if (settings === undefined) return undefined;
+              return {
+                installationId: 'installation',
+                workspaceId: 'workspace',
+                engine: 'tldraw',
+                ...settings,
+              };
+            },
+            async mayEdit(_artifact, authority) {
+              return authority.actorId === 'owner' || authority.actorId === 'agent';
+            },
+          },
+        },
+      });
+      const api = app;
+      const endpoint = await api.listen({ host: '127.0.0.1', port });
+      const wsUrl = `${endpoint.replace('http:', 'ws:')}/api/v1/live/connect`;
+      const mint = async (actor: string, permission: 'edit' | 'view') => {
+        const response = await api.inject({
+          method: 'POST',
+          url: '/api/v1/live/tickets',
+          headers: { authorization: actor },
+          payload: { artifactId, engine: 'tldraw', permission },
+        });
+        expect(response.statusCode).toBe(200);
+        return { artifactId, engine: 'tldraw' as const, ...response.json<{ ticket: string }>() };
+      };
+      const open = async (actor: string, permission: 'edit' | 'view') => {
+        const proof = await mint(actor, permission);
+        const socket = new WebSocket(wsUrl, { origin });
+        connections.push(socket);
+        const events: Event[] = [];
+        socket.on('message', (bytes) => {
+          const event: Event = JSON.parse(bytes.toString()) as Event;
+          events.push(event);
+          if (event.type === 'data' && Array.isArray(event.data)) events.push(...event.data);
+        });
+        await once(socket, 'open');
+        socket.send(
+          JSON.stringify({
+            type: 'connect',
+            connectRequestId: 'connect',
+            protocolVersion: 8,
+            lastServerClock: -1,
+            schema: boardSchema.serialize(),
+            ...proof,
+          }),
+        );
+        await vi.waitFor(() =>
+          expect(events[0]).toMatchObject({ type: 'connect', isReadonly: permission === 'view' }),
+        );
+        return { socket, events };
+      };
+      const editor = await open('owner', 'edit');
+      const viewer = await open('viewer', 'view');
+      const forged = InstancePresenceRecordType.create({
+        id: InstancePresenceRecordType.createId(),
+        userId: createUserId('forged'),
+        userName: 'Forged Name',
+        currentPageId: PageRecordType.createId('page'),
+        meta: { kind: 'agent' },
+      });
+      const sendPush = ({ socket }: typeof viewer, clientClock: number, fields: object) =>
+        socket.send(JSON.stringify({ type: 'push', clientClock, ...fields }));
+      sendPush(viewer, 1, { diff: { [page.id]: ['put', page] }, presence: ['put', forged] });
+      await vi.waitFor(() =>
+        expect(viewer.events).toContainEqual(
+          expect.objectContaining({ type: 'push_result', clientClock: 1 }),
+        ),
+      );
+      expect(await repositories.readState(artifactId)).toMatchObject({
+        state: { committedSequence: 0 },
+      });
+      expect(JSON.stringify(editor.events)).not.toContain('forged');
+      expect(JSON.stringify(editor.events)).not.toContain(page.id);
+
+      const started = performance.now();
+      const forgedUser = UserRecordType.create({ id: createUserId('forged'), name: 'Forged Name' });
+      sendPush(editor, 1, {
+        diff: { [page.id]: ['put', page], [forgedUser.id]: ['put', forgedUser] },
+        presence: ['put', forged],
+      });
+      await vi.waitFor(() => {
+        expect(viewer.events).toContainEqual(
+          expect.objectContaining({
+            type: 'patch',
+            diff: expect.objectContaining({ [page.id]: ['put', page] }),
+          }),
+        );
+        expect(editor.events).toContainEqual(
+          expect.objectContaining({
+            type: 'custom',
+            data: expect.objectContaining({ type: 'saved', sequence: 1 }),
+          }),
+        );
+      });
+      expect(performance.now() - started).toBeLessThan(1000);
+      expect(JSON.stringify(viewer.events)).toContain('"userId":"user:owner"');
+      expect(JSON.stringify(viewer.events)).not.toContain('forged');
+      expect(JSON.stringify(viewer.events)).not.toContain('"kind":"agent"');
+      const committed = await repositories.readState(artifactId);
+      if (committed === undefined) throw new Error('Board state missing.');
+      expect(committed.state.committedSequence).toBe(1);
+      expect(
+        decodeBoardSnapshot(committed.state.state).documents.map(({ state }) => state.id),
+      ).toContain(page.id);
+      const firstRevision = await grouping.checkpoint({ artifactId, epoch: 1 });
+      if (firstRevision === null) throw new Error('Board revision missing.');
+      expect(firstRevision).toMatch(/^rev_/u);
+
+      const op = {
+        artifactId,
+        actorId: 'agent',
+        idempotencyKey: 'agent-edit',
+        operations: [
+          {
+            op: 'createShapes' as const,
+            shapes: [{ shapeId: 'group', shape: { type: 'group', props: {} } }],
+          },
+        ],
+      };
+      const headless = await connectHeadlessBoardPeer(wsUrl, origin, await mint('agent', 'edit'));
+      try {
+        await vi.waitFor(() =>
+          expect(JSON.stringify(viewer.events)).toContain('"userId":"user:agent"'),
+        );
+        expect(JSON.stringify(viewer.events)).not.toContain('Trying the canvas cursor');
+      } finally {
+        headless.close();
+      }
+
+      let result: Awaited<ReturnType<typeof board.applyBoardOperations>> | undefined;
+      const chromiumPath = process.env.SHELF_BOARD_CHROMIUM;
+      if (chromiumPath === undefined) {
+        result = await board.applyBoardOperations(op);
+      } else {
+        const browsers: Browser[] = [];
+        try {
+          for (const _ of [1, 2])
+            browsers.push(await chromium.launch({ executablePath: chromiumPath }));
+          const browserPages = await Promise.all(
+            browsers.map(async (browser) => {
+              const boardPage = await browser.newPage();
+              boardPage.on('pageerror', (error) => errors.push(error.message));
+              const proof = await mint('viewer', 'view');
+              await boardPage.goto(`${origin}/board-presence-test`);
+              await boardPage.evaluate(
+                ({ ticket, schema }) => {
+                  const fixture = window as unknown as {
+                    joinBoard(proof: unknown, schema: unknown): void;
+                  };
+                  fixture.joinBoard(ticket, schema);
+                },
+                { ticket: proof, schema: boardSchema.serialize() },
+              );
+              await expectBrowser(boardPage.locator('#connection')).toHaveText('Connected');
+              return boardPage;
+            }),
+          );
+          const lock = await pg.connect();
+          let edit: ReturnType<typeof board.applyBoardOperations> | undefined;
+          try {
+            await lock.query('begin');
+            await lock.query('select 1 from shelf_artifacts where artifact_id = $1 for update', [
+              artifactId,
+            ]);
+            edit = board.applyBoardOperations(op);
+            void edit.catch(() => undefined);
+            await Promise.all(
+              browserPages.map((boardPage) =>
+                expectBrowser(boardPage.getByRole('status')).toHaveText(
+                  'agent · Editing the board',
+                  { timeout: 2_500 },
+                ),
+              ),
+            );
+            const saved = await pg.query<{ committed_sequence: string }>(
+              'select committed_sequence from shelf_live_state where artifact_id = $1',
+              [artifactId],
+            );
+            expect(saved.rows[0]?.committed_sequence).toBe('1');
+          } finally {
+            await lock.query('rollback');
+            lock.release();
+          }
+          result = await edit;
+          await Promise.all(
+            browserPages.map((boardPage) =>
+              expectBrowser(boardPage.getByRole('status')).toBeEmpty(),
+            ),
+          );
+        } finally {
+          await Promise.all(browsers.map((browser) => browser.close()));
+        }
+      }
+      expect(result).toEqual({ epoch: 1, committedSequence: 2, committedProgress: 1 });
+      expect(await board.applyBoardOperations(op)).toEqual(result);
+      await vi.waitFor(() => {
+        expect(JSON.stringify(viewer.events)).toContain('shape:group');
+        expect(viewer.events).toContainEqual(
+          expect.objectContaining({
+            type: 'custom',
+            data: expect.objectContaining({
+              type: 'agentPresence',
+              actorId: 'agent',
+              active: true,
+            }),
+          }),
+        );
+      });
+
+      const changes = await board.applyBoardOperations({
+        artifactId,
+        actorId: 'agent',
+        idempotencyKey: 'agent-connect',
+        operations: [
+          {
+            op: 'createShapes',
+            shapes: [{ shapeId: 'second', shape: { type: 'group', props: {}, x: 100 } }],
+          },
+          { op: 'updateShapes', shapes: [{ shapeId: 'group', shape: { x: 20 } }] },
+          { op: 'connect', connectorId: 'arrow', fromShapeId: 'group', toShapeId: 'second' },
+        ],
+      });
+      expect(changes).toMatchObject({ committedSequence: 3, committedProgress: 3 });
+      const connected = await repositories.readState(artifactId);
+      if (connected === undefined) throw new Error('Connected board missing.');
+      const records = decodeBoardSnapshot(connected.state.state).documents.map(
+        ({ state }) => state,
+      );
+      expect(records).toContainEqual(expect.objectContaining({ id: 'shape:arrow', type: 'arrow' }));
+      expect(records.filter(({ typeName }) => typeName === 'binding')).toHaveLength(2);
+      expect(records).toContainEqual(expect.objectContaining({ id: 'shape:group', x: 20 }));
+      await board.applyBoardOperations({
+        artifactId,
+        actorId: 'agent',
+        idempotencyKey: 'agent-delete',
+        operations: [{ op: 'deleteShapes', shapeIds: ['group'] }],
+      });
+      const deleted = await repositories.readState(artifactId);
+      if (deleted === undefined) throw new Error('Updated board missing.');
+      const afterDeletion = decodeBoardSnapshot(deleted.state.state);
+      expect(afterDeletion.tombstones).toHaveProperty('shape:group');
+      expect(
+        afterDeletion.documents.filter(({ state }) => state.typeName === 'binding'),
+      ).toHaveLength(1);
+
+      const path = `/api/v1/live/${artifactId}/assets`;
+      const image = Buffer.from(
+        'iVBORw0KGgoAAAANSUhEUgAAAAEAAAABCAQAAAC1HAwCAAAAC0lEQVR42mP8/x8AAwMCAO+aH9sAAAAASUVORK5CYII=',
+        'base64',
+      );
+      const payload = Buffer.concat([
+        Buffer.from(
+          '--board-img\r\nContent-Disposition: form-data; name="file"; filename="pixel.png"\r\nContent-Type: image/png\r\n\r\n',
+        ),
+        image,
+        Buffer.from('\r\n--board-img--\r\n'),
+      ]);
+      const upload = (actor: string) =>
+        api.inject({
+          method: 'POST',
+          url: path,
+          headers: {
+            authorization: actor,
+            'content-type': 'multipart/form-data; boundary=board-img',
+          },
+          payload,
+        });
+      expect((await upload('viewer')).statusCode).toBe(403);
+      const uploaded = await upload('owner');
+      expect(uploaded.statusCode, uploaded.body).toBe(201);
+      const assetUrl = uploaded.json<{ src: string }>().src;
+      expect((await api.inject({ url: assetUrl })).statusCode).toBe(401);
+      expect(
+        (await api.inject({ url: assetUrl, headers: { authorization: 'viewer' } })).rawPayload,
+      ).toEqual(image);
+
+      const epochChanged = once(editor.socket, 'close');
+      const restore = createLiveRestoreService({
+        repositories,
+        sealer,
+        contentReader: store,
+        now,
+        onEpochChanged: ({ epoch }) => board.invalidateEpoch(artifactId, epoch),
+      });
+      expect(
+        await restore.restore({
+          artifactId,
+          epoch: 1,
+          revisionId: firstRevision,
+          actorId: 'owner',
+        }),
+      ).toMatchObject({ epoch: 2 });
+      await epochChanged;
+      const reloaded = await open('owner', 'edit');
+      expect(JSON.stringify(reloaded.events[0])).toContain(page.id);
+      expect(JSON.stringify(reloaded.events[0])).not.toContain('shape:group');
+      expect(errors).toEqual([]);
+
+      const pausedEditor = await open('owner', 'edit');
+      const blockedPage = PageRecordType.create({
+        id: PageRecordType.createId('blocked'),
+        name: 'Blocked save',
+        index: 'a4' as never,
+      });
+      const blockedWriter = await pg.connect();
+      const deadline = once(reloaded.socket, 'close');
+      try {
+        await blockedWriter.query('begin');
+        await blockedWriter.query(
+          'select 1 from shelf_artifacts where artifact_id = $1 for update',
+          [artifactId],
+        );
+        sendPush(reloaded, 1, { diff: { [blockedPage.id]: ['put', blockedPage] } });
+        await vi.waitFor(() =>
+          expect(reloaded.events).toContainEqual(
+            expect.objectContaining({
+              type: 'push_result',
+              clientClock: 1,
+            }),
+          ),
+        );
+        await new Promise<void>((resolve) => {
+          setTimeout(resolve, 1_050);
+        });
+        const paused = once(pausedEditor.socket, 'close');
+        sendPush(pausedEditor, 1, { diff: { [blockedPage.id]: ['put', blockedPage] } });
+        await paused;
+        await deadline;
+      } finally {
+        await blockedWriter.query('rollback');
+        blockedWriter.release();
+      }
+      const recovered = await open('owner', 'edit');
+      expect(recovered.events[0]?.diff).not.toHaveProperty(blockedPage.id);
+
+      const transactions = vi.spyOn(repositories, 'transaction');
+      const closingPeer = once(recovered.socket, 'close');
+      vi.useFakeTimers({ toFake: ['setTimeout', 'clearTimeout'] });
+      try {
+        recovered.socket.close();
+        await closingPeer;
+        await vi.advanceTimersByTimeAsync(60_001);
+      } finally {
+        vi.useRealTimers();
+      }
+      transactions.mockClear();
+      const rehydrated = await open('viewer', 'view');
+      expect(transactions).toHaveBeenCalledWith(artifactId, expect.any(Function));
+      expect(JSON.stringify(rehydrated.events[0])).toContain(page.id);
+      transactions.mockRestore();
+
+      await app.close();
+      app = undefined;
+      await checkBoardCrashRecovery({
+        connectionString: url.toString(),
+        root,
+        pg,
+        artifactId,
+        port: availablePort,
+      });
+    } finally {
+      for (const socket of connections) socket.terminate();
+      await app?.close();
+      grouping.close();
+      await rm(root, { recursive: true, force: true });
+      await pg.end();
+      await database.destroy();
+      await admin.query(`drop database ${name} with (force)`);
+      await admin.end();
+    }
+  }, 35_000);
+});
