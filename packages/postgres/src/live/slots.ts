@@ -64,11 +64,15 @@ function invalidSlot(message: string): ShelfCoreError {
 
 async function pruneSlotVersions(database: ShelfPostgresDatabase, slot: LiveSlot): Promise<void> {
   const { artifactId, slotName, retainVersions } = slot;
-  // Pinned revisions own independent sealed copies, so eviction never removes their payloads.
+  // An open group can reference any version still available when it opened, including older versions.
   await sql`
     with expired as (
       delete from shelf_live_slot_versions
       where artifact_id = ${artifactId} and slot_name = ${slotName}
+        and not exists (
+          select 1 from shelf_live_groups
+          where artifact_id = ${artifactId} and sealed_at is null
+        )
         and version < (
           select version from shelf_live_slot_versions
           where artifact_id = ${artifactId} and slot_name = ${slotName}
@@ -84,6 +88,36 @@ async function pruneSlotVersions(database: ShelfPostgresDatabase, slot: LiveSlot
     from expired where content_id is not null
     on conflict (content_id) do nothing
   `.execute(database);
+}
+
+async function findSlotPush(
+  database: ShelfPostgresDatabase,
+  input: Parameters<LiveSlotRepository['findSlotPush']>[0],
+) {
+  const { artifactId, slotName, actorId, idempotencyKey, requestHash } = input;
+  const {
+    rows: [row],
+  } = await sql<VersionRow>`
+    select ${versionColumns} from shelf_live_slot_versions
+    where artifact_id = ${artifactId} and slot_name = ${slotName}
+      and actor_id = ${actorId} and idempotency_key = ${idempotencyKey}
+  `.execute(database);
+  if (row !== undefined) {
+    checkRequestHash(row.requestHash, requestHash);
+    return slotVersion(row);
+  }
+  const {
+    rows: [expired],
+  } = await sql<{ request_hash: string }>`
+          select request_hash from shelf_live_expired_slot_keys
+          where artifact_id = ${artifactId} and slot_name = ${slotName}
+            and actor_id = ${actorId} and idempotency_key = ${idempotencyKey}
+        `.execute(database);
+  if (expired !== undefined) {
+    checkRequestHash(expired.request_hash, requestHash);
+    throw liveConflict('The original slot push succeeded, but its version expired.');
+  }
+  return undefined;
 }
 
 export function liveSlots(database: ShelfPostgresDatabase): LiveSlotRepository {
@@ -113,27 +147,9 @@ export function liveSlots(database: ShelfPostgresDatabase): LiveSlotRepository {
         input;
       return inTransaction(database, async (transaction) => {
         await lockLive(transaction, artifactId);
-        const {
-          rows: [existing],
-        } = await sql<VersionRow>`
-          select ${versionColumns} from shelf_live_slot_versions
-          where artifact_id = ${artifactId} and slot_name = ${slotName}
-            and actor_id = ${actorId} and idempotency_key = ${idempotencyKey}
-        `.execute(transaction);
+        const existing = await findSlotPush(transaction, input);
         if (existing !== undefined) {
-          checkRequestHash(existing.requestHash, requestHash);
-          return { version: slotVersion(existing), replayed: true };
-        }
-        const {
-          rows: [expired],
-        } = await sql<{ request_hash: string }>`
-          select request_hash from shelf_live_expired_slot_keys
-          where artifact_id = ${artifactId} and slot_name = ${slotName}
-            and actor_id = ${actorId} and idempotency_key = ${idempotencyKey}
-        `.execute(transaction);
-        if (expired !== undefined) {
-          checkRequestHash(expired.request_hash, requestHash);
-          throw liveConflict('The original slot push succeeded, but its version expired.');
+          return { version: existing, replayed: true };
         }
         const slot = await getSlot(transaction, input);
         if (slot === undefined) throw invalidSlot('The slot has not been declared.');
@@ -168,6 +184,9 @@ export function liveSlots(database: ShelfPostgresDatabase): LiveSlotRepository {
         await touchArtifact(transaction, artifactId);
         return { version: slotVersion(requireRow(result.rows[0])), replayed: false };
       });
+    },
+    findSlotPush(input) {
+      return findSlotPush(database, input);
     },
     async readSlotVersion({ artifactId, slotName, version }) {
       const {

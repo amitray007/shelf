@@ -11,7 +11,12 @@ import {
   READ_REVISION_OPERATION,
 } from '@shelf/contracts';
 import { createReconciliationService, type LiveSnapshotSource } from '@shelf/core';
-import { createPostgresDatabase, migratePostgresToLatest } from '@shelf/postgres';
+import {
+  acquireLiveAdmissionLease,
+  createPostgresDatabase,
+  LiveAdmissionsBusyError,
+  migratePostgresToLatest,
+} from '@shelf/postgres';
 import { Command } from 'commander';
 
 import { installationIdFromEnvironment, requiredEnvironmentValue } from '../environment.js';
@@ -253,21 +258,31 @@ export async function runShelfAdmin(
       if (options.confirmOffline !== installationId) {
         throw new Error('The offline confirmation does not match this installation.');
       }
-      const persistence = createShelfPersistence(shelfPersistenceConfigFromEnv(runtime.env));
+      const config = shelfPersistenceConfigFromEnv(runtime.env);
+      let leaseFailure: Error | undefined;
+      const release = await acquireLiveAdmissionLease(config.postgres, 'offline', (error) => {
+        leaseFailure = error;
+      });
       try {
-        await persistence.assertMetadataCurrent();
-        result = await sealAllLiveGroups({
-          installationId,
-          offlineConfirmation: options.confirmOffline,
-          repositories: persistence.liveRepositories,
-          contentStore: persistence.contentStore,
-          contentReader: persistence.contentReader,
-          ...(runtime.liveSnapshotSource === undefined
-            ? {}
-            : { source: runtime.liveSnapshotSource }),
-        });
+        const persistence = createShelfPersistence(config);
+        try {
+          await persistence.assertMetadataCurrent();
+          result = await sealAllLiveGroups({
+            installationId,
+            offlineConfirmation: options.confirmOffline,
+            repositories: persistence.liveRepositories,
+            contentStore: persistence.contentStore,
+            contentReader: persistence.contentReader,
+            ...(runtime.liveSnapshotSource === undefined
+              ? {}
+              : { source: runtime.liveSnapshotSource }),
+          });
+          if (leaseFailure !== undefined) throw leaseFailure;
+        } finally {
+          await persistence.close();
+        }
       } finally {
-        await persistence.close();
+        await release();
       }
     });
 
@@ -353,10 +368,10 @@ export async function runShelfAdmin(
     if (result === undefined) throw new Error('A command is required.');
     runtime.stdout(`${JSON.stringify(result)}\n`);
     return 0;
-  } catch {
-    runtime.stderr(
-      `${JSON.stringify({ error: { code: 'ADMIN_FAILED', message: 'Shelf administration failed.' } })}\n`,
-    );
+  } catch (error) {
+    const message =
+      error instanceof LiveAdmissionsBusyError ? error.message : 'Shelf administration failed.';
+    runtime.stderr(`${JSON.stringify({ error: { code: 'ADMIN_FAILED', message } })}\n`);
     return 1;
   }
 }

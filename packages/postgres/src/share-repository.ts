@@ -26,7 +26,7 @@ type DatabaseExecutor = ShelfPostgresDatabase | Transaction<ShelfPostgresSchema>
 
 type ArtifactWithLatestRow = RevisionRow & {
   artifact_name: string;
-  artifact_kind: 'file' | 'folder';
+  artifact_kind: 'file' | 'folder' | 'live';
   artifact_created_at: Date;
   artifact_updated_at: Date;
   artifact_retention_mode: 'automatic' | 'keep';
@@ -81,7 +81,7 @@ function storedRevision(row: RevisionRow): StoredArtifactRevision {
     provenance,
     publisherMetadata: parsePublisherMetadata(row.publisher_metadata),
   };
-  if (row.kind === 'folder') {
+  if (row.kind === 'folder' || row.kind === 'live') {
     return {
       ...common,
       kind: 'folder',
@@ -105,7 +105,7 @@ function storedArtifact(row: ArtifactWithLatestRow): StoredArtifact {
     installationId: row.installation_id,
     workspaceId: row.workspace_id,
     artifactId: row.artifact_id,
-    kind: row.artifact_kind,
+    kind: row.artifact_kind === 'live' ? 'folder' : row.artifact_kind,
     name: row.artifact_name,
     createdAt: row.artifact_created_at.toISOString(),
     updatedAt: row.artifact_updated_at.toISOString(),

@@ -4,20 +4,27 @@ import { once } from 'node:events';
 import { fileURLToPath } from 'node:url';
 
 import { HocuspocusProviderWebsocket } from '@hocuspocus/provider';
+import { MessageType } from '@hocuspocus/server';
+import { ShelfCoreError } from '@shelf/core';
 import {
   createPostgresDatabase,
   createPostgresLiveRepositories,
   migratePostgresToLatest,
 } from '@shelf/postgres';
+import * as decoding from 'lib0/decoding';
+import * as encoding from 'lib0/encoding';
 import { Pool } from 'pg';
 import { afterAll, afterEach, beforeAll, describe, expect, it, vi } from 'vitest';
-import { WebSocket } from 'ws';
+import { type RawData, WebSocket } from 'ws';
+import { encodeAwarenessUpdate } from 'y-protocols/awareness';
+import { messageYjsSyncStep2, messageYjsUpdate } from 'y-protocols/sync';
 import * as Y from 'yjs';
 
 import {
   AuthFirstYjsProvider,
   YJS_EPOCH_CHANGED_CLOSE_CODE,
 } from '../src/live/engines/yjs/provider.js';
+import { EMPTY_YJS_UPDATE, frameBytes, readFrame } from '../src/live/engines/yjs/wire.js';
 import { openYjsTestServer } from './fixtures/live-yjs-server.mjs';
 
 const adminUrl = process.env.SHELF_TEST_POSTGRES_URL;
@@ -56,6 +63,7 @@ function peer(url: string, artifactId: string, ticket: string) {
     document,
     messages,
     closeCodes,
+    socket: () => websocket.webSocket as unknown as WebSocket,
     awareness: () => Array.from(provider.awareness?.getStates().values() ?? []),
     close() {
       provider.destroy();
@@ -63,6 +71,35 @@ function peer(url: string, artifactId: string, ticket: string) {
       document.destroy();
     },
   };
+}
+
+async function sendRawWrite(
+  client: ReturnType<typeof peer>,
+  subtype: number,
+  update: Uint8Array,
+): Promise<number> {
+  const socket = client.socket();
+  const response = Promise.withResolvers<number>();
+  const onMessage = (data: RawData, binary: boolean) => {
+    if (!binary) return;
+    const { type, decoder } = readFrame(frameBytes({ data, binary }));
+    if (type === MessageType.SyncStatus) response.resolve(decoding.readVarUint(decoder));
+  };
+  const onClose = () => response.resolve(-1);
+  const encoder = encoding.createEncoder();
+  encoding.writeVarString(encoder, client.provider.effectiveName);
+  encoding.writeVarUint(encoder, MessageType.Sync);
+  encoding.writeVarUint(encoder, subtype);
+  encoding.writeVarUint8Array(encoder, update);
+  socket.on('message', onMessage);
+  socket.once('close', onClose);
+  try {
+    socket.send(encoding.toUint8Array(encoder));
+    return await response.promise;
+  } finally {
+    socket.off('message', onMessage);
+    socket.off('close', onClose);
+  }
 }
 
 describePostgres('Yjs gateway with committed PostgreSQL state', () => {
@@ -112,8 +149,11 @@ describePostgres('Yjs gateway with committed PostgreSQL state', () => {
     return artifactId;
   }
 
-  async function open(hold?: (stage: string) => Promise<void>) {
-    const server = await openYjsTestServer(database, hold);
+  async function open(
+    hold?: (stage: string) => Promise<void>,
+    options?: Parameters<typeof openYjsTestServer>[3],
+  ) {
+    const server = await openYjsTestServer(database, hold, false, options);
     cleanup.push(() => server.app.close());
     return server;
   }
@@ -173,6 +213,133 @@ describePostgres('Yjs gateway with committed PostgreSQL state', () => {
       state: { compactedThroughSequence: 2 },
       tail: [],
     });
+  });
+
+  it.each(['view', 'anonymous edit'] as const)(
+    'rejects raw write frames from a %s peer',
+    async (kind) => {
+      const artifactId = await artifact();
+      const server = await open();
+      const editor = await connect(server, { artifactId });
+      const viewer = await connect(server, {
+        artifactId,
+        permission: kind === 'view' ? 'view' : 'edit',
+        anonymous: kind === 'anonymous edit',
+      });
+      const candidate = new Y.Doc();
+      candidate.getMap('doc').set('unauthorized', true);
+      const update = Y.encodeStateAsUpdate(candidate);
+      candidate.destroy();
+      expect(await sendRawWrite(viewer, messageYjsSyncStep2, update)).toBe(0);
+      expect(await sendRawWrite(viewer, messageYjsUpdate, update)).toBe(0);
+      editor.document.getMap('doc').set('allowed', true);
+      await vi.waitFor(() => expect(viewer.document.getMap('doc').get('allowed')).toBe(true));
+      expect(editor.document.getMap('doc').toJSON()).toEqual({ block: 'start', allowed: true });
+      expect(viewer.document.getMap('doc').has('unauthorized')).toBe(false);
+      expect((await repos.readState(artifactId))?.state.committedSequence).toBe(1);
+    },
+  );
+
+  it('bounds sustained frames per peer and caches settings across no-op updates', async () => {
+    const artifactId = await artifact();
+    const server = await open();
+    const noisy = await connect(server, { artifactId });
+    const normal = await connect(server, { artifactId });
+    const before = server.settingsReads();
+    for (let index = 0; index < 256; index++) {
+      const status = await sendRawWrite(noisy, messageYjsUpdate, EMPTY_YJS_UPDATE);
+      if (status === -1) break;
+      expect(status).toBe(1);
+    }
+    expect(noisy.closeCodes).toHaveLength(1);
+    expect(server.settingsReads()).toBe(before);
+    normal.document.getMap('doc').set('normal', true);
+    await vi.waitFor(() => expect(normal.messages).toContain('saved: 1'));
+  });
+
+  it('charges awareness frames to the same connection budget', async () => {
+    const artifactId = await artifact();
+    const server = await open();
+    const noisy = await connect(server, { artifactId });
+    for (let index = 0; index < 100; index++) {
+      expect(await sendRawWrite(noisy, messageYjsUpdate, EMPTY_YJS_UPDATE)).toBe(1);
+    }
+    const awareness = noisy.provider.awareness;
+    if (awareness === null || awareness === undefined)
+      throw new Error('The provider is missing awareness.');
+    const encoded = encodeAwarenessUpdate(awareness, [noisy.document.clientID]);
+    const encoder = encoding.createEncoder();
+    encoding.writeVarString(encoder, noisy.provider.effectiveName);
+    encoding.writeVarUint(encoder, MessageType.Awareness);
+    encoding.writeVarUint8Array(encoder, encoded);
+    const frame = encoding.toUint8Array(encoder);
+    for (let index = 0; index < 64; index++) noisy.socket().send(frame);
+    await vi.waitFor(() => expect(noisy.closeCodes).toHaveLength(1));
+  });
+
+  it('refreshes cached settings after a lock event', async () => {
+    const artifactId = await artifact();
+    const server = await open();
+    const editor = await connect(server, { artifactId, agent: true });
+    const before = server.settingsReads();
+    await repos.setEditMode({ artifactId, epoch: 1, editMode: 'locked' });
+    server.revocations.publish({ kind: 'locked', id: artifactId });
+    expect(await sendRawWrite(editor, messageYjsUpdate, EMPTY_YJS_UPDATE)).toBe(1);
+    expect(server.settingsReads()).toBe(before + 1);
+    editor.document.getMap('doc').set('automation', true);
+    await vi.waitFor(() => expect(editor.messages).toContain('saved: 1'));
+  });
+
+  it('evicts the room after a lost commit acknowledgement and reloads the committed edit', async () => {
+    const artifactId = await artifact();
+    let loseAck = true;
+    const server = await open(async (stage) => {
+      if (stage === 'after' && loseAck) {
+        loseAck = false;
+        throw new Error('Lost PostgreSQL acknowledgement');
+      }
+    });
+    const editor = await connect(server, { artifactId });
+    const viewer = await connect(server, { artifactId, permission: 'view' });
+    editor.document.getMap('doc').set('block', 'committed with no acknowledgement');
+    await vi.waitFor(() => {
+      expect(editor.closeCodes).toHaveLength(1);
+      expect(viewer.closeCodes).toHaveLength(1);
+    });
+    expect(editor.messages).toEqual([]);
+    expect(viewer.document.getMap('doc').get('block')).toBe('start');
+
+    const fresh = await connect(server, { artifactId });
+    expect(fresh.document.getMap('doc').get('block')).toBe('committed with no acknowledgement');
+    fresh.document.getMap('doc').set('after', true);
+    await vi.waitFor(() => expect(fresh.messages).toContain('saved: 2'));
+  });
+
+  it('waits for the committed update sink on app close', async () => {
+    const artifactId = await artifact();
+    const entered = Promise.withResolvers<undefined>();
+    const release = Promise.withResolvers<undefined>();
+    const server = await open(undefined, {
+      async onCommittedUpdate() {
+        entered.resolve(undefined);
+        await release.promise;
+      },
+    });
+    const editor = await connect(server, { artifactId });
+    editor.document.getMap('doc').set('block', 'committed');
+    await entered.promise;
+    let closed = false;
+    const closing = server.app.close().then(() => {
+      closed = true;
+      return undefined;
+    });
+    try {
+      await vi.waitFor(() => expect(editor.closeCodes).toHaveLength(1));
+      expect(closed).toBe(false);
+    } finally {
+      release.resolve(undefined);
+      await closing;
+    }
   });
 
   it('compacts periodically and replays the tail over the compacted state', async () => {
@@ -283,7 +450,7 @@ describePostgres('Yjs gateway with committed PostgreSQL state', () => {
     10_000,
   );
 
-  it('rejects a stale epoch at the write lock and disconnects clients on a restore event', async () => {
+  it('rejects a stale epoch at the write lock and evicts the room', async () => {
     const artifactId = await artifact();
     const server = await open();
     const old = await connect(server, { artifactId });
@@ -299,10 +466,42 @@ describePostgres('Yjs gateway with committed PostgreSQL state', () => {
     old.document.getMap('doc').set('block', 'stale');
     await vi.waitFor(() => expect(old.provider.isAuthenticated).toBe(false));
     expect(old.messages).toEqual([]);
-    server.engine.epochChanged({ artifactId, epoch });
-    await vi.waitFor(() => expect(viewer.closeCodes).toContain(YJS_EPOCH_CHANGED_CLOSE_CODE));
+    await vi.waitFor(() => expect(viewer.closeCodes).toHaveLength(1));
     const fresh = await connect(server, { artifactId, epoch });
     expect(fresh.document.getMap('doc').get('block')).toBe('restored');
+  });
+
+  it('disconnects all old peers on a restore event', async () => {
+    const artifactId = await artifact();
+    const server = await open();
+    const viewer = await connect(server, { artifactId, permission: 'view' });
+    server.engine.epochChanged({ artifactId, epoch: 2 });
+    await vi.waitFor(() => expect(viewer.closeCodes).toContain(YJS_EPOCH_CHANGED_CLOSE_CODE));
+  });
+
+  it('releases seats when engine authentication rejects', async () => {
+    const artifactId = await artifact();
+    let reject = true;
+    const server = await open(undefined, {
+      getSettings: () => (reject ? Promise.resolve(undefined) : undefined),
+    });
+    for (let attempt = 0; attempt < 51; attempt++) {
+      const client = peer(server.url, artifactId, server.mint({ artifactId }));
+      try {
+        await vi.waitFor(() => expect(client.closeCodes).toHaveLength(1), {
+          interval: 5,
+        });
+      } finally {
+        client.close();
+      }
+    }
+    reject = false;
+    await expect(
+      server.engine.runAgentSession(agentInput(server, artifactId)),
+    ).resolves.toMatchObject({
+      committedProgress: 2,
+    });
+    expect(server.events).toHaveLength(1);
   });
 
   function agentInput(server: Awaited<ReturnType<typeof open>>, artifactId: string) {
@@ -330,6 +529,92 @@ describePostgres('Yjs gateway with committed PostgreSQL state', () => {
       })),
     };
   }
+
+  it('times out a stalled transaction and reports the committed agent prefix', async () => {
+    const artifactId = await artifact();
+    const release = Promise.withResolvers<undefined>();
+    const server = await open(undefined, {
+      commitTimeoutMs: 250,
+      async recordUpdate(event: { sequence: number }) {
+        if (event.sequence === 2) await release.promise;
+      },
+    });
+    const viewer = await connect(server, { artifactId, permission: 'view' });
+    const input = agentInput(server, artifactId);
+    try {
+      await expect(server.engine.runAgentSession(input)).rejects.toMatchObject({
+        code: 'SERVICE_UNAVAILABLE',
+        retryable: true,
+        committedProgress: 1,
+      });
+      expect(viewer.closeCodes).toHaveLength(1);
+    } finally {
+      release.resolve(undefined);
+    }
+    await server.engine.drain();
+    const fresh = await connect(server, { artifactId });
+    expect(fresh.document.getMap('doc').get('block')).toBe('one two three');
+    await expect(server.engine.runAgentSession(input)).resolves.toMatchObject({
+      status: 'complete',
+      committedProgress: 2,
+    });
+  });
+
+  it('reports persisted progress if the commit acknowledgement stalls', async () => {
+    const artifactId = await artifact();
+    const release = Promise.withResolvers<undefined>();
+    const server = await open(
+      async (stage) => {
+        if (stage === 'after') await release.promise;
+      },
+      { commitTimeoutMs: 250 },
+    );
+    const input = agentInput(server, artifactId);
+    try {
+      await expect(server.engine.runAgentSession(input)).rejects.toMatchObject({
+        code: 'SERVICE_UNAVAILABLE',
+        retryable: true,
+        committedProgress: 2,
+      });
+    } finally {
+      release.resolve(undefined);
+    }
+    await expect(server.engine.runAgentSession(input)).resolves.toMatchObject({
+      status: 'complete',
+      committedProgress: 2,
+    });
+    expect((await repos.readState(artifactId))?.state.committedSequence).toBe(1);
+  });
+
+  it('conflicts on a later unpaced step without persisting a partial batch', async () => {
+    const artifactId = await artifact();
+    const server = await open();
+    const input = agentInput(server, artifactId);
+    input.steps[1].matches = (doc) => doc.getMap('doc').get('block') === 'changed by another actor';
+    await expect(server.engine.runAgentSession(input)).rejects.toMatchObject({
+      code: 'LIVE_EDIT_CONFLICT',
+      committedProgress: 0,
+    });
+    expect((await repos.readState(artifactId))?.state.committedSequence).toBe(0);
+  });
+
+  it('preserves the error code from a step that fails after the admission deadline', async () => {
+    const artifactId = await artifact();
+    const server = await open();
+    const input = agentInput(server, artifactId);
+    input.steps[0].matches = () => {
+      throw new ShelfCoreError('INVALID_REQUEST', 'Invalid step', { retryable: false });
+    };
+    const first = await connect(server, { artifactId, permission: 'view' });
+    const steps = Array.from({ length: 70 }, () => ({
+      matches: () => true,
+      apply() {},
+    }));
+    await expect(
+      server.engine.runAgentSession({ ...input, steps: [...steps, input.steps[0]] }),
+    ).rejects.toMatchObject({ code: 'INVALID_REQUEST', retryable: false });
+    expect(first.document.getMap('doc').get('block')).toBe('start');
+  }, 12_000);
 
   it('shows agent cursor before paced commits to an invisible viewer', async () => {
     const artifactId = await artifact();
@@ -361,8 +646,17 @@ describePostgres('Yjs gateway with committed PostgreSQL state', () => {
     const artifactId = await artifact();
     const server = await open();
     const input = agentInput(server, artifactId);
+    const checked: number[] = [];
+    input.steps = input.steps.map((step, index) => ({
+      ...step,
+      matches(document: Y.Doc) {
+        checked.push(index);
+        return step.matches(document);
+      },
+    }));
     const operation = await server.engine.runAgentSession(input);
     expect(operation).toMatchObject({ status: 'complete', committedProgress: 2 });
+    expect(checked).toEqual([0, 1]);
     expect(server.events).toHaveLength(1);
     expect(await server.engine.runAgentSession(input)).toEqual(operation);
     expect(server.events).toHaveLength(1);

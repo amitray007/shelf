@@ -50,8 +50,12 @@ import {
   type TrashedArtifact,
   type TrashPage,
 } from '@shelf/contracts';
+import type { Static, TSchema } from 'typebox';
+import { Value } from 'typebox/value';
+
+import type { RemoteContext } from './context.js';
 import { mediaTypeForPath } from './media-type.js';
-import { failure, remoteFailure, usageFailure } from './output.js';
+import { CliFailure, failure, redactEnvelope, remoteFailure, usageFailure } from './output.js';
 
 export interface PublishFileOptions {
   installationUrl: string;
@@ -388,7 +392,7 @@ async function requestApiJson<T>(
   options: {
     token: string;
     allowInsecureLoopback: boolean;
-    method?: 'DELETE' | 'GET' | 'PATCH' | 'POST';
+    method?: 'DELETE' | 'GET' | 'PATCH' | 'POST' | 'PUT';
     body?: string;
     expectedStatus?: number;
     idempotencyKey?: string;
@@ -462,6 +466,35 @@ async function requestApiJson<T>(
     throw failure('INTERNAL_ERROR', 'Shelf returned an invalid error response.');
   }
   throw failure('INTERNAL_ERROR', 'Shelf returned too many redirects.');
+}
+
+export async function requestLiveArtifact<Schema extends TSchema>(
+  context: RemoteContext,
+  request: { path: string; method: 'POST' | 'PUT'; body: unknown; expectedStatus?: number },
+  response: Schema,
+  fetch: typeof globalThis.fetch = defaultDependencies.fetch,
+): Promise<Static<Schema>> {
+  const allowInsecureLoopback = context.allowInsecureLoopback ?? false;
+  const origin = installationOrigin(context.installationUrl, allowInsecureLoopback);
+  try {
+    return await requestApiJson(
+      new URL(`/api/v1/live/artifacts${request.path}`, origin),
+      {
+        token: context.token,
+        allowInsecureLoopback,
+        method: request.method,
+        body: JSON.stringify(request.body),
+        ...(request.expectedStatus === undefined ? {} : { expectedStatus: request.expectedStatus }),
+      },
+      { fetch },
+      (value): value is Static<Schema> => Value.Check(response, value),
+    );
+  } catch (error) {
+    if (error instanceof CliFailure) {
+      throw new CliFailure(redactEnvelope(error.envelope, context.token), error.exitCode);
+    }
+    throw error;
+  }
 }
 
 export async function listArtifacts(

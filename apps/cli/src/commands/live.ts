@@ -1,0 +1,244 @@
+import { createHash } from 'node:crypto';
+import { openAsBlob } from 'node:fs';
+import { resolve } from 'node:path';
+import {
+  LIVE_LIMITS,
+  LiveCreateRequestSchema,
+  LiveCreateResultSchema,
+  type LiveEditMode,
+  LiveEditModeResultSchema,
+  LiveRestoreRequestSchema,
+  LiveRestoreResultSchema,
+  LiveSlotNameSchema,
+  LiveSlotPushRequestSchema,
+  LiveSlotPushResultSchema,
+  LiveSlotRowSchema,
+  LiveSlotSetRequestSchema,
+  LiveSlotSetResultSchema,
+  OpaqueArtifactIdSchema,
+} from '@shelf/contracts';
+import type { Command } from 'commander';
+import { Type } from 'typebox';
+import { Value } from 'typebox/value';
+
+import { requestLiveArtifact } from '../client.js';
+import {
+  type RemoteContextOptions,
+  resolveRemoteContext,
+  resolveWorkspaceContext,
+} from '../context.js';
+import { openPublishOperation } from '../operation-journal.js';
+import { CliFailure, usageFailure } from '../output.js';
+import type { CliRuntime } from '../runtime.js';
+
+interface ArtifactOptions extends RemoteContextOptions {
+  artifact: string;
+}
+
+interface SlotOptions extends ArtifactOptions {
+  slot: string;
+}
+
+function withContext(command: Command): Command {
+  return command
+    .option('--profile <name>', 'use a configured profile')
+    .option('--url <url>', 'installation origin')
+    .option('--allow-insecure-loopback', 'allow HTTP only for loopback development');
+}
+
+function withArtifact(command: Command): Command {
+  return withContext(command).requiredOption('--artifact <id>', 'live artifact ID');
+}
+
+function artifactPath(value: string): string {
+  if (!Value.Check(OpaqueArtifactIdSchema, value))
+    throw usageFailure('The artifact ID is invalid.');
+  return `/${value}`;
+}
+
+function slotPath(options: SlotOptions): string {
+  if (!Value.Check(LiveSlotNameSchema, options.slot))
+    throw usageFailure('The slot name is invalid.');
+  return `${artifactPath(options.artifact)}/slots/${options.slot}`;
+}
+
+async function readJson(path: string): Promise<unknown> {
+  try {
+    const blob = await openAsBlob(path);
+    if (blob.size <= LIVE_LIMITS.stateBytes) return JSON.parse(await blob.text()) as unknown;
+  } catch {
+    throw usageFailure('The input must be a readable JSON file.');
+  }
+  throw usageFailure('The input file exceeds 10 MiB.');
+}
+
+async function setEditMode(options: ArtifactOptions, editMode: LiveEditMode, runtime: CliRuntime) {
+  const path = `${artifactPath(options.artifact)}/edit-mode`;
+  const context = await resolveRemoteContext(options, runtime);
+  return requestLiveArtifact(
+    context,
+    { path, method: 'POST', body: { editMode } },
+    LiveEditModeResultSchema,
+    runtime.fetch,
+  );
+}
+
+export function registerLiveCommands(
+  program: Command,
+  runtime: CliRuntime,
+  finish: (result: unknown, finalize?: () => Promise<void>) => void,
+): void {
+  const live = program.command('live').description('Manage live artifacts and push slot data');
+  withContext(live.command('create').description('Create a live artifact'))
+    .option('--workspace <id>', 'workspace for the new artifact')
+    .requiredOption('--type <type>', 'doc, sheet, slides, data, or board')
+    .requiredOption('--title <title>', 'artifact title')
+    .requiredOption('--description <description>', 'artifact description')
+    .option('--slots <file>', 'JSON array of slot declarations')
+    .action(
+      async (
+        options: RemoteContextOptions & {
+          type: string;
+          title: string;
+          description: string;
+          slots?: string;
+        },
+      ) => {
+        const context = await resolveWorkspaceContext(options, runtime);
+        const body = {
+          workspaceId: context.workspaceId,
+          liveType: options.type,
+          title: options.title,
+          description: options.description,
+          ...(options.slots === undefined ? {} : { slots: await readJson(options.slots) }),
+        };
+        if (!Value.Check(LiveCreateRequestSchema, body))
+          throw usageFailure('The live create options are invalid.');
+        finish(
+          await requestLiveArtifact(
+            context,
+            { path: '', method: 'POST', body, expectedStatus: 201 },
+            LiveCreateResultSchema,
+            runtime.fetch,
+          ),
+        );
+      },
+    );
+
+  withArtifact(live.command('lock').description('Turn off browser editing')).action(
+    async (options: ArtifactOptions) => finish(await setEditMode(options, 'locked', runtime)),
+  );
+  withArtifact(live.command('unlock').description('Turn on browser editing')).action(
+    async (options: ArtifactOptions) => finish(await setEditMode(options, 'open', runtime)),
+  );
+
+  withArtifact(live.command('restore').description('Restore a live revision into a new epoch'))
+    .requiredOption('--revision <id>', 'source revision ID')
+    .requiredOption('--idempotency-key <key>', 'operation key for retries')
+    .action(async (options: ArtifactOptions & { revision: string; idempotencyKey: string }) => {
+      const body = { revisionId: options.revision, idempotencyKey: options.idempotencyKey };
+      if (!Value.Check(LiveRestoreRequestSchema, body))
+        throw usageFailure('The live restore options are invalid.');
+      const path = `${artifactPath(options.artifact)}/restore`;
+      const context = await resolveRemoteContext(options, runtime);
+      finish(
+        await requestLiveArtifact(
+          context,
+          { path, method: 'POST', body },
+          LiveRestoreResultSchema,
+          runtime.fetch,
+        ),
+      );
+    });
+
+  const slots = live.command('slots').description('Manage live data slots');
+  withArtifact(slots.command('set').description('Declare or update a live data slot'))
+    .requiredOption('--slot <name>', 'slot name')
+    .requiredOption('--schema <file>', 'JSON Schema for one row')
+    .requiredOption('--mode <mode>', 'replace or append')
+    .option('--row-cap <count>', 'maximum rows in one slot version')
+    .option('--retain-versions <count>', 'number of versions to keep')
+    .action(
+      async (
+        options: SlotOptions & {
+          schema: string;
+          mode: string;
+          rowCap?: string;
+          retainVersions?: string;
+        },
+      ) => {
+        const path = slotPath(options);
+        const context = await resolveRemoteContext(options, runtime);
+        const body = {
+          schema: await readJson(options.schema),
+          mode: options.mode,
+          ...(options.rowCap === undefined ? {} : { rowCap: Number(options.rowCap) }),
+          ...(options.retainVersions === undefined
+            ? {}
+            : { retainVersions: Number(options.retainVersions) }),
+        };
+        if (!Value.Check(LiveSlotSetRequestSchema, body))
+          throw usageFailure('The slot declaration is invalid.');
+        finish(
+          await requestLiveArtifact(
+            context,
+            { path, method: 'PUT', body },
+            LiveSlotSetResultSchema,
+            runtime.fetch,
+          ),
+        );
+      },
+    );
+
+  withArtifact(live.command('push').description('Push a version to a live data slot'))
+    .requiredOption('--slot <name>', 'slot name')
+    .requiredOption('--file <path>', 'JSON array of rows')
+    .option('--idempotency-key <key>', 'reuse a specific operation key')
+    .action(async (options: SlotOptions & { file: string; idempotencyKey?: string }) => {
+      const path = `${slotPath(options)}/versions`;
+      const context = await resolveRemoteContext(options, runtime);
+      const rows = await readJson(options.file);
+      if (!Value.Check(Type.Array(LiveSlotRowSchema), rows))
+        throw usageFailure('The file must contain an array of row objects.');
+
+      const fingerprint = createHash('sha256')
+        .update(
+          JSON.stringify({
+            operation: 'live.push',
+            installationUrl: context.installationUrl,
+            workspaceId: context.workspaceId,
+            path,
+            profile: options.profile,
+            file: resolve(options.file),
+            rows,
+          }),
+        )
+        .digest('hex');
+      const journal =
+        options.idempotencyKey === undefined
+          ? await openPublishOperation(runtime.env, fingerprint)
+          : undefined;
+      const body = {
+        rows,
+        idempotencyKey: options.idempotencyKey ?? journal?.record.publishIdempotencyKey,
+      };
+      if (!Value.Check(LiveSlotPushRequestSchema, body))
+        throw usageFailure('The idempotency key is invalid.');
+
+      try {
+        finish(
+          await requestLiveArtifact(
+            context,
+            { path, method: 'POST', body },
+            LiveSlotPushResultSchema,
+            runtime.fetch,
+          ),
+          journal?.complete,
+        );
+      } catch (error) {
+        if (error instanceof CliFailure && !error.envelope.error.retryable)
+          await journal?.complete();
+        throw error;
+      }
+    });
+}

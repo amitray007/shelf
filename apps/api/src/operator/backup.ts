@@ -334,7 +334,7 @@ export async function createLocalBackup(options: {
   content: ContentReader;
   inventory: ContentInventory;
   now?: () => Date;
-  liveGroups?: Pick<LiveGroupRepository, 'listOpenGroups'>;
+  liveGroups: Pick<LiveGroupRepository, 'listOpenGroups'>;
 }): Promise<{
   apiVersion: 'v1';
   status: 'created';
@@ -370,8 +370,10 @@ export async function createLocalBackup(options: {
   );
   await assertExclusiveInstallation(options.installations, installationId);
   async function assertLiveGroupsSealed(): Promise<void> {
-    const groups = await options.liveGroups?.listOpenGroups(installationId);
-    if (groups !== undefined && groups.length > 0) {
+    const groups = await options.liveGroups.listOpenGroups(installationId, {
+      includeTrashed: true,
+    });
+    if (groups.length > 0) {
       throw new Error('Stop live admissions, drain writes, and run live seal-all before backup.');
     }
   }

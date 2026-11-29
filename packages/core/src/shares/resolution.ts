@@ -108,7 +108,7 @@ function publicResolution(
     latestRevision: revisionPointer(artifact.latestRevision),
     ...(navigation === undefined ? {} : { navigation }),
   };
-  if (revision.kind === 'folder') {
+  if (revision.kind === 'folder' || revision.kind === 'live') {
     return {
       ...common,
       ...(share.accessType === 'public' ? { publicCode: access.publicCode } : {}),

@@ -70,6 +70,7 @@ export const ManagedArtifactContent = memo(function ManagedArtifactContent({
     [],
   );
 
+  if (revision.kind === 'live') return null;
   if (revision.kind === 'folder') {
     return (
       <FolderBrowser

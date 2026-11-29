@@ -7,10 +7,13 @@ import {
   type CommitFolderPublishInput,
   type CommitPublishInput,
   canonicalFolderManifest,
+  createLiveGroupingService,
+  type LiveSnapshotSource,
   type StoredPublish,
 } from '@shelf/core';
 import {
   createPostgresDatabase,
+  createPostgresLiveRepositories,
   migratePostgresToLatest,
   PostgresRevisionRepository,
 } from '@shelf/postgres';
@@ -127,7 +130,89 @@ describePostgres('offline Local File backup and restore', () => {
       entries: folderEntries,
     };
     await sourceRepository.commitFolderPublish(folderPublish);
+    const live = createPostgresLiveRepositories(sourceDatabase);
+    const key = { artifactId: 'trashed-live', epoch: 1 };
+    const liveFixtures = new Pool({ connectionString: sourceUrl });
+    await liveFixtures.query(
+      `insert into shelf_artifacts (artifact_id, kind, name, workspace_id, installation_id)
+       values ($1, 'live', 'Trashed draft', 'workspace-main', 'installation-main')`,
+      [key.artifactId],
+    );
+    await live.initialize({
+      ...key,
+      liveType: 'doc',
+      editMode: 'open',
+      engineVersion: 'test',
+      state: Buffer.from('initial'),
+    });
+    const grouping = createLiveGroupingService({
+      repositories: live,
+      sealer: {
+        async seal() {
+          throw new Error('Unexpected seal');
+        },
+      },
+      now: () => new Date(),
+      schedule: () => () => undefined,
+      onError: (error) => {
+        throw error;
+      },
+    });
+    await live.transaction(key.artifactId, async (transaction) => {
+      const update = {
+        ...key,
+        actorId: 'actor-agent',
+        at: new Date(),
+        update: Buffer.from('edit'),
+      };
+      const sequence = await transaction.append(update);
+      await grouping.recordUpdate(transaction, { ...update, sequence });
+    });
+    await liveFixtures.query(
+      `insert into shelf_actors (actor_id, installation_id, actor_kind, actor_name, created_at)
+       values ('actor-agent', 'installation-main', 'service', 'Backup actor', transaction_timestamp())`,
+    );
+    await liveFixtures.query(
+      `update shelf_artifacts set deleted_at = transaction_timestamp(),
+       recoverable_until = transaction_timestamp() + interval '720 hours',
+       deleted_by_actor_id = 'actor-agent', deleted_share_count = 0, deletion_reason = 'manual',
+       auto_trash_at = null where artifact_id = $1`,
+      [key.artifactId],
+    );
+    await liveFixtures.end();
     await sourceDatabase.destroy();
+
+    const sourceEnvironment = environment(sourceUrl, sourceContentRoot);
+    const backupArgs = [
+      'backup',
+      'create',
+      '--output',
+      backupDirectory,
+      '--confirm-offline',
+      'installation-main',
+    ];
+    const openGroup = await command(sourceEnvironment, backupArgs);
+    expect(openGroup.code).toBe(1);
+    expect(openGroup.stdout).toBe('');
+    expect(JSON.parse(openGroup.stderr)).toMatchObject({ error: { code: 'ADMIN_FAILED' } });
+    const sealedLive = await command(
+      sourceEnvironment,
+      ['live', 'seal-all', '--confirm-offline', 'installation-main'],
+      {
+        async snapshot({ tail }) {
+          expect(tail).toHaveLength(1);
+          return {
+            state: Buffer.from('sealed edit'),
+            content: Buffer.from('{"text":"sealed edit"}'),
+            assets: [],
+            slots: [],
+          };
+        },
+      },
+    );
+    expect(sealedLive.code, sealedLive.stderr).toBe(0);
+    const [liveRevisionId] = JSON.parse(sealedLive.stdout).revisionIds;
+    expect(liveRevisionId).toMatch(/^rev_/u);
 
     const created = await command(environment(sourceUrl, sourceContentRoot), [
       'backup',
@@ -137,11 +222,11 @@ describePostgres('offline Local File backup and restore', () => {
       '--confirm-offline',
       'installation-main',
     ]);
-    expect(created.code).toBe(0);
+    expect(created.code, created.stderr).toBe(0);
     expect(JSON.parse(created.stdout)).toMatchObject({
       status: 'created',
       backupId: 'backup-one',
-      referencedContent: 3,
+      referencedContent: 7,
     });
 
     const blockedTarget = new Pool({ connectionString: restoreUrl });
@@ -186,11 +271,11 @@ describePostgres('offline Local File backup and restore', () => {
       '--confirm-offline',
       'installation-main',
     ]);
-    expect(restored.code).toBe(0);
+    expect(restored.code, restored.stderr).toBe(0);
     expect(JSON.parse(restored.stdout)).toMatchObject({
       status: 'restored',
       backupId: 'backup-one',
-      referencedContent: 3,
+      referencedContent: 7,
     });
 
     const restoredDatabase = createPostgresDatabase({ connectionString: restoreUrl });
@@ -213,6 +298,19 @@ describePostgres('offline Local File backup and restore', () => {
         limit: 10,
       }),
     ).resolves.toEqual({ items: folderEntries });
+    const restoredLive = createPostgresLiveRepositories(restoredDatabase);
+    expect(await restoredLive.getOpenGroup(key.artifactId)).toBeUndefined();
+    const restoredSnapshot = await restoredLive.readLiveSnapshot(key.artifactId, liveRevisionId);
+    const state = restoredSnapshot?.entries.find(({ path }) => path === 'state.bin');
+    if (state?.kind !== 'file') throw new Error('Missing restored live state');
+    await expect(collect(await restoredStorage.read(state.content, {}))).resolves.toBe(
+      'sealed edit',
+    );
+    await expect(
+      restoredLive.transaction(key.artifactId, async () => undefined),
+    ).rejects.toMatchObject({
+      code: 'ARTIFACT_NOT_FOUND',
+    });
     await restoredDatabase.destroy();
   });
 });
@@ -226,11 +324,16 @@ function environment(databaseUrlValue: string, contentRoot: string) {
   };
 }
 
-async function command(environmentValue: Record<string, string>, args: string[]) {
+async function command(
+  environmentValue: Record<string, string>,
+  args: string[],
+  liveSnapshotSource?: LiveSnapshotSource,
+) {
   const stdout: string[] = [];
   const stderr: string[] = [];
   const code = await runShelfAdmin(['node', 'shelf-admin', ...args], {
     env: environmentValue,
+    ...(liveSnapshotSource === undefined ? {} : { liveSnapshotSource }),
     stdout: (chunk) => stdout.push(chunk),
     stderr: (chunk) => stderr.push(chunk),
     async readStdin() {

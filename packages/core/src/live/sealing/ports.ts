@@ -1,4 +1,4 @@
-import type { StoredFolderFileEntry } from '../../folders/snapshot.js';
+import type { StoredFolderEntry, StoredFolderFileEntry } from '../../folders/snapshot.js';
 import type { SealedContent } from '../../publishing/ports.js';
 import type { LiveEpoch, LiveJournalEntry, LiveSettings, LiveState, LiveStep } from '../model.js';
 
@@ -25,7 +25,7 @@ export interface StoredLiveSnapshot {
   revisionId: string;
   manifest: SealedContent;
   contentHash: string;
-  entries: readonly StoredFolderFileEntry[];
+  entries: readonly StoredFolderEntry[];
   contributors?: readonly string[];
   steps?: readonly LiveStep[];
 }

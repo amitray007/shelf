@@ -3,6 +3,7 @@
 import { pathToFileURL } from 'node:url';
 import { CLI_EXIT_CODES } from '@shelf/contracts';
 import { Command, CommanderError } from 'commander';
+import { registerLiveCommands } from './commands/live.js';
 import {
   type ArtifactHistoryCommandOptions,
   type DeleteArtifactCommandOptions,
@@ -175,6 +176,10 @@ Review comments:
 
   let result: unknown;
   let finalizeResult: (() => Promise<void>) | undefined;
+  registerLiveCommands(program, runtime, (value, finalize) => {
+    result = value;
+    finalizeResult = finalize;
+  });
 
   program
     .command('publish')
@@ -1210,35 +1215,46 @@ Examples:
       result = describeCommandAt(resolved.command, resolved.path);
     });
 
-  // Register --schema on every command by walking the tree, so a new command
-  // inherits it automatically and the flag can never drift from the surface.
+  const userArgs = argv.slice(2);
+  const schemaIndex = userArgs.findIndex(
+    (token) => token === SCHEMA_FLAG || token.startsWith(`${SCHEMA_FLAG}=`),
+  );
+  const segments: string[] = [];
+  if (schemaIndex !== -1) {
+    for (const token of userArgs) {
+      if (token.startsWith('-')) break;
+      segments.push(token);
+    }
+  }
+  const schemaTarget = segments.length === 0 ? undefined : resolveCommandPath(program, segments);
+  const schemaToken = userArgs[schemaIndex];
+  const following = userArgs[schemaIndex + 1];
+  const takesSchemaFile =
+    schemaTarget?.command.options.some(
+      (option) => option.long === SCHEMA_FLAG && option.required,
+    ) &&
+    (schemaToken !== SCHEMA_FLAG || (following !== undefined && !following.startsWith('-')));
+
   const registerSchemaFlag = (command: Command): void => {
-    command.option(SCHEMA_FLAG, "print this command's JSON contract and exit");
+    if (!command.options.some((option) => option.long === SCHEMA_FLAG)) {
+      command.option(SCHEMA_FLAG, "print this command's JSON contract and exit");
+    }
     for (const child of subcommandsOf(command, true)) registerSchemaFlag(child);
   };
-  registerSchemaFlag(program);
+  // Commander consumes a parent flag before its child's option of the same name.
+  if (!takesSchemaFile) registerSchemaFlag(program);
 
   try {
-    // Answer --schema before Commander parses, because parsing enforces
-    // requiredOption and would reject "shelf artifacts show --schema" for a
-    // missing --artifact. Resolving the path off the live tree keeps the
-    // required options intact while still letting an agent read the contract.
-    const userArgs = argv.slice(2);
-    if (userArgs.includes(SCHEMA_FLAG)) {
-      const segments: string[] = [];
-      for (const token of userArgs) {
-        if (token.startsWith('-')) break;
-        segments.push(token);
-      }
+    // Discovery works before Commander checks required options.
+    if (schemaToken === SCHEMA_FLAG && !takesSchemaFile) {
       if (segments.length === 0) {
         runtime.stdout(jsonLine(await executeSchema(program)));
         return CLI_EXIT_CODES.success;
       }
-      const resolved = resolveCommandPath(program, segments);
-      if (resolved === undefined) {
+      if (schemaTarget === undefined) {
         throw usageFailure(`Unknown command path "${segments.join(' ')}".`);
       }
-      runtime.stdout(jsonLine(describeCommandAt(resolved.command, resolved.path)));
+      runtime.stdout(jsonLine(describeCommandAt(schemaTarget.command, schemaTarget.path)));
       return CLI_EXIT_CODES.success;
     }
 

@@ -36,11 +36,6 @@ export function liveSettings(database: ShelfPostgresDatabase): LiveSettingsRepos
     initialize(input) {
       const { artifactId, liveType, editMode, engineVersion, state } = input;
       return inTransaction(database, async (transaction) => {
-        if (liveType === 'sheet') {
-          throw new ShelfCoreError('LIVE_TYPE_UNAVAILABLE', 'Live sheets are deferred.', {
-            retryable: false,
-          });
-        }
         await lockArtifact(transaction, artifactId);
         const result = await sql<LiveSettings>`
           insert into shelf_live_artifacts (artifact_id, live_type, edit_mode, engine_version)

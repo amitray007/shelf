@@ -7,6 +7,8 @@ import {
   type LiveSnapshotSource,
 } from '@shelf/core';
 
+import { yjsSnapshotSource } from '../live/snapshot.js';
+
 export async function sealAllLiveGroups(options: {
   installationId: string;
   offlineConfirmation: string;
@@ -19,11 +21,7 @@ export async function sealAllLiveGroups(options: {
   if (options.offlineConfirmation !== options.installationId) {
     throw new Error('The offline confirmation does not match this installation.');
   }
-  const source: LiveSnapshotSource = options.source ?? {
-    snapshot() {
-      throw new Error('A live engine snapshot source is required to seal committed edits.');
-    },
-  };
+  const source = options.source ?? yjsSnapshotSource;
   const grouping = createLiveGroupingService({
     repositories: options.repositories,
     sealer: createLiveSealer({ ...options, source }),
@@ -35,5 +33,8 @@ export async function sealAllLiveGroups(options: {
       throw error;
     },
   });
-  return { status: 'sealed', revisionIds: await grouping.sweepOrphans(options.installationId) };
+  return {
+    status: 'sealed',
+    revisionIds: await grouping.sweepOrphans(options.installationId, { offline: true }),
+  };
 }

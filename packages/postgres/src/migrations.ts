@@ -24,6 +24,8 @@ import { shareCommentLimitMigration } from './migrations/0018_share_comment_limi
 import { liveSnapshotsMigration } from './migrations/0020_live_snapshots.js';
 import { liveArtifactsMigration } from './migrations/0019_live_artifacts.js';
 
+import { liveRestoresMigration } from './migrations/0021_live_restores.js';
+
 const migrations = Object.freeze<Record<string, Migration>>({
   '0001_initial': initialMigration,
   '0002_human_auth': humanAuthMigration,
@@ -45,6 +47,7 @@ const migrations = Object.freeze<Record<string, Migration>>({
   '0018_share_comment_limit': shareCommentLimitMigration,
   '0019_live_artifacts': liveArtifactsMigration,
   '0020_live_snapshots': liveSnapshotsMigration,
+  '0021_live_restores': liveRestoresMigration,
 });
 
 const provider: MigrationProvider = {

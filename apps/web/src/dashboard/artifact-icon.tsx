@@ -6,7 +6,7 @@ export function ArtifactIcon({
   kind,
   name,
 }: {
-  readonly kind: 'file' | 'folder';
+  readonly kind: 'file' | 'folder' | 'live';
   readonly name: string;
 }) {
   return kind === 'folder' ? (

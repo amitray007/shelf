@@ -7,6 +7,7 @@ import { type AgentPeer, createYjsAgentRunner } from './agent.js';
 import {
   compactYjsState,
   commitYjsUpdate,
+  DEFAULT_COMMIT_TIMEOUT_MS,
   type JournalOptions,
   loadRoom,
   withYjsRoom,
@@ -25,11 +26,15 @@ interface Context extends PresencePeer {
   address: string;
   queue: { bytes: number; frames: number };
   invalidated: AbortController;
+  rate: { tokens: number; at: number };
+  ready: { connected: boolean };
   saved?: number | undefined;
 }
 
 const MAX_QUEUE_BYTES = 2 * 1024 * 1024;
 const MAX_QUEUE_FRAMES = 128;
+const RATE_PER_SECOND = 32;
+const RATE_BURST = 128;
 const SOCKET_REQUEST = new Request('http://localhost/api/v1/live/connect');
 const rejected = { code: 4403, reason: 'Live document access or update rejected' };
 const incomingTypes = new Set([
@@ -50,10 +55,40 @@ export function createYjsEngine(options: YjsEngineOptions) {
   const rooms = new WeakMap<Document, YjsRoom>();
   const sockets = new Map<WebSocket, Context>();
   const agents = new Map<string, AgentPeer>();
+  const pending = new Set<Promise<unknown>>();
+  const unloading = new Map<string, PromiseWithResolvers<undefined>>();
+
+  function track<T>(work: Promise<T>): Promise<T> {
+    pending.add(work);
+    const finished = () => pending.delete(work);
+    void work.finally(finished).catch(() => undefined);
+    return work;
+  }
+
+  function disconnect(context: Context): void {
+    context.invalidated.abort();
+    context.socket.terminate();
+  }
+
+  const journal = {
+    ...options,
+    track,
+    invalidate(room: YjsRoom) {
+      unloading.set(room.artifactId, Promise.withResolvers<undefined>());
+      for (const context of sockets.values()) {
+        if (context.claims.artifactId === room.artifactId) disconnect(context);
+      }
+    },
+  };
 
   function currentRoom(document: Document, context: Context): YjsRoom {
     const room = rooms.get(document);
-    if (context.signal.aborted || room?.epoch !== context.claims.epoch) throw rejected;
+    if (
+      context.signal.aborted ||
+      room?.epoch !== context.claims.epoch ||
+      unloading.has(room.artifactId)
+    )
+      throw rejected;
     return room;
   }
 
@@ -61,31 +96,46 @@ export function createYjsEngine(options: YjsEngineOptions) {
     maxPendingDocuments: 1,
     flushDelay: false,
     async onAuthenticate({ context, documentName }) {
-      if (documentName !== context.claims.artifactId || context.signal.aborted) throw rejected;
-      const settings = await options.repositories.getSettings(documentName);
-      if (settings?.epoch !== context.claims.epoch || context.signal.aborted) throw rejected;
-      const existing = hocuspocus.documents.get(documentName);
-      if (existing !== undefined && rooms.get(existing)?.epoch !== context.claims.epoch)
+      try {
+        if (documentName !== context.claims.artifactId) throw rejected;
+        await unloading.get(documentName)?.promise;
+        const settings = await track(options.repositories.getSettings(documentName));
+        if (
+          settings?.epoch !== context.claims.epoch ||
+          context.signal.aborted ||
+          (settings.editMode === 'locked' &&
+            context.claims.permission === 'edit' &&
+            context.claims.authority.kind === 'human-session')
+        )
+          throw rejected;
+        const document = hocuspocus.documents.get(documentName);
+        if (document !== undefined && rooms.get(document)?.epoch !== context.claims.epoch)
+          throw rejected;
+      } catch {
+        disconnect(context);
         throw rejected;
-      return context;
+      }
     },
     async onConnect({ context, connectionConfig }) {
-      connectionConfig.readOnly = context.claims.permission === 'view';
+      connectionConfig.readOnly =
+        context.claims.permission !== 'edit' || !('actorId' in context.claims.authority);
     },
     async onLoadDocument({ document, context }) {
       try {
-        const room = await loadRoom(document, context.claims.artifactId, options);
+        const room = await track(loadRoom(document, context.claims.artifactId, options));
         if (room.epoch !== context.claims.epoch) throw rejected;
         rooms.set(document, room);
       } catch {
+        disconnect(context);
         throw rejected;
       }
     },
     async connected({ context, connection }) {
       try {
         currentRoom(connection.document, context);
+        context.ready.connected = true;
       } catch {
-        context.socket.terminate();
+        disconnect(context);
       }
     },
     async beforeHandleAwareness(payload) {
@@ -100,7 +150,12 @@ export function createYjsEngine(options: YjsEngineOptions) {
     async beforeUnloadDocument({ document }) {
       await rooms.get(document)?.queue;
     },
+    async afterUnloadDocument({ documentName }) {
+      unloading.get(documentName)?.resolve(undefined);
+      unloading.delete(documentName);
+    },
     async beforeHandleMessage({ context, document, update: frame }) {
+      let write: AgentPeer['write'];
       try {
         const room = currentRoom(document, context);
         const message = readYjsUpdate(frame);
@@ -112,19 +167,29 @@ export function createYjsEngine(options: YjsEngineOptions) {
         )
           return;
         const { update, handshake } = message;
-        const write = context.agent?.write;
+        write = context.agent?.write;
         if (context.agent !== undefined) {
           if (handshake && isEmptyYjsUpdate(update)) return;
-          if (write === undefined || handshake || !Buffer.from(update).equals(write.update))
-            throw rejected;
+          if (write === undefined || handshake || !isEmptyYjsUpdate(update)) throw rejected;
         }
-        context.saved = await withYjsRoom(room, () =>
-          commitYjsUpdate(room, authority.actorId, update, options, context.signal, write),
+        context.saved = await track(
+          withYjsRoom(room, () =>
+            commitYjsUpdate(
+              room,
+              authority.actorId,
+              update,
+              journal,
+              context.signal,
+              authority.kind === 'human-session',
+              write,
+            ),
+          ),
         );
         // A conflicted agent write must never reach the normal Hocuspocus apply path.
         if (write !== undefined && context.saved === undefined) throw rejected;
-      } catch {
-        context.socket.terminate();
+      } catch (error) {
+        write?.done.reject(error);
+        disconnect(context);
         throw rejected;
       }
     },
@@ -139,7 +204,6 @@ export function createYjsEngine(options: YjsEngineOptions) {
   });
 
   function attachMessage(
-    socket: WebSocket,
     context: Context,
     message: LiveFirstMessage,
     forward: (bytes: Uint8Array) => void,
@@ -149,13 +213,20 @@ export function createYjsEngine(options: YjsEngineOptions) {
       const { address, type } = readFrame(bytes);
       if (!message.binary || address !== context.address || !incomingTypes.has(type))
         throw rejected;
+      const now = performance.now();
+      const rate = context.rate;
+      rate.tokens = Math.min(RATE_BURST, rate.tokens + ((now - rate.at) * RATE_PER_SECOND) / 1_000);
+      rate.at = now;
+      if (rate.tokens < 1) throw rejected;
+      rate.tokens -= 1;
+
       context.queue.bytes += bytes.byteLength;
       context.queue.frames += 1;
       if (context.queue.bytes > MAX_QUEUE_BYTES || context.queue.frames > MAX_QUEUE_FRAMES)
         throw rejected;
       forward(bytes);
     } catch {
-      socket.terminate();
+      disconnect(context);
     }
   }
 
@@ -194,6 +265,8 @@ export function createYjsEngine(options: YjsEngineOptions) {
           name: (agent?.input.name ?? options.actorName?.(claims) ?? defaultName).slice(0, 128),
           address: readFrame(bytes).address,
           queue: { bytes: 0, frames: 0 },
+          rate: { tokens: RATE_BURST, at: performance.now() },
+          ready: { connected: false },
         };
         const connection = hocuspocus.handleConnection(socket, SOCKET_REQUEST, context);
         sockets.set(socket, context);
@@ -202,9 +275,7 @@ export function createYjsEngine(options: YjsEngineOptions) {
           connection.handleClose();
         });
         socket.on('message', (data, binary) =>
-          attachMessage(socket, context, { data, binary }, (frame) =>
-            connection.handleMessage(frame),
-          ),
+          attachMessage(context, { data, binary }, (frame) => connection.handleMessage(frame)),
         );
         connection.handleMessage(bytes);
       },
@@ -212,12 +283,39 @@ export function createYjsEngine(options: YjsEngineOptions) {
     );
   }
 
+  const runAgentSession = createYjsAgentRunner({
+    peers: agents,
+    commitTimeoutMs: options.commitTimeoutMs ?? DEFAULT_COMMIT_TIMEOUT_MS,
+    beginOperation: (input) => track(options.repositories.beginOperation(input)),
+    viewerCount({ artifactId, epoch }) {
+      return [...sockets.values()].filter(
+        ({ claims, agent, signal, ready }) =>
+          claims.artifactId === artifactId &&
+          claims.epoch === epoch &&
+          agent === undefined &&
+          ready.connected &&
+          !signal.aborted,
+      ).length;
+    },
+  });
+
   return {
     register,
+    async drain(): Promise<void> {
+      while (pending.size > 0) await Promise.allSettled(pending);
+    },
+    lockChanged(artifactId: string): void {
+      const document = hocuspocus.documents.get(artifactId);
+      const room = document === undefined ? undefined : rooms.get(document);
+      if (room !== undefined) room.settings = undefined;
+    },
     compact(key: LiveEpoch, transaction?: Pick<LiveStateRepository, 'readState' | 'compact'>) {
-      if (transaction !== undefined) return compactYjsState(key, transaction);
-      return options.repositories.transaction(key.artifactId, (repository) =>
-        compactYjsState(key, repository),
+      return track(
+        transaction === undefined
+          ? options.repositories.transaction(key.artifactId, (repository) =>
+              compactYjsState(key, repository),
+            )
+          : compactYjsState(key, transaction),
       );
     },
     epochChanged({ artifactId, epoch }: LiveEpoch): void {
@@ -228,18 +326,8 @@ export function createYjsEngine(options: YjsEngineOptions) {
         }
       }
     },
-    runAgentSession: createYjsAgentRunner({
-      peers: agents,
-      beginOperation: (input) => options.repositories.beginOperation(input),
-      viewerCount({ artifactId, epoch }) {
-        return [...sockets.values()].filter(
-          ({ claims, agent, signal }) =>
-            claims.artifactId === artifactId &&
-            claims.epoch === epoch &&
-            agent === undefined &&
-            !signal.aborted,
-        ).length;
-      },
-    }),
+    runAgentSession(input: Parameters<typeof runAgentSession>[0]) {
+      return track(runAgentSession(input));
+    },
   };
 }

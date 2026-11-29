@@ -78,9 +78,9 @@ function parseRevisionNumber(value: string): number {
 }
 
 function storedArtifactRevision(row: RevisionRow): StoredArtifactRevision {
-  if (row.kind === 'folder') {
+  if (row.kind !== 'file') {
     return {
-      kind: 'folder',
+      kind: row.kind,
       revisionId: row.revision_id,
       revisionNumber: parseRevisionNumber(row.revision_number),
       rootName: row.original_file_name,
@@ -110,7 +110,8 @@ function storedArtifactRevision(row: RevisionRow): StoredArtifactRevision {
 
 type ArtifactWithLatestRow = RevisionRow & {
   artifact_name: string;
-  artifact_kind: 'file' | 'folder';
+  artifact_kind: 'file' | 'folder' | 'live';
+  live_type: NonNullable<StoredArtifact['liveType']> | null;
   artifact_created_at: Date;
   artifact_updated_at: Date;
   artifact_retention_mode: 'automatic' | 'keep';
@@ -129,6 +130,7 @@ function storedArtifact(row: ArtifactWithLatestRow): StoredArtifact {
     workspaceId: row.workspace_id,
     artifactId: row.artifact_id,
     kind: row.artifact_kind,
+    ...(row.live_type === null ? {} : { liveType: row.live_type }),
     name: row.artifact_name,
     createdAt: row.artifact_created_at.toISOString(),
     updatedAt: row.artifact_updated_at.toISOString(),
@@ -155,6 +157,11 @@ async function findArtifactDeletionState(
     .select([
       'artifact.name as artifact_name',
       'artifact.kind as artifact_kind',
+      sql<NonNullable<
+        StoredArtifact['liveType']
+      > | null>`(select live_type from shelf_live_artifacts where artifact_id = artifact.artifact_id)`.as(
+        'live_type',
+      ),
       'artifact.created_at as artifact_created_at',
       'artifact.updated_at as artifact_updated_at',
       'artifact.retention_mode as artifact_retention_mode',
@@ -285,12 +292,13 @@ function storedFolderPublish(row: RevisionRow): StoredFolderPublish {
 
 function storedFolderRevision(row: RevisionRow): StoredFolderRevision {
   const provenance = storedProvenance(row);
-  if (row.kind !== 'folder') {
+  if (row.kind !== 'folder' && row.kind !== 'live') {
     throw new Error('Stored folder revision kind is invalid.');
   }
   const common = {
     apiVersion: 'v1' as const,
     kind: 'folder' as const,
+    ...(row.kind === 'live' ? { liveSnapshot: true as const } : {}),
     installationId: row.installation_id,
     workspaceId: row.workspace_id,
     artifactId: row.artifact_id,
@@ -970,7 +978,7 @@ export class PostgresRevisionRepository
       )
       .selectAll('revision')
       .where('revision.revision_id', '=', revisionId)
-      .where('revision.kind', '=', 'folder')
+      .where('revision.kind', 'in', ['folder', 'live'])
       .where('artifact.deleted_at', 'is', null)
       .executeTakeFirst();
     return row === undefined ? undefined : storedFolderRevision(row);
@@ -1012,7 +1020,7 @@ export class PostgresRevisionRepository
       .where('artifact.deleted_at', 'is', null)
       .executeTakeFirst();
     if (row === undefined) return undefined;
-    return row.kind === 'folder'
+    return row.kind === 'folder' || row.kind === 'live'
       ? storedFolderRevision(row)
       : { ...storedRevision(row), kind: 'file' as const };
   }
@@ -1079,6 +1087,11 @@ export class PostgresRevisionRepository
       .select([
         'artifact.name as artifact_name',
         'artifact.kind as artifact_kind',
+        sql<NonNullable<
+          StoredArtifact['liveType']
+        > | null>`(select live_type from shelf_live_artifacts where artifact_id = artifact.artifact_id)`.as(
+          'live_type',
+        ),
         'artifact.created_at as artifact_created_at',
         'artifact.updated_at as artifact_updated_at',
         'artifact.retention_mode as artifact_retention_mode',
@@ -1115,6 +1128,11 @@ export class PostgresRevisionRepository
       .select([
         'artifact.name as artifact_name',
         'artifact.kind as artifact_kind',
+        sql<NonNullable<
+          StoredArtifact['liveType']
+        > | null>`(select live_type from shelf_live_artifacts where artifact_id = artifact.artifact_id)`.as(
+          'live_type',
+        ),
         'artifact.created_at as artifact_created_at',
         'artifact.updated_at as artifact_updated_at',
         'artifact.retention_mode as artifact_retention_mode',
@@ -1266,6 +1284,11 @@ export class PostgresRevisionRepository
       .select([
         'artifact.name as artifact_name',
         'artifact.kind as artifact_kind',
+        sql<NonNullable<
+          StoredArtifact['liveType']
+        > | null>`(select live_type from shelf_live_artifacts where artifact_id = artifact.artifact_id)`.as(
+          'live_type',
+        ),
         'artifact.created_at as artifact_created_at',
         'artifact.updated_at as artifact_updated_at',
         'artifact.retention_mode as artifact_retention_mode',

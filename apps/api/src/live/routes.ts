@@ -19,6 +19,7 @@ import {
   ShelfCoreError,
 } from '@shelf/core';
 import type { FastifyInstance, FastifyReply, FastifyRequest } from 'fastify';
+import ipaddr from 'ipaddr.js';
 import { Type } from 'typebox';
 
 import type { ShelfAppDependencies } from '../app.js';
@@ -27,11 +28,13 @@ import { requestCancellationSignal } from '../request-cancellation.js';
 import { readViewerSessionCookie } from '../routes/shares.js';
 import { createLiveAccessPolicy } from './access.js';
 import type { LiveEngine } from './engines.js';
-import { registerLiveGateway } from './gateway.js';
+import { type LiveAdmissions, registerLiveGateway } from './gateway.js';
 import { liveRevocationsFor } from './revocations.js';
 
 export interface LiveRoutesOptions {
   origin: string;
+  admissions?: LiveAdmissions;
+  drain?: () => Promise<void>;
   engines: LiveEngine;
   artifacts: LiveArtifactAccessReader;
   preAuthConnectionLimit?: number;
@@ -57,6 +60,12 @@ function createVisitorLimiter(limit: number, now: () => number) {
     buckets.set(ip, (count ?? 0) + 1);
     return true;
   };
+}
+
+function visitorBucket(ip: string, peer: string | undefined): string {
+  const address = ipaddr.process(ipaddr.isValid(ip) ? ip : (peer ?? '0.0.0.0'));
+  if (address instanceof ipaddr.IPv6) return address.toByteArray().slice(0, 8).join('.');
+  return address.toString();
 }
 
 function validLimit(value: number): boolean {
@@ -90,11 +99,13 @@ export async function registerLiveRoutes(
 
   await registerLiveGateway(app, {
     origin: options.origin,
+    ...(options.admissions === undefined ? {} : { admissions: options.admissions }),
     preAuthConnectionLimit,
     engines: options.engines,
     tickets,
     policy,
     revocations: liveRevocationsFor(app),
+    ...(options.drain === undefined ? {} : { drain: options.drain }),
     now,
   });
 
@@ -127,7 +138,7 @@ export async function registerLiveRoutes(
   }
 
   function limitVisitor(request: FastifyRequest, reply: FastifyReply): boolean {
-    if (allowVisitor(request.ip)) return true;
+    if (allowVisitor(visitorBucket(request.ip, request.raw.socket.remoteAddress))) return true;
     void reply
       .code(429)
       .header('Retry-After', '60')

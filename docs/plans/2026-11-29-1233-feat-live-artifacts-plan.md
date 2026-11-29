@@ -177,7 +177,7 @@ Approving this plan requires these changes to the Product Contract and the [Deci
 
 ### Key Technical Decisions
 
-- **KTD1. A live revision is a folder-shaped snapshot.** Sealing writes a `shelf-live-snapshot/v1` manifest over immutable objects, reusing T9: `state.bin` (engine state), `content.json` (canonical, engine-neutral export), `slots.json` (slot version and sealed object references), `slots/*` (payloads), and `assets/*`.
+- **KTD1. A live revision is a folder-shaped snapshot.** Sealing writes a `shelf-folder-manifest/v1` manifest over immutable objects, reusing T9: `state.bin` (engine state), `content.json` (canonical, engine-neutral export), `slots.json` (slot versions and paths with content hashes and byte counts), `slots/*` (payloads), and `assets/*`. The revision row retains the live media type required by the database schema.
 - **KTD2. Working state lives outside the revision path.** New tables hold the engine state, update journal, open edit groups, and step lists. Backup drains and seals working state before the dump (AE5).
 - **KTD3. Two sync engines share one gateway.**
   - Yjs with Hocuspocus on `@fastify/websocket` syncs `doc`, `slides`, `data`, and `sheet`. S1 tested the sync path.
@@ -299,7 +299,7 @@ New tables, using the migrations that follow `0018`:
 | `shelf_live_slots` | Slot declarations | `artifact_id`, `slot_name`, `schema`, `mode`, `row_cap`, `retain_versions` |
 | `shelf_live_slot_versions` | Pushed data | `artifact_id`, `slot_name`, `version`, `actor_id`, `idempotency_key`, `inline_rows` (jsonb, nullable), `content_id` (nullable), `row_count`, `created_at` |
 
-`shelf_revisions` keeps its shape. A live revision references a `shelf-live-snapshot/v1` manifest, the same way a folder revision references its folder manifest.
+`shelf_revisions` keeps its shape. Live and folder revisions reference the same `shelf-folder-manifest/v1` format.
 
 The working default limits:
 
@@ -432,7 +432,7 @@ Add migrations and repositories for the live tables in `packages/postgres`. Pers
 
 ### U4. Add sealing, grouping, and steps
 
-Add the grouping service and the `shelf-live-snapshot/v1` sealer in `packages/core`, reusing the T9 manifest code. Check every LR6 trigger, AE2, F3, unchanged-content seals, and reconciliation over sealed snapshots. Cover both adapters before editor UI work.
+Add the grouping service and reuse the T9 folder-manifest sealer in `packages/core`. Check every LR6 trigger, AE2, F3, unchanged-content seals, and reconciliation over sealed snapshots. Cover both adapters before editor UI work.
 
 ### U5. Add tickets and the WebSocket gateway
 

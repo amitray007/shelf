@@ -1,3 +1,4 @@
+import type { LiveRestoreRecords } from './restore/service.js';
 import type { LiveSnapshotRepository } from './sealing/ports.js';
 import type { LiveEditMode, LiveSlotDeclaration, LiveSlotRow, LiveType } from '@shelf/contracts';
 
@@ -102,7 +103,10 @@ export interface LiveEditOperationRepository {
 
 export interface LiveGroupRepository {
   openGroup(input: LiveEpoch & { groupId: string; openedAt: Date }): Promise<LiveGroup>;
-  listOpenGroups(installationId: string): Promise<LiveGroup[]>;
+  listOpenGroups(
+    installationId: string,
+    options?: { includeTrashed?: boolean },
+  ): Promise<LiveGroup[]>;
   lastGroupedSequence(input: LiveEpoch): Promise<number>;
   getOpenGroup(artifactId: string): Promise<LiveGroup | undefined>;
   extendGroup(
@@ -119,6 +123,12 @@ export interface LiveSlotRepository {
   declareSlot(input: LiveSlotKey & LiveSlotDeclaration): Promise<LiveSlot>;
   getSlot(input: LiveSlotKey): Promise<LiveSlot | undefined>;
   pushSlotVersion(input: LiveSlotPush): Promise<{ version: LiveSlotVersion; replayed: boolean }>;
+  findSlotPush(
+    input: Pick<
+      LiveSlotPush,
+      'artifactId' | 'slotName' | 'actorId' | 'idempotencyKey' | 'requestHash'
+    >,
+  ): Promise<LiveSlotVersion | undefined>;
   readSlotVersion(input: LiveSlotKey & { version?: number }): Promise<LiveSlotVersion | undefined>;
 }
 
@@ -129,10 +139,12 @@ export interface LiveRepositories
     LiveEditOperationRepository,
     LiveGroupRepository,
     LiveSlotRepository,
-    LiveSnapshotRepository {
+    LiveSnapshotRepository,
+    LiveRestoreRecords {
   /** Use the supplied repositories for changes that must commit with the engine update. */
   transaction<Result>(
     artifactId: string,
     work: (repositories: LiveRepositories) => Promise<Result>,
+    options?: { offlineSeal?: boolean },
   ): Promise<Result>;
 }

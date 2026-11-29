@@ -7,7 +7,7 @@ export interface ArtifactTable {
   installation_id: string;
   workspace_id: string;
   name: string;
-  kind: 'file' | 'folder';
+  kind: 'file' | 'folder' | 'live';
   latest_revision_id: string | null;
   created_at: Date;
   updated_at: Date;

@@ -5,16 +5,23 @@ import { join } from 'node:path';
 
 import type { DashboardAccessService } from '@shelf/auth';
 import type { LiveTicketRequest } from '@shelf/contracts';
-import { createLiveTicketService, type LiveMemberAuthority, type StoredShare } from '@shelf/core';
+import {
+  AuthorizationDeniedError,
+  createLiveTicketService,
+  type LiveMemberAuthority,
+  type LiveRepositories,
+  type LiveSettings,
+  type StoredShare,
+} from '@shelf/core';
 import type { FastifyInstance } from 'fastify';
 import { afterEach, describe, expect, it, vi } from 'vitest';
 import { WebSocket } from 'ws';
 
 import { MemoryRevisionRepository } from '../src/adapters/memory-revision-repository.js';
 import { MemoryShareRepository } from '../src/adapters/memory-share-repository.js';
-import { createShelfApp } from '../src/app.js';
+import { createShelfApp, type CreateShelfAppOptions } from '../src/app.js';
+import { createLiveArtifactAccessReader } from '../src/live/access.js';
 import { createLiveEngineRegistry } from '../src/live/engines.js';
-import { liveRevocationsFor } from '../src/live/revocations.js';
 import { createHmacShareSecurityCodecs } from '../src/share-capability.js';
 
 const origin = 'https://shelf.test';
@@ -50,7 +57,7 @@ function member(
   };
 }
 
-async function fixture() {
+async function fixture(trustProxy?: CreateShelfAppOptions['trustProxy']) {
   const stagingRoot = await mkdtemp(join(tmpdir(), 'shelf-live-gateway-'));
   cleanups.push(() => rm(stagingRoot, { recursive: true, force: true }));
   const revisions = new MemoryRevisionRepository();
@@ -100,9 +107,53 @@ async function fixture() {
     binary ? { artifactId: otherArtifactId, engine: 'tldraw', ticket: data.toString() } : undefined,
   );
   let active = true;
-  let epoch = 1;
-  let editMode: 'open' | 'locked' = 'open';
+  let settings: LiveSettings = {
+    artifactId,
+    epoch: 1,
+    liveType: 'doc',
+    engineVersion: 'test',
+    editMode: 'open',
+  };
+  let isTrashed = false;
+  const authorizer = {
+    async authorize({ actorId, action }: { actorId: string; action: string }) {
+      if (actorId === 'viewer' && action !== 'revision.read') throw new AuthorizationDeniedError();
+    },
+  };
+  const identity = {
+    async findArtifactIdentity(id: string) {
+      if (isTrashed || ![artifactId, otherArtifactId].includes(id)) return undefined;
+      return { artifactId: id, ...scope, kind: 'live' };
+    },
+  };
+  vi.spyOn(revisions, 'findArtifactIdentity').mockImplementation(async (id) => {
+    const found = await identity.findArtifactIdentity(id);
+    return found === undefined ? undefined : { artifactId: id, ...scope };
+  });
+  const repositories = {
+    async getSettings(id: string) {
+      return id === otherArtifactId
+        ? { ...settings, artifactId: id, liveType: 'board' as const }
+        : settings;
+    },
+    async setEditMode({ editMode }: Pick<LiveSettings, 'editMode'>) {
+      settings = { ...settings, editMode };
+      return settings;
+    },
+    async transaction(_id: string, work: (repo: LiveRepositories) => unknown) {
+      return work(repositories);
+    },
+  } as LiveRepositories;
   const app = await createShelfApp({
+    ...(trustProxy === undefined ? {} : { trustProxy }),
+    liveArtifacts: {
+      persistence: {
+        repositories,
+        async create() {
+          return settings;
+        },
+      },
+    },
     stagingRoot,
     revisionRepository: revisions,
     shareRepository: shares,
@@ -117,25 +168,19 @@ async function fixture() {
       async authenticateLive(request) {
         return request.headers.authorization === undefined
           ? member('human-session')
-          : member('access-credential', async () => active);
+          : {
+              ...member('access-credential', async () => active),
+              actorId: request.headers.authorization === 'Bearer viewer' ? 'viewer' : owner.actorId,
+            };
       },
     },
-    authorizer: { authorize: async () => {} },
+    authorizer,
     live: {
       origin,
       engines,
       preAuthConnectionLimit: 1,
       visitorTicketsPerMinute: 2,
-      artifacts: {
-        async findActiveLiveArtifact(id) {
-          if (id === artifactId) return { ...scope, epoch, engine: 'yjs', editMode };
-          if (id === otherArtifactId) return { ...scope, epoch, engine: 'tldraw', editMode };
-          return undefined;
-        },
-        async mayEdit() {
-          return true;
-        },
-      },
+      artifacts: createLiveArtifactAccessReader(identity, repositories, authorizer),
     },
   });
   cleanups.push(() => app.close());
@@ -151,10 +196,10 @@ async function fixture() {
       active = false;
     },
     moveEpoch() {
-      epoch += 1;
+      settings = { ...settings, epoch: settings.epoch + 1 };
     },
-    lock() {
-      editMode = 'locked';
+    trash() {
+      isTrashed = true;
     },
     cookie(expiresAt: Date) {
       const token = codecs.viewerSession.issue({
@@ -312,6 +357,80 @@ describe('live gateway', () => {
     expect((await mintPublic(app)).statusCode).toBe(429);
   });
 
+  it.each([
+    {
+      name: 'disabled',
+      proxy: undefined,
+      first: '192.0.2.19',
+      second: '192.0.2.20',
+      lastStatus: 429,
+    },
+    {
+      name: 'untrusted',
+      proxy: ['10.0.0.0/8'],
+      first: '192.0.2.19',
+      second: '192.0.2.20',
+      lastStatus: 429,
+    },
+    {
+      name: 'trusted CIDR',
+      proxy: ['127.0.0.0/8'],
+      first: '192.0.2.19',
+      second: '192.0.2.20',
+      lastStatus: 200,
+    },
+    {
+      name: 'trusted hop, same IPv6 /64',
+      proxy: 1,
+      first: '2001:db8:1:2::3',
+      second: '2001:db8:1:2:ffff::4',
+      lastStatus: 429,
+    },
+    {
+      name: 'trusted hop, another IPv6 /64',
+      proxy: 1,
+      first: '2001:db8:1:2::3',
+      second: '2001:db8:1:3::4',
+      lastStatus: 200,
+    },
+  ])(
+    'limits by forwarding authority or network prefix ($name)',
+    async ({ proxy, first, second, lastStatus }) => {
+      const { app } = await fixture(proxy);
+      const mint = (ip: string) =>
+        app.inject({
+          method: 'POST',
+          url: publicPath,
+          payload: visitorRequest,
+          remoteAddress: '127.0.0.2',
+          headers: { 'x-forwarded-for': `198.51.100.1, ${ip}` },
+        });
+      expect((await mint(first)).statusCode).toBe(200);
+      expect((await mint(first)).statusCode).toBe(200);
+      expect((await mint(second)).statusCode).toBe(lastStatus);
+    },
+  );
+
+  it('requires an edit grant for agents and denies tickets after Trash', async () => {
+    const { app, trash } = await fixture();
+    const request = { method: 'POST' as const, url: ticketPath, payload: ticketRequest };
+    expect(
+      (await app.inject({ ...request, headers: { authorization: 'Bearer viewer' } })).statusCode,
+    ).toBe(403);
+    expect(
+      (
+        await app.inject({
+          ...request,
+          payload: { ...ticketRequest, permission: 'view' },
+          headers: { authorization: 'Bearer viewer' },
+        })
+      ).statusCode,
+    ).toBe(200);
+    trash();
+    expect((await app.inject(request)).statusCode).toBe(403);
+    expect((await mintPublic(app)).statusCode).toBe(404);
+  });
+
   it('honors a Protected share-scoped cookie and disconnects at its authority deadline', async () => {
     vi.useFakeTimers({
       toFake: ['setTimeout', 'clearTimeout', 'setInterval', 'clearInterval', 'Date'],
@@ -363,13 +482,17 @@ describe('live gateway', () => {
   });
 
   it('only closes human edit sockets when an artifact is locked', async () => {
-    const { app, lock } = await fixture();
+    const { app } = await fixture();
     const editor = await authenticateSocket(app, await mintMember(app), 'edit');
     const viewer = await authenticateSocket(app, await mintMember(app, false, 'view'), 'view');
     const agent = await authenticateSocket(app, await mintMember(app, true), 'edit');
     const closed = once(editor, 'close');
-    lock();
-    liveRevocationsFor(app).publish({ kind: 'locked', id: artifactId });
+    const lock = await app.inject({
+      method: 'POST',
+      url: `/api/v1/live/artifacts/${artifactId}/edit-mode`,
+      payload: { editMode: 'locked' },
+    });
+    expect(lock.statusCode).toBe(200);
     await closed;
     expect(viewer.readyState).toBe(viewer.OPEN);
     expect(agent.readyState).toBe(agent.OPEN);

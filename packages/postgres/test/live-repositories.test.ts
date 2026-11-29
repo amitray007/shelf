@@ -1,9 +1,15 @@
 import { createHash, randomBytes } from 'node:crypto';
 
 import {
+  createFolderEntryContentService,
+  createFolderTreeService,
   createLiveGroupingService,
   createLiveRestoreService,
   createLiveSealer,
+  createRevisionComparisonService,
+  createShareAccessService,
+  createShareResolutionService,
+  type StoredShare,
   type ContentReader,
   type ContentStore,
   type LiveSnapshotSource,
@@ -20,6 +26,8 @@ import {
   createPostgresMigrator,
   migratePostgresToLatest,
   PostgresReferencedContentInventory,
+  PostgresRevisionRepository,
+  PostgresShareRepository,
 } from '../src/index.js';
 
 const adminUrl = process.env.SHELF_TEST_POSTGRES_URL;
@@ -44,6 +52,7 @@ describePostgres('live repositories', () => {
     await expect(migratePostgresToLatest(database)).resolves.toEqual([
       { migrationName: '0019_live_artifacts', status: 'Success' },
       { migrationName: '0020_live_snapshots', status: 'Success' },
+      { migrationName: '0021_live_restores', status: 'Success' },
     ]);
   });
 
@@ -76,7 +85,11 @@ describePostgres('live repositories', () => {
   }
 
   function lifecycle(
-    options: { slots?: { slotName: string; version: number }[]; assets?: string[] } = {},
+    options: {
+      slots?: { slotName: string; version: number }[];
+      assets?: string[];
+      exportText?: string;
+    } = {},
   ) {
     const stored = new Map<string, Buffer>();
     const prefix = randomBytes(8).toString('hex');
@@ -113,7 +126,9 @@ describePostgres('live repositories', () => {
         const bytes = tail.at(-1)?.update ?? state.state;
         return {
           state: bytes,
-          content: Buffer.from(JSON.stringify({ text: Buffer.from(bytes).toString() })),
+          content: Buffer.from(
+            JSON.stringify({ text: options.exportText ?? Buffer.from(bytes).toString() }),
+          ),
           assets: options.assets ?? [],
           slots: options.slots ?? [],
         };
@@ -272,6 +287,126 @@ describePostgres('live repositories', () => {
     expect(await repos.listOpenGroups('installation')).toEqual([]);
   });
 
+  it('compares canonical live snapshots and resolves a pinned share through folder reads', async () => {
+    const key = await initialize('folder-compatible-live');
+    const slot = { artifactId: key.artifactId, slotName: 'rows' };
+    const options = { slots: [{ slotName: 'rows', version: 1 }], exportText: 'constant' };
+    const live = lifecycle(options);
+    await repos.declareSlot({ ...slot, schema: { type: 'object' }, mode: 'replace' });
+    for (const version of [1, 2]) {
+      await repos.pushSlotVersion({
+        ...slot,
+        actorId: 'feeder',
+        idempotencyKey: String(version),
+        requestHash: String(version),
+        rowCount: 1,
+        payload: { inlineRows: [{ value: 42 }] },
+      });
+    }
+    await live.append(key, 1, 'owner', 'state one');
+    const base = await live.grouping.checkpoint(key);
+    await live.append(key, 2, 'owner', 'state two');
+    const targetRevision = await live.grouping.checkpoint(key);
+    options.slots = [{ slotName: 'rows', version: 2 }];
+    await live.append(key, 3, 'owner', 'state two');
+    const slotOnly = await live.grouping.checkpoint(key);
+    if (base === null || targetRevision === null || slotOnly === null)
+      throw new Error('Missing revisions');
+
+    const revisions = new PostgresRevisionRepository(database);
+    const shares = new PostgresShareRepository(database);
+    const context = { installationId: 'installation', actorId: 'owner', limit: 20 };
+    const authorizer = { async authorize() {} };
+    const compare = createRevisionComparisonService({ authorizer, revisions });
+    await expect(
+      compare({ ...context, baseRevisionId: base, targetRevisionId: targetRevision }),
+    ).resolves.toMatchObject({ summary: { changed: 1 }, items: [{ path: 'state.bin' }] });
+    await expect(
+      compare({ ...context, baseRevisionId: targetRevision, targetRevisionId: slotOnly }),
+    ).resolves.toMatchObject({ summary: { changed: 1 }, items: [{ path: 'slots.json' }] });
+    const getTree = createFolderTreeService({ authorizer, folders: revisions });
+    const tree = await getTree({ ...context, revisionId: targetRevision });
+    expect(tree.items.map(({ path }) => path)).toEqual([
+      'content.json',
+      'slots',
+      'slots.json',
+      'slots/rows.json',
+      'state.bin',
+    ]);
+    const pinned = await repos.readLiveSnapshot(key.artifactId, targetRevision);
+    expect(pinned?.manifest.contentHash).toEqual(tree.contentHash);
+    expect(pinned?.contentHash).toEqual(tree.contentHash);
+    const rawManifest = live.stored.get(pinned?.manifest.contentId ?? '')?.toString();
+    expect(JSON.parse(rawManifest ?? '')).toMatchObject({
+      version: 'shelf-folder-manifest/v1',
+      entries: tree.items.map(({ path, kind }) => ({ path, kind })),
+    });
+    const readFile = createFolderEntryContentService({
+      authorizer,
+      folders: revisions,
+      contentReader: live.contentReader,
+    });
+    const data = await readFile({
+      ...context,
+      revisionId: targetRevision,
+      path: 'slots/rows.json',
+    });
+    const downloaded: Uint8Array[] = [];
+    for await (const bytes of await data.read()) downloaded.push(bytes);
+    expect(Buffer.concat(downloaded).toString()).toBe('[{"value":42}]');
+
+    await sql`
+      insert into shelf_actors (actor_id, installation_id, actor_kind, actor_name, created_at)
+      values ('owner', 'installation', 'service', 'Share owner', transaction_timestamp())
+    `.execute(database);
+    const share: StoredShare = {
+      apiVersion: 'v1',
+      installationId: 'installation',
+      workspaceId: 'workspace',
+      shareId: 'shr_FolderLive123456789012',
+      artifactId: key.artifactId,
+      visibility: 'unlisted',
+      accessType: 'public',
+      publicCode: 'LiveSnapshot',
+      target: { mode: 'pinned', revisionId: targetRevision },
+      createdByActorId: 'owner',
+      createdAt: '2026-11-29T00:00:00.000Z',
+      expiresAt: null,
+      maxSessions: null,
+      sessionsUsed: 0,
+      revokedAt: null,
+      revokedByActorId: null,
+    };
+    await shares.commitCreate({
+      namespace: {
+        ...context,
+        workspaceId: 'workspace',
+        operation: 'share.create',
+        key: 'pinned-live',
+      },
+      fingerprint: `share-create-request/v1:sha256:${'a'.repeat(64)}`,
+      result: share,
+      purpose: 'user-created',
+    });
+    const authority = { type: 'public' as const, publicCode: 'LiveSnapshot' };
+    await expect(createShareResolutionService({ shares })({ authority })).resolves.toMatchObject({
+      revision: { kind: 'folder', revisionId: targetRevision },
+      action: { type: 'tree' },
+    });
+    const access = createShareAccessService({
+      shares,
+      revisions,
+      folders: revisions,
+      contentReader: live.contentReader,
+    });
+    await expect(access.readTree({ authority, limit: 20 })).resolves.toMatchObject({
+      items: tree.items.filter(({ path }) => path !== 'state.bin'),
+    });
+    await expect(access.readTreeFile({ authority, path: 'state.bin' })).rejects.toMatchObject({
+      code: 'SHARE_NOT_FOUND',
+    });
+  });
+
   it('restores the source revision at a new epoch before emitting the reconnect event', async () => {
     const key = await initialize('restore-service');
     const live = lifecycle();
@@ -349,12 +484,16 @@ describePostgres('live repositories', () => {
       revisionCount: 1,
     });
     await live.append(key, 1, 'owner', 'dashboard');
-    const revisionId = await live.grouping.checkpoint(key);
-    if (revisionId === null) throw new Error('Missing pinned revision');
+    for (let value = 42; value <= 92; value += 1) await push(value);
+    expect(await repos.readSlotVersion({ ...slot, version: 41 })).toBeDefined();
+    await live.advance(121);
+    const revisionId = (await history(key.artifactId))[0]?.revision_id;
+    if (revisionId === undefined) throw new Error('Missing pinned revision');
     const pinned = await repos.readLiveSnapshot(key.artifactId, revisionId);
-    const payload = pinned?.entries.find(({ path }) => path === 'slots/rows.json')?.content;
+    const payloadEntry = pinned?.entries.find(({ path }) => path === 'slots/rows.json');
+    const payload = payloadEntry?.kind === 'file' ? payloadEntry.content : undefined;
     expect(payload?.contentId).not.toBe(external.contentId);
-    for (let value = 42; value <= 91; value += 1) await push(value);
+    await push(93);
     expect(await repos.readSlotVersion({ ...slot, version: 41 })).toBeUndefined();
     await expect(push(41)).rejects.toMatchObject({ code: 'LIVE_EDIT_CONFLICT' });
     live.stored.delete(external.contentId);
@@ -388,8 +527,7 @@ describePostgres('live repositories', () => {
         engineVersion: '1',
         state: Buffer.alloc(0),
       }),
-    ).rejects.toMatchObject({ code: 'LIVE_TYPE_UNAVAILABLE' });
-    await expect(repos.getSettings('sheet')).resolves.toBeUndefined();
+    ).resolves.toMatchObject({ liveType: 'sheet', epoch: 1 });
   });
 
   it('serializes appends, replays in sequence and retains the uncompacted tail', async () => {
