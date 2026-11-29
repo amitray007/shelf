@@ -71,6 +71,9 @@ test('sheets recalculate across peers, show agent presence and project slot push
     await expect(right.getByRole('gridcell', { name: '24', exact: true })).toBeVisible();
     await expect(visitor.getByRole('gridcell', { name: '24', exact: true })).toBeVisible();
 
+    await right.getByRole('row').nth(2).getByRole('gridcell').nth(1).click();
+    await expect(visitor.locator('.sheet-cursor').filter({ hasText: 'Mira' })).toBeVisible();
+    await expect(visitor.locator('.sheet-cursor').filter({ hasText: 'Avery' })).toBeVisible();
     const edits = edit(request, [
       {
         op: 'setCells',
@@ -81,9 +84,9 @@ test('sheets recalculate across peers, show agent presence and project slot push
       },
     ]);
     await expect(
-      left.locator('.sheet-cursor').filter({ hasText: 'Updating the sheet' }).first(),
+      visitor.locator('.sheet-cursor').filter({ hasText: 'Updating the sheet' }).first(),
     ).toBeVisible();
-    await left.screenshot({ path: info.outputPath('sheet-agent.png') });
+    await visitor.screenshot({ path: info.outputPath('sheet-two-humans-and-agent.png') });
     const edited = await edits;
     expect(edited.ok(), await edited.text()).toBe(true);
     const snapshot = await request.get(`${live}/content`, { headers: agent });
@@ -118,6 +121,67 @@ test('sheets recalculate across peers, show agent presence and project slot push
   } finally {
     await Promise.all([left.close(), right.close(), visitor.close()]);
   }
+});
+
+test('row insertion keeps formula references and column width supports pointer and keyboard', async ({
+  page,
+  request,
+}, info) => {
+  expect((await request.post('/test/restore')).ok()).toBe(true);
+  await page.setExtraHTTPHeaders({ 'x-fixture-actor': 'Mira' });
+  await page.goto(path);
+  await expect(page.getByRole('grid')).toHaveAttribute('aria-readonly', 'false');
+  await enter(page, 1, 1, '7');
+  await enter(page, 1, 2, '=$A$1*3');
+  const inserted = await edit(request, [{ op: 'insertRows', before: 'A1', count: 1 }]);
+  expect(inserted.ok(), await inserted.text()).toBe(true);
+  const moved = page.getByRole('row').nth(2).getByRole('gridcell').nth(1);
+  await expect(moved).toHaveText('21');
+  await moved.click();
+  await expect(page.getByRole('textbox', { name: 'Formula bar' })).toHaveValue('=$A$2*3');
+  await page.screenshot({ path: info.outputPath('sheet-formula-after-insert.png') });
+
+  const xlsx = info.outputPath('sheet-after-insert.xlsx');
+  await shelf(['export', '--artifact', artifact, '--format', 'xlsx', '--output', xlsx]);
+  const imported = await shelf([
+    'create',
+    '--workspace',
+    'workspace',
+    '--type',
+    'sheet',
+    '--title',
+    'Moved formula',
+    '--description',
+    'XLSX export after row insert',
+    '--from',
+    xlsx,
+  ]);
+  const exported = await request.get(`/api/v1/live/artifacts/${imported.artifactId}/content`, {
+    headers: agent,
+  });
+  expect((await exported.json()).content.cells).toContainEqual({
+    row: 2,
+    column: 2,
+    input: '=$A$2*3',
+    value: '21',
+  });
+
+  const header = page.getByRole('columnheader').first();
+  const handle = await header.locator('.sheet-resize').boundingBox();
+  if (!handle) throw new Error('Column resize handle is missing');
+  const x = handle.x + handle.width / 2;
+  const y = handle.y + handle.height / 2;
+  await page.mouse.move(x, y);
+  await page.mouse.down();
+  await page.mouse.move(x + 40, y);
+  await page.mouse.up();
+  await expect(header).toHaveCSS('width', '152px');
+
+  const menu = page.getByRole('button', { name: 'Column A options' });
+  await menu.focus();
+  await menu.press('Enter');
+  await page.getByRole('menuitem', { name: 'Narrow column' }).press('Enter');
+  await expect(header).toHaveCSS('width', '136px');
 });
 
 test('CLI creates CSV sheets, exports XLSX and imports that workbook', async ({

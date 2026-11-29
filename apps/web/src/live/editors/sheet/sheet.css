@@ -2,6 +2,7 @@
   display: grid;
   gap: 0.5rem;
   min-width: 0;
+  padding: 0.75rem 1rem;
   color: var(--text);
 }
 
@@ -12,8 +13,8 @@
   gap: 0.5rem;
 }
 
-.sheet-tools input {
-  width: 5rem;
+.sheet-tools {
+  flex-wrap: wrap;
 }
 
 .sheet-formula {
@@ -29,7 +30,6 @@
   flex: 1;
 }
 
-.sheet-tools input,
 .sheet-formula input {
   min-width: 0;
   padding: 0.25rem 0.5rem;
@@ -93,8 +93,9 @@
   border-block-end: 1px solid var(--color-kumo-line);
 }
 
-.sheet-cell > span:first-child {
+.sheet-value {
   display: block;
+  margin-block-start: 1rem;
   overflow: hidden;
   text-overflow: ellipsis;
   white-space: nowrap;
@@ -110,18 +111,57 @@
   outline-offset: -1px;
 }
 
-.sheet-cursor {
+.sheet-cell[data-peer='true'] {
+  box-shadow: inset 0 0 0 1px var(--sheet-peer);
+}
+
+.sheet-cursors {
   position: absolute;
-  z-index: 1;
-  top: 100%;
-  left: 0;
+  inset-block-start: 0;
+  inset-inline-start: 1px;
+  display: flex;
   width: max-content;
-  max-width: 14rem;
-  overflow: hidden;
-  padding-inline: 0.25rem;
-  background: var(--color-kumo-brand);
-  color: var(--text-light);
-  text-overflow: ellipsis;
-  white-space: nowrap;
   pointer-events: none;
+}
+
+.sheet-cursor {
+  display: flex;
+  align-items: center;
+  gap: 0.25rem;
+  min-width: 0;
+  max-width: min(14rem, 40vw);
+  padding-inline: 0.25rem;
+  border: 1px solid var(--sheet-peer);
+  border-radius: 0 0 0.25rem 0;
+  background: var(--surface);
+  color: var(--text);
+  font-size: 10px;
+  line-height: 12px;
+  white-space: nowrap;
+}
+
+.sheet-cursor > svg {
+  flex: none;
+}
+
+.sheet-cursor > span {
+  overflow: hidden;
+  text-overflow: ellipsis;
+}
+
+.sheet-cursor-status {
+  color: var(--text-muted);
+}
+
+.sheet-resize {
+  position: absolute;
+  inset-block: 0;
+  inset-inline-end: 0;
+  width: 0.5rem;
+  cursor: col-resize;
+  touch-action: none;
+}
+
+.sheet-resize:is(:hover, :active) {
+  border-inline-end: 2px solid var(--action-ink);
 }

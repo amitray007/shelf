@@ -1,8 +1,10 @@
 /* oxlint-disable shadcn/no-unknown-classes -- Virtualized grid styles are in sheet.css. */
 /* oxlint-disable jsx-a11y/prefer-tag-over-role -- Only the visible cells exist in the virtual grid. */
-import { Button } from '@cloudflare/kumo';
+import { Button } from '@cloudflare/kumo/components/button';
+import { DropdownMenu } from '@cloudflare/kumo/components/dropdown';
+import { Tooltip, TooltipProvider } from '@cloudflare/kumo/components/tooltip';
 import type { HocuspocusProvider } from '@hocuspocus/provider';
-import { PlusIcon } from '@phosphor-icons/react';
+import { CaretDownIcon, PlusIcon, RobotIcon } from '@phosphor-icons/react';
 import {
   boundCells,
   columnName,
@@ -12,6 +14,7 @@ import {
   sheetInputs,
   sheetModel,
   type EngineCell,
+  type SheetAxes,
   type SheetInput,
 } from '@shelf/core/live/sheets';
 import {
@@ -41,9 +44,10 @@ interface Position {
 }
 
 const origin = { row: 0, column: 0 };
-const rowHeight = 28;
+const rowHeight = 40;
 const rowHeader = 56;
 const columnWidth = 112;
+const clampWidth = (width: number) => Math.max(64, Math.min(600, width));
 const noBindingInputs: [string, SheetInput][] = [];
 
 function cellKey(rows: string[], columns: string[], { row, column }: Position) {
@@ -136,9 +140,36 @@ function useBindingInputs(
   return bindingKey === '[]' ? noBindingInputs : data;
 }
 
+interface Cursor {
+  id: number;
+  name: string;
+  agent: boolean;
+  status: string;
+}
+
+function cursorColor({ name, agent }: Cursor) {
+  if (agent) return 'var(--proof)';
+  const palette = ['--action-ink', '--warning', '--danger', '--text-subtle'];
+  let hash = 2_166_136_261;
+  for (const character of name) {
+    hash = Math.imul(hash ^ (character.codePointAt(0) ?? 0), 16_777_619);
+  }
+  return `var(${palette[(hash >>> 0) % palette.length]})`;
+}
+
+function CursorFlag({ cursor }: { cursor: Cursor }) {
+  return (
+    <span className="sheet-cursor" style={{ '--sheet-peer': cursorColor(cursor) } as CSSProperties}>
+      {cursor.agent && <RobotIcon aria-hidden="true" size="1em" />}
+      <span>{cursor.name}</span>
+      {cursor.status && <span className="sheet-cursor-status">{cursor.status}</span>}
+    </span>
+  );
+}
+
 function remoteCursors(provider: HocuspocusProvider) {
   const model = sheetModel(provider.document);
-  const cursors = new Map<string, string>();
+  const cursors = new Map<string, Cursor[]>();
   for (const [id, peer] of provider.awareness?.getStates() ?? []) {
     if (id === provider.document.clientID || !peer.cursor || typeof peer.name !== 'string')
       continue;
@@ -154,13 +185,19 @@ function remoteCursors(provider: HocuspocusProvider) {
       if (row?.type !== model.rows || column?.type !== model.columns) continue;
       const rowId = model.rows.get(row.index);
       const columnId = model.columns.get(column.index);
-      if (rowId && columnId)
-        cursors.set(
-          sheetCellId(rowId, columnId),
-          peer.kind === 'agent' && typeof peer.status === 'string'
-            ? `${peer.name} · ${peer.status}`
-            : peer.name,
-        );
+      if (rowId && columnId) {
+        const cell = sheetCellId(rowId, columnId);
+        const agent = peer.kind === 'agent';
+        const cursor = {
+          id,
+          name: peer.name,
+          agent,
+          status: agent && typeof peer.status === 'string' ? peer.status : '',
+        };
+        const peers = cursors.get(cell) ?? [];
+        peers.push(cursor);
+        cursors.set(cell, peers);
+      }
     } catch {
       // Other editor cursor shapes are irrelevant to this grid.
     }
@@ -180,7 +217,7 @@ function projectGrid(model: ReturnType<typeof sheetModel>) {
     offsets,
     bound: boundCells(model),
     bindingKey: JSON.stringify([...model.bindings]),
-    inputs: sheetInputs(rows, columns, model.cells),
+    inputs: sheetInputs(rows, columns, model.cells, model.inserted),
   };
 }
 
@@ -200,12 +237,14 @@ function Grid({
   const model = useMemo(() => sheetModel(document), [document]);
   const [projection, setProjection] = useState(() => projectGrid(model));
   const [presence, setPresence] = useState(() =>
-    provider ? remoteCursors(provider) : new Map<string, string>(),
+    provider ? remoteCursors(provider) : new Map<string, Cursor[]>(),
   );
   const [anchor, setAnchor] = useState(origin);
   const [active, setActive] = useState(origin);
-  const [draft, setDraft] = useState<{ id: string; input: string } | null>(null);
+  const [draft, setDraft] = useState<{ id: string; input: string; axes: SheetAxes } | null>(null);
   const [issue, setIssue] = useState('');
+  const resize = useRef<{ id: string; start: number; width: number } | null>(null);
+  const [resized, setResized] = useState<{ id: string; width: number } | null>(null);
   const grid = useRef<HTMLDivElement>(null);
   const formula = useRef<HTMLInputElement>(null);
   const [view, setView] = useState({ top: 0, left: 0, height: 500, width: 900 });
@@ -219,10 +258,12 @@ function Grid({
     if (!provider) return;
     const update = () => setPresence(remoteCursors(provider));
     provider.on('awarenessUpdate', update);
+    document.on('update', update);
     return () => {
       provider.off('awarenessUpdate', update);
+      document.off('update', update);
     };
-  }, [provider]);
+  }, [document, provider]);
   useEffect(() => {
     const element = grid.current;
     if (!element) return;
@@ -241,7 +282,25 @@ function Grid({
       element.removeEventListener('scroll', measure);
     };
   }, []);
-  const { rows, columns, offsets, bound } = projection;
+  const { rows, columns, bound } = projection;
+  const resizeColumn = resized ? columns.indexOf(resized.id) : -1;
+  const resizeDelta =
+    resized && resizeColumn >= 0
+      ? resized.width - (model.widths.get(resized.id) ?? columnWidth)
+      : 0;
+  const offsets = projection.offsets.map((offset, index) =>
+    index > resizeColumn ? offset + resizeDelta : offset,
+  );
+  const raw = useMemo(
+    () =>
+      new Map(
+        projection.inputs.map(({ row, column, input }) => [
+          cellKey(rows, columns, { row: row - 1, column: column - 1 }),
+          input,
+        ]),
+      ),
+    [columns, projection.inputs, rows],
+  );
   const boundInputs = useBindingInputs(artifactId, sync, projection.bindingKey, provider);
   const inputs = useMemo(
     () => [
@@ -258,12 +317,12 @@ function Grid({
   const values = useMemo(
     () =>
       new Map(
-        computed.inputs.map(({ row, column }, index) => [
+        (computed.inputs === inputs ? computed.inputs : []).map(({ row, column }, index) => [
           cellKey(rows, columns, { row: row - 1, column: column - 1 }),
           computed.values[index],
         ]),
       ),
-    [columns, computed, rows],
+    [columns, computed, inputs, rows],
   );
   const activeId = cellKey(rows, columns, active);
   const readonly = !editable || bound.has(activeId);
@@ -279,9 +338,9 @@ function Grid({
       });
   }
 
-  function apply(changes: ReadonlyMap<string, SheetInput>) {
+  function apply(changes: ReadonlyMap<string, SheetInput>, axes?: SheetAxes) {
     try {
-      setSheetCells(document, model, changes);
+      setSheetCells(document, model, changes, axes);
       setIssue('');
     } catch (error) {
       setIssue(error instanceof Error ? error.message : 'The cells could not be updated.');
@@ -293,6 +352,7 @@ function Grid({
       const format = model.cells.get(draft.id)?.format;
       apply(
         new Map([[draft.id, { input: draft.input, ...(format === undefined ? {} : { format }) }]]),
+        draft.axes,
       );
     }
     setDraft(null);
@@ -317,6 +377,7 @@ function Grid({
   }
 
   function keyDown(event: KeyboardEvent<HTMLDivElement>) {
+    if (event.target !== event.currentTarget) return;
     const movement: Record<string, [number, number]> = {
       ArrowUp: [-1, 0],
       ArrowDown: [1, 0],
@@ -346,7 +407,8 @@ function Grid({
       event.preventDefault();
       setDraft({
         id: activeId,
-        input: event.key === 'F2' ? (model.cells.get(activeId)?.input ?? '') : event.key,
+        input: event.key === 'F2' ? (raw.get(activeId) ?? '') : event.key,
+        axes: { rows, columns },
       });
       formula.current?.focus();
     }
@@ -359,12 +421,13 @@ function Grid({
     right: Math.max(anchor.column, active.column),
   };
   function copy(event: ClipboardEvent<HTMLDivElement>) {
+    if (event.target !== event.currentTarget) return;
     const lines: string[] = [];
     for (let row = range.top; row <= range.bottom; row++) {
       const line: string[] = [];
       for (let column = range.left; column <= range.right; column++) {
         const id = cellKey(rows, columns, { row, column });
-        line.push(model.cells.get(id)?.input ?? values.get(id) ?? '');
+        line.push(raw.get(id) ?? values.get(id) ?? '');
       }
       lines.push(line.join('\t'));
     }
@@ -373,7 +436,7 @@ function Grid({
   }
 
   function paste(event: ClipboardEvent<HTMLDivElement>) {
-    if (readonly) return;
+    if (readonly || event.target !== event.currentTarget) return;
     event.preventDefault();
     const changes = new Map<string, SheetInput>();
     const lines = event.clipboardData
@@ -412,31 +475,31 @@ function Grid({
   return (
     <div className="sheet-editor">
       {editable && (
-        <div className="sheet-tools">
-          <Button size="sm" variant="secondary" icon={PlusIcon} onClick={() => add('rows')}>
-            Add row
-          </Button>
-          <Button size="sm" variant="secondary" icon={PlusIcon} onClick={() => add('columns')}>
-            Add column
-          </Button>
-          <label>
-            Column width{' '}
-            <input
-              type="number"
-              min={64}
-              max={600}
-              aria-label="Column width"
-              key={columns[active.column]}
-              defaultValue={model.widths.get(columns[active.column] ?? '') ?? columnWidth}
-              onBlur={(event) => {
-                const id = columns[active.column];
-                const width = event.currentTarget.valueAsNumber;
-                if (id && Number.isFinite(width))
-                  model.widths.set(id, Math.max(64, Math.min(600, width)));
-              }}
+        <TooltipProvider>
+          <div className="sheet-tools">
+            <Tooltip
+              content="Append a row to the sheet"
+              render={
+                <Button size="sm" variant="secondary" icon={PlusIcon} onClick={() => add('rows')}>
+                  Add row
+                </Button>
+              }
             />
-          </label>
-        </div>
+            <Tooltip
+              content="Append a column to the sheet"
+              render={
+                <Button
+                  size="sm"
+                  variant="secondary"
+                  icon={PlusIcon}
+                  onClick={() => add('columns')}
+                >
+                  Add column
+                </Button>
+              }
+            />
+          </div>
+        </TooltipProvider>
       )}
       <div className="sheet-formula">
         <span>
@@ -448,8 +511,14 @@ function Grid({
           ref={formula}
           aria-readonly={readonly}
           readOnly={readonly}
-          value={draft?.input ?? model.cells.get(activeId)?.input ?? values.get(activeId) ?? ''}
-          onChange={(event) => setDraft({ id: draft?.id ?? activeId, input: event.target.value })}
+          value={draft?.input ?? raw.get(activeId) ?? values.get(activeId) ?? ''}
+          onChange={(event) =>
+            setDraft({
+              id: draft?.id ?? activeId,
+              input: event.target.value,
+              axes: draft?.axes ?? { rows, columns },
+            })
+          }
           onBlur={commit}
           onKeyDown={(event) => {
             if (event.key === 'Enter') {
@@ -504,7 +573,66 @@ function Grid({
                   { '--sheet-left': `${left}px`, '--sheet-width': `${width}px` } as CSSProperties
                 }
               >
-                {columnName(index)}
+                {editable ? (
+                  <>
+                    <DropdownMenu>
+                      <DropdownMenu.Trigger
+                        render={
+                          <Button
+                            size="xs"
+                            variant="ghost"
+                            aria-label={`Column ${columnName(index)} options`}
+                          >
+                            {columnName(index)} <CaretDownIcon aria-hidden="true" size={10} />
+                          </Button>
+                        }
+                      />
+                      <DropdownMenu.Content align="start">
+                        <DropdownMenu.Item
+                          onClick={() => model.widths.set(id, clampWidth(width - 16))}
+                        >
+                          Narrow column
+                        </DropdownMenu.Item>
+                        <DropdownMenu.Item
+                          onClick={() => model.widths.set(id, clampWidth(width + 16))}
+                        >
+                          Widen column
+                        </DropdownMenu.Item>
+                        <DropdownMenu.Item onClick={() => model.widths.delete(id)}>
+                          Reset column width
+                        </DropdownMenu.Item>
+                      </DropdownMenu.Content>
+                    </DropdownMenu>
+                    <div
+                      className="sheet-resize"
+                      onPointerDown={(event) => {
+                        if (event.button !== 0 || !event.isPrimary) return;
+                        event.preventDefault();
+                        event.currentTarget.setPointerCapture(event.pointerId);
+                        resize.current = { id, start: event.clientX, width };
+                      }}
+                      onPointerMove={(event) => {
+                        const drag = resize.current;
+                        if (drag?.id === id)
+                          setResized({
+                            id,
+                            width: clampWidth(drag.width + event.clientX - drag.start),
+                          });
+                      }}
+                      onPointerUp={(event) => {
+                        const drag = resize.current;
+                        if (drag?.id === id && event.clientX !== drag.start)
+                          model.widths.set(id, clampWidth(drag.width + event.clientX - drag.start));
+                      }}
+                      onLostPointerCapture={() => {
+                        resize.current = null;
+                        setResized(null);
+                      }}
+                    />
+                  </>
+                ) : (
+                  columnName(index)
+                )}
               </div>
             ))}
           </div>
@@ -538,6 +666,7 @@ function Grid({
                     column >= range.left &&
                     column <= range.right;
                   const slot = bound.get(key);
+                  const peers = presence.get(key);
                   return (
                     <div
                       className="sheet-cell"
@@ -551,12 +680,14 @@ function Grid({
                         slot ? `${columnName(column)}${row + 1}, slot ${slot}` : undefined
                       }
                       data-active={key === activeId}
+                      data-peer={peers !== undefined}
                       data-bound={slot !== undefined}
                       key={key}
                       style={
                         {
                           '--sheet-left': `${left}px`,
                           '--sheet-width': `${width}px`,
+                          '--sheet-peer': peers?.[0] && cursorColor(peers[0]),
                         } as CSSProperties
                       }
                       onMouseDown={(event) => {
@@ -566,11 +697,13 @@ function Grid({
                       }}
                       onDoubleClick={() => formula.current?.focus()}
                     >
-                      <span>{values.get(key) ?? model.cells.get(key)?.input ?? ''}</span>
-                      {presence.has(key) && (
-                        <span className="sheet-cursor" aria-hidden="true">
-                          {presence.get(key)}
-                        </span>
+                      <span className="sheet-value">{values.get(key) ?? raw.get(key) ?? ''}</span>
+                      {peers && (
+                        <div className="sheet-cursors" aria-hidden="true">
+                          {peers.map((cursor) => (
+                            <CursorFlag key={cursor.id} cursor={cursor} />
+                          ))}
+                        </div>
                       )}
                     </div>
                   );
