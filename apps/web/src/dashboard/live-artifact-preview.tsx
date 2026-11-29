@@ -25,7 +25,12 @@ function TextPreview({
   const snapshot = useSealedJson<Readonly<Record<string, unknown>>>(revisionId, 'content.json');
   if (snapshot === undefined) return <output>Loading sealed preview…</output>;
   if (snapshot === null) return <output>The sealed preview is unavailable.</output>;
-  if (liveType === 'slides') return <SlidesPreview snapshot={snapshot} />;
+  const source = {
+    kind: 'sealed' as const,
+    entryUrl: (path: string) => folderEntryDownloadUrl(revisionId, path),
+  };
+  if (liveType === 'slides')
+    return <SlidesPreview artifactId={artifactId} snapshot={snapshot} source={source} />;
   return (
     <liveEditors.doc
       artifactId={artifactId}
@@ -34,6 +39,7 @@ function TextPreview({
       permission="read-only"
       presence={[]}
       snapshot={snapshot}
+      sealedSource={source}
     />
   );
 }

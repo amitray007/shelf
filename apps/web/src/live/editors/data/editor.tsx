@@ -20,13 +20,12 @@ import type {
   LiveEditorProps,
   LiveSyncSource,
   LiveSyncState,
+  SealedDataSource,
 } from '../../editor-module.js';
 import { editor as placeholder } from '../../placeholder-editor.js';
 import {
-  type DataShareSource,
   type DataSlotSource,
-  type SealedDataSource,
-  dataSharePath,
+  useSealedSlotSource,
   useSlots,
 } from './slot-data.js';
 import { TileForm } from './tile-form.js';
@@ -277,16 +276,14 @@ export function PinnedDataDashboard({
   source,
 }: {
   artifactId: string;
-  source: DataShareSource | SealedDataSource;
+  source: SealedDataSource;
 }) {
   const [state, setState] = useState<{
     path: string;
     document?: Doc;
-    slots?: Extract<DataSlotSource, { kind: 'sealed' }>['slots'];
   }>();
-  const path =
-    source.kind === 'sealed' ? source.entryUrl('content.json') : `${dataSharePath(source)}/data`;
-  const slotsPath = source.kind === 'sealed' ? source.entryUrl('slots.json') : undefined;
+  const path = source.entryUrl('content.json');
+  const slotSource = useSealedSlotSource(source);
   useEffect(() => {
     const controller = new AbortController();
     const document = new Doc();
@@ -299,8 +296,8 @@ export function PinnedDataDashboard({
       if (!response.ok) throw new Error('The sealed dashboard is unavailable.');
       return response.json() as Promise<unknown>;
     }
-    void Promise.all([load(path), slotsPath === undefined ? undefined : load(slotsPath)])
-      .then(([content, index]) => {
+    void load(path)
+      .then((content) => {
         const snapshot = content as {
           tiles: Record<string, DataTile>;
           layout: Record<string, DataPosition>;
@@ -309,8 +306,7 @@ export function PinnedDataDashboard({
         const { tiles, layout } = dataMaps(document);
         for (const [id, tile] of Object.entries(snapshot.tiles)) tiles.set(id, tile);
         for (const [id, position] of Object.entries(snapshot.layout)) layout.set(id, position);
-        const slots = index as Extract<DataSlotSource, { kind: 'sealed' }>['slots'] | undefined;
-        setState({ path, document, ...(slots === undefined ? {} : { slots }) });
+        setState({ path, document });
         return undefined;
       })
       .catch(() => {
@@ -320,15 +316,15 @@ export function PinnedDataDashboard({
       controller.abort();
       document.destroy();
     };
-  }, [path, slotsPath]);
-  if (state?.path !== path) return <output>Loading dashboard…</output>;
+  }, [path]);
+  if (state?.path !== path || slotSource === undefined) return <output>Loading dashboard…</output>;
   if (state.document === undefined) return <output>The sealed dashboard is unavailable.</output>;
   return (
     <Dashboard
       key={path}
       artifactId={artifactId}
       document={state.document}
-      source={source.kind === 'sealed' ? { ...source, slots: state.slots ?? [] } : source}
+      source={slotSource}
       provider={null}
       editable={false}
     />
@@ -337,16 +333,16 @@ export function PinnedDataDashboard({
 
 export const editor: LiveEditorModule = {
   mount(container, props) {
-    if (props.sync === undefined && props.pinnedDataSource === undefined)
+    if (props.sync === undefined && props.sealedSource === undefined)
       return placeholder.mount(container, props);
     const stage = container.appendChild(document.createElement('div'));
     const root = createRoot(stage);
     const update = (next: LiveEditorProps) =>
       root.render(
-        next.pinnedDataSource === undefined ? (
+        next.sealedSource === undefined ? (
           <ConnectedData {...next} />
         ) : (
-          <PinnedDataDashboard artifactId={next.artifactId} source={next.pinnedDataSource} />
+          <PinnedDataDashboard artifactId={next.artifactId} source={next.sealedSource} />
         ),
       );
     update(props);

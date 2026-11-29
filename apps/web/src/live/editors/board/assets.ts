@@ -3,15 +3,16 @@ import type { TLAssetStore } from 'tldraw';
 import { boardSharePath } from '../../connection/board.js';
 import type { LiveSyncSource } from '../../editor-module.js';
 
+export function boardAssetName(artifactId: string, src: unknown) {
+  const member = `/api/v1/live/${encodeURIComponent(artifactId)}/assets`;
+  if (typeof src !== 'string' || !src.startsWith(`${member}/`)) return undefined;
+  const name = src.slice(member.length + 1);
+  return /^[a-f0-9]{64}$/u.test(name) ? name : undefined;
+}
+
 export function boardAssets(artifactId: string, source: LiveSyncSource): TLAssetStore {
   const member = `/api/v1/live/${encodeURIComponent(artifactId)}/assets`;
   const share = boardSharePath(source);
-
-  function assetName(src: unknown) {
-    if (typeof src !== 'string' || !src.startsWith(`${member}/`)) return undefined;
-    const name = src.slice(member.length + 1);
-    return /^[a-f0-9]{64}$/u.test(name) ? name : undefined;
-  }
 
   return {
     async upload(_asset, file, signal) {
@@ -27,13 +28,13 @@ export function boardAssets(artifactId: string, source: LiveSyncSource): TLAsset
       if (!response.ok) throw new Error('Whiteboard image upload failed.');
       const value: unknown = await response.json();
       if (typeof value === 'object' && value !== null && 'src' in value) {
-        const name = assetName(value.src);
+        const name = boardAssetName(artifactId, value.src);
         if (name !== undefined) return { src: `${member}/${name}` };
       }
       throw new Error('Invalid whiteboard image URL.');
     },
     resolve(asset) {
-      const name = assetName(asset.props.src);
+      const name = boardAssetName(artifactId, asset.props.src);
       if (name === undefined) return null;
       return share === undefined ? `${member}/${name}` : `${share}/assets/${name}`;
     },

@@ -2,18 +2,13 @@ import type { HocuspocusProvider } from '@hocuspocus/provider';
 import type { LiveSlotRow } from '@shelf/contracts';
 import { useEffect, useState } from 'react';
 
-import type { LiveSyncSource } from '../../editor-module.js';
+import type { LiveSyncSource, SealedDataSource } from '../../editor-module.js';
 
 export interface SlotData {
   version: number | null;
   createdAt: string | null;
   fields: string[];
   rows: LiveSlotRow[];
-}
-
-export interface SealedDataSource {
-  kind: 'sealed';
-  entryUrl(path: string): string;
 }
 
 interface SealedSlot {
@@ -24,6 +19,32 @@ interface SealedSlot {
 }
 
 export type DataSlotSource = LiveSyncSource | (SealedDataSource & { slots: readonly SealedSlot[] });
+
+export function useSealedSlotSource(
+  source: SealedDataSource | undefined,
+): Extract<DataSlotSource, { kind: 'sealed' }> | undefined {
+  const path = source?.entryUrl('slots.json');
+  const [index, setIndex] = useState<{ path: string; slots: readonly SealedSlot[] }>();
+  useEffect(() => {
+    if (path === undefined) return;
+    const controller = new AbortController();
+    const { signal } = controller;
+    async function load(url: string) {
+      try {
+        const response = await fetch(url, { credentials: 'same-origin', cache: 'no-store', signal });
+        if (!response.ok) throw new Error('Slot index unavailable.');
+        const slots = (await response.json()) as SealedSlot[];
+        if (!signal.aborted) setIndex({ path: url, slots: Array.isArray(slots) ? slots : [] });
+      } catch {
+        if (!signal.aborted) setIndex({ path: url, slots: [] });
+      }
+    }
+    void load(path);
+    return () => controller.abort();
+  }, [path]);
+  if (source === undefined || index === undefined || index.path !== path) return undefined;
+  return { ...source, slots: index.slots };
+}
 
 export type DataShareSource = Exclude<LiveSyncSource, { kind: 'member' }>;
 

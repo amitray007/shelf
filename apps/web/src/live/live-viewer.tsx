@@ -139,7 +139,7 @@ function LiveViewerSession({ title, save, ...editorProps }: LiveViewerProps) {
           <h1>{title}</h1>
           <div className="live-state">
             {permission === 'read-only' && <Badge variant="secondary">Read-only</Badge>}
-            {editorProps.snapshot === undefined && editorProps.pinnedDataSource === undefined ? (
+            {editorProps.snapshot === undefined && editorProps.sealedSource === undefined ? (
               <SaveState
                 connection={session?.connection ?? editorProps.connection}
                 save={session?.save ?? save}

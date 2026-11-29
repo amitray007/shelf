@@ -13,9 +13,12 @@ interface RevisionNavigationItem {
   readonly revisionNumber: number;
 }
 
+const workingRevision = 'working';
+
 export function ViewerRevisionNavigation({
   currentRevisionId,
   latestRevisionId,
+  liveWorking,
   nextRevisionId,
   onRevisionSelect,
   previousRevisionId,
@@ -23,6 +26,7 @@ export function ViewerRevisionNavigation({
 }: {
   readonly currentRevisionId: string;
   readonly latestRevisionId: string;
+  readonly liveWorking?: boolean;
   readonly nextRevisionId: string | null;
   readonly onRevisionSelect?: (revisionId: string | null) => void;
   readonly previousRevisionId: string | null;
@@ -32,13 +36,24 @@ export function ViewerRevisionNavigation({
     (left, right) => right.revisionNumber - left.revisionNumber,
   );
 
+  const previous = liveWorking ? latestRevisionId : previousRevisionId;
+  const next =
+    liveWorking === false && currentRevisionId === latestRevisionId
+      ? workingRevision
+      : nextRevisionId;
+  const selected = liveWorking ? workingRevision : currentRevisionId;
+  const label = ({ revisionId, revisionNumber }: RevisionNavigationItem) =>
+    liveWorking === undefined && revisionId === latestRevisionId
+      ? 'Latest Revision'
+      : revisionLabel(revisionNumber);
+
   return (
     <fieldset aria-label="Revision navigation" className="viewer-revision-navigation">
       <button
         aria-label="View previous revision"
         className="viewer-revision-control"
-        disabled={previousRevisionId === null}
-        onClick={() => onRevisionSelect?.(previousRevisionId)}
+        disabled={previous === null}
+        onClick={() => onRevisionSelect?.(previous)}
         type="button"
       >
         ←
@@ -48,35 +63,41 @@ export function ViewerRevisionNavigation({
         className="viewer-revision-select"
         onValueChange={(revisionId) => {
           if (revisionId === null) return;
-          onRevisionSelect?.(revisionId === latestRevisionId ? null : revisionId);
+          onRevisionSelect?.(
+            revisionId === workingRevision ||
+              (liveWorking === undefined && revisionId === latestRevisionId)
+              ? null
+              : revisionId,
+          );
         }}
         renderValue={(revisionId) => {
-          const selected = revisions.find((candidate) => candidate.revisionId === revisionId);
-          if (selected === undefined) return null;
-          return selected.revisionId === latestRevisionId
-            ? 'Latest Revision'
-            : revisionLabel(selected.revisionNumber);
+          if (revisionId === workingRevision) return 'Live';
+          const revision = revisions.find((candidate) => candidate.revisionId === revisionId);
+          return revision === undefined ? null : label(revision);
         }}
         size="sm"
-        value={currentRevisionId}
+        value={selected}
       >
+        {liveWorking !== undefined && (
+          <Select.Option className="viewer-revision-option" value={workingRevision}>
+            Live
+          </Select.Option>
+        )}
         {newestFirst.map((candidate) => (
           <Select.Option
             className="viewer-revision-option"
             key={candidate.revisionId}
             value={candidate.revisionId}
           >
-            {candidate.revisionId === latestRevisionId
-              ? 'Latest Revision'
-              : revisionLabel(candidate.revisionNumber)}
+            {label(candidate)}
           </Select.Option>
         ))}
       </Select>
       <button
         aria-label="View next revision"
         className="viewer-revision-control"
-        disabled={nextRevisionId === null}
-        onClick={() => onRevisionSelect?.(nextRevisionId)}
+        disabled={next === null}
+        onClick={() => onRevisionSelect?.(next === workingRevision ? null : next)}
         type="button"
       >
         →
@@ -142,6 +163,7 @@ export function ViewerUpdateNotification({
 export function ViewerRail({
   authority: _authority,
   resolution,
+  liveWorking,
   checkingUpdates = false,
   latestAvailable,
   onCheckUpdates,
@@ -149,6 +171,7 @@ export function ViewerRail({
 }: {
   readonly authority: ViewerAuthority;
   readonly resolution: PublicShareResolution;
+  readonly liveWorking?: boolean;
   readonly checkingUpdates?: boolean;
   readonly latestAvailable?: ShareRevisionPointer;
   readonly onCheckUpdates?: () => void;
@@ -159,9 +182,11 @@ export function ViewerRail({
   const targetLabel =
     resolution.target.mode === 'pinned'
       ? 'Pinned'
-      : revision.revisionId === latestRevision.revisionId
-        ? 'Latest'
-        : 'History';
+      : liveWorking
+        ? 'Live'
+        : revision.revisionId === latestRevision.revisionId
+          ? 'Latest'
+          : 'History';
   return (
     <div className="rail-context">
       {resolution.navigation === undefined ? (
@@ -174,6 +199,7 @@ export function ViewerRail({
         <ViewerRevisionNavigation
           currentRevisionId={revision.revisionId}
           latestRevisionId={latestRevision.revisionId}
+          {...(liveWorking === undefined ? {} : { liveWorking })}
           nextRevisionId={resolution.navigation.next?.revisionId ?? null}
           previousRevisionId={resolution.navigation.previous?.revisionId ?? null}
           revisions={resolution.navigation.revisions}

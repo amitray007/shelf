@@ -4,13 +4,19 @@ import { TableKit } from '@tiptap/extension-table';
 import { UniqueID } from '@tiptap/extension-unique-id';
 import { StarterKit } from '@tiptap/starter-kit';
 
+import { SlotChartNode } from './chart-node.js';
+
 export const liveDocField = 'default';
 
-export function liveDocExtensions(ids: Partial<typeof UniqueID.options> = {}) {
+export function liveDocExtensions(
+  ids: Partial<typeof UniqueID.options> = {},
+  chart = SlotChartNode,
+) {
   return [
     StarterKit.configure({ undoRedo: false }),
     TableKit,
     Image,
+    chart,
     UniqueID.configure({ ...ids, types: 'all' }),
   ];
 }

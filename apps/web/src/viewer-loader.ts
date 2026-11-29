@@ -105,25 +105,25 @@ export async function loadViewerPayload(
   if (isFolderShareResolution(resolution)) {
     const liveType = resolution.artifact.liveType;
     const sealed = resolution.target.mode === 'pinned' || revisionId !== undefined;
-    if (liveType === 'data' && resolution.target.mode === 'pinned') {
-      return { kind: 'live', resolution, authority, liveType };
-    }
-    if (liveType !== undefined && (!sealed || liveType === 'doc' || liveType === 'slides')) {
-      const snapshot: unknown = sealed
-        ? JSON.parse(
-            new TextDecoder().decode(
-              await loadViewerFolderEntryBytes(resolution, authority, 'content.json', signal),
-            ),
-          )
-        : undefined;
-      if (sealed && (typeof snapshot !== 'object' || snapshot === null || Array.isArray(snapshot)))
+    if (liveType !== undefined) {
+      if (!sealed || liveType === 'data')
+        return { kind: 'live', resolution, authority, liveType, sealed };
+      const content: unknown = JSON.parse(
+        new TextDecoder().decode(
+          await loadViewerFolderEntryBytes(resolution, authority, 'content.json', signal),
+        ),
+      );
+      const snapshot =
+        liveType === 'board' && Array.isArray(content) ? { records: content } : content;
+      if (typeof snapshot !== 'object' || snapshot === null || Array.isArray(snapshot))
         throw new PublicShareUnavailableError();
       return {
         kind: 'live',
         resolution,
         authority,
         liveType,
-        ...(snapshot === undefined ? {} : { snapshot: snapshot as Record<string, unknown> }),
+        sealed,
+        snapshot: snapshot as Record<string, unknown>,
       };
     }
     // Begin the first tree page while the viewer UI chunk and renderer config load.

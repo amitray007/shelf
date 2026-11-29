@@ -189,7 +189,7 @@ export function registerDataSlotRoutes(
     const repository = repositories();
     const { artifactId } = share.artifact;
     const liveType = (await repository.getSettings(artifactId))?.liveType;
-    if (liveType !== 'data' && liveType !== 'slides')
+    if (liveType !== 'data' && liveType !== 'slides' && liveType !== 'doc')
       throw new ShareNotFoundError();
     // Share visitors may read the current payload, or the exact payload sealed into their pin.
     if (share.target.mode === 'pinned') {
@@ -226,7 +226,7 @@ export function registerDataSlotRoutes(
       const { id, slot } = request.params;
       const repository = repositories();
       const liveType = (await repository.getSettings(id))?.liveType;
-      if (liveType !== 'data' && liveType !== 'slides')
+      if (liveType !== 'data' && liveType !== 'slides' && liveType !== 'doc')
         throw new ArtifactNotFoundError();
       return workingSlot(repository, dependencies, id, slot, request.query, signal);
     },

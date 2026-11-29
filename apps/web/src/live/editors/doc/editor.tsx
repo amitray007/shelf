@@ -1,8 +1,9 @@
 import type { HocuspocusProvider } from '@hocuspocus/provider';
 import { liveDocExtensions, liveDocField } from '@shelf/core/live/doc';
+import { slideChartSlots } from '@shelf/core/live/slides';
 import { Collaboration, isChangeOrigin } from '@tiptap/extension-collaboration';
 import { CollaborationCaret } from '@tiptap/extension-collaboration-caret';
-import { EditorContent, useEditor } from '@tiptap/react';
+import { EditorContent, useEditor, useEditorState } from '@tiptap/react';
 import {
   type CSSProperties,
   useEffect,
@@ -17,6 +18,8 @@ import { editorTypography, readShelfDesignTokens } from '../../../design/tokens.
 import { editor as placeholder } from '../../placeholder-editor.js';
 import { connectLiveYjs } from '../../connection/yjs.js';
 import type { LiveEditorModule, LiveEditorProps, LiveSyncState } from '../../editor-module.js';
+import { useSealedSlotSource } from '../data/slot-data.js';
+import { SlideChartExtension, SlideSlots, useSlideSlots } from '../slides/chart.js';
 import { renderLiveCaret } from './caret.js';
 import { DocToolbar } from './toolbar.js';
 import './editor.css';
@@ -25,7 +28,11 @@ function DocSurface({
   provider,
   editable,
   author,
+  artifactId,
+  source,
 }: {
+  artifactId: string;
+  source: LiveEditorProps['sync'];
   provider: HocuspocusProvider;
   editable: boolean;
   author: boolean;
@@ -43,10 +50,13 @@ function DocSurface({
       },
     },
     extensions: [
-      ...liveDocExtensions({
-        updateDocument: author,
-        filterTransaction: (transaction) => !isChangeOrigin(transaction),
-      }),
+      ...liveDocExtensions(
+        {
+          updateDocument: author,
+          filterTransaction: (transaction) => !isChangeOrigin(transaction),
+        },
+        SlideChartExtension,
+      ),
       Collaboration.configure({ document: provider.document, field: liveDocField }),
       ...(author
         ? [
@@ -74,21 +84,30 @@ function DocSurface({
     }
   }, [author, editable, editor]);
 
+  const document = useEditorState({
+    editor,
+    equalityFn: Object.is,
+    selector: ({ editor: current }) => current?.state.doc,
+  });
+  const names = useMemo(() => slideChartSlots(document?.toJSON().content ?? []), [document]);
+  const slots = useSlideSlots(source, artifactId, names, provider);
   const typography = useMemo(() => editorTypography(readShelfDesignTokens()), []);
   return (
     <>
       {editable && editor && <DocToolbar editor={editor} measure={setToolbarHeight} />}
       {!editable && author && <div aria-hidden style={{ blockSize: toolbarHeight }} />}
-      <EditorContent
-        editor={editor}
-        className="doc-body"
-        style={
-          {
-            '--doc-font': typography.fontFamily,
-            '--doc-font-size': `${typography.body.fontSize}px`,
-          } as CSSProperties
-        }
-      />
+      <SlideSlots.Provider value={slots}>
+        <EditorContent
+          editor={editor}
+          className="doc-body"
+          style={
+            {
+              '--doc-font': typography.fontFamily,
+              '--doc-font-size': `${typography.body.fontSize}px`,
+            } as CSSProperties
+          }
+        />
+      </SlideSlots.Provider>
     </>
   );
 }
@@ -144,6 +163,8 @@ function ConnectedDoc({ artifactId, permission, sync, onSync }: LiveEditorProps)
       <DocSurface
         key={room.provider.document.clientID}
         provider={room.provider}
+        artifactId={artifactId}
+        source={sync}
         author={room.author}
         editable={state?.connection === 'connected' && state.permission === 'edit'}
       />
@@ -151,7 +172,20 @@ function ConnectedDoc({ artifactId, permission, sync, onSync }: LiveEditorProps)
   );
 }
 
-function SealedDoc({ snapshot }: Required<Pick<LiveEditorProps, 'snapshot'>>) {
+function SealedDoc({
+  snapshot,
+  artifactId,
+  sealedSource,
+}: Required<Pick<LiveEditorProps, 'snapshot'>> & {
+  artifactId: string;
+  sealedSource: LiveEditorProps['sealedSource'];
+}) {
+  const source = useSealedSlotSource(sealedSource);
+  const names = useMemo(
+    () => slideChartSlots(Array.isArray(snapshot.content) ? snapshot.content : []),
+    [snapshot],
+  );
+  const slots = useSlideSlots(source, artifactId, names, null);
   const editor = useEditor(
     {
       content: snapshot,
@@ -160,11 +194,15 @@ function SealedDoc({ snapshot }: Required<Pick<LiveEditorProps, 'snapshot'>>) {
       editorProps: {
         attributes: { class: 'doc-content', role: 'document', 'aria-label': 'Document' },
       },
-      extensions: liveDocExtensions({ updateDocument: false }),
+      extensions: liveDocExtensions({ updateDocument: false }, SlideChartExtension),
     },
     [snapshot],
   );
-  return <EditorContent editor={editor} className="doc-body" />;
+  return (
+    <SlideSlots.Provider value={slots}>
+      <EditorContent editor={editor} className="doc-body" />
+    </SlideSlots.Provider>
+  );
 }
 
 export const editor: LiveEditorModule = {
@@ -179,7 +217,11 @@ export const editor: LiveEditorModule = {
         next.snapshot === undefined ? (
           <ConnectedDoc {...next} />
         ) : (
-          <SealedDoc snapshot={next.snapshot} />
+          <SealedDoc
+            artifactId={next.artifactId}
+            snapshot={next.snapshot}
+            sealedSource={next.sealedSource}
+          />
         ),
       );
     update(props);
