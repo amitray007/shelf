@@ -58,12 +58,13 @@ test('opens the dashboard live artifact route from live metadata', async ({ page
       json: { artifactId, workspaceId, name: 'Forecast', kind: 'live', liveType: 'sheet' },
     }),
   );
+  await page.route('**/api/v1/live/tickets', (route) => route.fulfill({ status: 503 }));
   await page.goto(`/app/w/${workspaceId}/artifacts/${artifactId}/live`);
   await expect(page.getByRole('heading', { name: 'Forecast' })).toBeVisible();
   await expect(page.getByRole('status', { name: 'Connection and save status' })).toHaveText(
     'Offline',
   );
-  await expect(page.getByText('Preview unavailable')).toBeVisible();
+  await expect(page.getByText('Sheet unavailable while offline.')).toBeVisible();
 });
 
 interface Chunk {
@@ -89,9 +90,22 @@ test('keeps the live shell and editor outside the initial and file/folder entry 
   );
   const manifest = JSON.parse(source) as Record<string, Chunk>;
   const shell = 'src/live/live-route.tsx';
-  const editor = 'src/live/placeholder-editor.tsx';
+  const editors = [
+    'src/live/editors/slides/entry.ts',
+    'src/live/editors/sheet/editor.tsx',
+    'src/live/editors/data/editor.tsx',
+    'src/live/editors/board/editor.tsx',
+  ];
   expect(manifest['index.html']?.dynamicImports).toContain(shell);
-  expect(manifest[shell]?.dynamicImports).toContain(editor);
+  const initialImports = staticImports(manifest, 'index.html');
+  const shellImports = staticImports(manifest, shell);
+  const shellDynamicImports = [...shellImports]
+    .filter((key) => !initialImports.has(key))
+    .flatMap((key) => manifest[key]?.dynamicImports ?? []);
+  for (const editor of editors) {
+    expect(shellDynamicImports).toContain(editor);
+    expect(shellImports.has(editor)).toBe(false);
+  }
   for (const entry of [
     'index.html',
     'src/viewer-page.tsx',
@@ -101,7 +115,6 @@ test('keeps the live shell and editor outside the initial and file/folder entry 
     expect(manifest[entry]).toBeDefined();
     const included = staticImports(manifest, entry);
     expect(included.has(shell)).toBe(false);
-    expect(included.has(editor)).toBe(false);
+    for (const editor of editors) expect(included.has(editor)).toBe(false);
   }
-  expect(staticImports(manifest, shell).has(editor)).toBe(false);
 });
