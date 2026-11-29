@@ -34,6 +34,7 @@ import { liveRevocationsFor } from './revocations.js';
 export interface LiveRoutesOptions {
   origin: string;
   admissions?: LiveAdmissions;
+  drain?: () => Promise<void>;
   engines: LiveEngine;
   artifacts: LiveArtifactAccessReader;
   preAuthConnectionLimit?: number;
@@ -104,6 +105,7 @@ export async function registerLiveRoutes(
     tickets,
     policy,
     revocations: liveRevocationsFor(app),
+    ...(options.drain === undefined ? {} : { drain: options.drain }),
     now,
   });
 

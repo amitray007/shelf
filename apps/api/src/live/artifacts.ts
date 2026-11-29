@@ -61,6 +61,7 @@ export interface LiveArtifactPersistence {
 export interface LiveArtifactHttpOptions {
   persistence: LiveArtifactPersistence;
   restore?: LiveRestoreService;
+  onEditModeChanged?: (artifactId: string) => void;
   checkpoint?: (input: LiveEpoch) => Promise<string | null>;
   boardEnabled?: boolean;
   sheetsEnabled?: boolean;
@@ -225,8 +226,11 @@ export function registerLiveArtifactRoutes(
           return true;
         },
       );
-      if (changed && editMode === 'locked')
-        liveRevocationsFor(app).publish({ kind: 'locked', id: artifactId });
+      if (changed) {
+        options?.onEditModeChanged?.(artifactId);
+        if (editMode === 'locked')
+          liveRevocationsFor(app).publish({ kind: 'locked', id: artifactId });
+      }
       return { ...version(artifactId), editMode };
     },
   );

@@ -12,7 +12,6 @@ import {
   createLiveSealer,
   type LiveGroupingOptions,
   type LiveInitialSeal,
-  type LiveRepositories,
 } from '@shelf/core';
 import { acquireLiveAdmissionLease, type ShelfPostgresDatabase } from '@shelf/postgres';
 import type { FastifyInstance } from 'fastify';
@@ -226,22 +225,8 @@ export async function createShelfServer(
       onError: reportError,
       ...(live?.grouping === undefined ? {} : { options: live.grouping }),
     });
-    const liveWrites = new Set<Promise<unknown>>();
-    const journal: LiveRepositories = {
-      ...repositories,
-      async transaction(artifactId, work, options) {
-        if (!admissions.accepting) throw new Error('Shelf live writes are draining.');
-        const pending = repositories.transaction(artifactId, work, options);
-        liveWrites.add(pending);
-        try {
-          return await pending;
-        } finally {
-          liveWrites.delete(pending);
-        }
-      },
-    };
     const yjs = createYjsEngine({
-      repositories: journal,
+      repositories,
       updates: grouping,
       recordUpdate: grouping.recordUpdate,
       reportError,
@@ -259,6 +244,7 @@ export async function createShelfServer(
       live: {
         ...live,
         admissions,
+        drain: yjs.drain,
         origin: new URL(config.auth.baseUrl).origin,
         engines,
         artifacts:
@@ -272,6 +258,7 @@ export async function createShelfServer(
       liveArtifacts: {
         persistence: persistence.liveArtifacts,
         restore,
+        onEditModeChanged: yjs.lockChanged,
         checkpoint: grouping.checkpoint,
         boardEnabled: config.boardEnabled ?? false,
         sheetsEnabled: config.sheetsEnabled ?? false,
@@ -342,7 +329,6 @@ export async function createShelfServer(
         readiness.markStopping();
         grouping.close();
         try {
-          await Promise.allSettled(liveWrites);
           await closeServer(readiness, shelfApp, shelfHumanAuth, persistence, [
             abuseCleanup,
             retentionCleanup,

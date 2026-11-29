@@ -18,6 +18,7 @@ export interface LiveAdmissions {
 
 interface GatewayOptions {
   admissions?: LiveAdmissions;
+  drain?: () => Promise<void>;
   origin: string;
   preAuthConnectionLimit: number;
   engines: LiveEngine;
@@ -30,6 +31,7 @@ interface GatewayOptions {
 interface Peer {
   claims?: LiveTicketClaims;
   recheck(): void;
+  pause(): void;
   disconnect(): void;
 }
 
@@ -66,14 +68,24 @@ export async function registerLiveGateway(
     }
   });
 
+  async function preClose(): Promise<void> {
+    if (options.admissions !== undefined) options.admissions.accepting = false;
+    unsubscribe();
+    for (const peer of peers) peer.pause();
+    try {
+      await options.drain?.();
+    } finally {
+      for (const peer of peers) peer.disconnect();
+      await new Promise<void>((resolve, reject) => {
+        app.websocketServer.close((error) => (error === undefined ? resolve() : reject(error)));
+      });
+    }
+    await options.drain?.();
+  }
+
   await app.register(websocket, {
     options: { maxPayload: 1024 * 1024, perMessageDeflate: false },
-    preClose(done) {
-      if (options.admissions !== undefined) options.admissions.accepting = false;
-      unsubscribe();
-      for (const peer of peers) peer.disconnect();
-      app.websocketServer.close(done);
-    },
+    preClose,
   });
 
   function attach(socket: WebSocket): void {
@@ -93,6 +105,7 @@ export async function registerLiveGateway(
     const abort = new AbortController();
     const peer: Peer = {
       disconnect,
+      pause: () => socket.pause(),
       recheck() {
         authorityVersion += 1;
         void recheck();
@@ -177,7 +190,7 @@ export async function registerLiveGateway(
       peer.claims = claims;
       const access = await authorizeCurrent(claims);
       if (abort.signal.aborted) return;
-      if (access?.epoch !== claims.epoch) {
+      if (options.admissions?.accepting === false || access?.epoch !== claims.epoch) {
         disconnect();
         return;
       }
