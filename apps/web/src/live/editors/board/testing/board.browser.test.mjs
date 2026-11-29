@@ -287,6 +287,18 @@ describeBrowser('Live board canvas on PostgreSQL', () => {
       await browserExpect(presence(visitor)).toContainText('owner');
       await browserExpect(presence(visitor)).toContainText('collaborator');
 
+      await first.mouse.move(420, 320);
+      await second.mouse.move(560, 320);
+      const humanTag = (page, name) => page.locator('.tl-nametag').filter({ hasText: name });
+      await browserExpect(humanTag(first, 'collaborator')).toHaveAttribute(
+        'style',
+        /background-color: var\(--warning\)/,
+      );
+      await browserExpect(humanTag(second, 'owner')).toHaveAttribute(
+        'style',
+        /background-color: var\(--action-ink\)/,
+      );
+
       let edit;
       try {
         edit = board.applyBoardOperations({
