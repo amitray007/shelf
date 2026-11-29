@@ -25,6 +25,7 @@ import { createBoardEngine } from './live/engines/tldraw/index.js';
 import { createBoardContentAdapter } from './live/content/board.js';
 import { createLiveContentRegistry } from './live/content/registry.js';
 import { createDocAdapter } from './live/edits/doc-adapter.js';
+import { createSlidesAdapter } from './live/slides/adapter.js';
 import { createYjsEngine } from './live/engines/yjs/index.js';
 import { liveSnapshotSource } from './live/snapshot.js';
 import { liveRevocationsFor } from './live/revocations.js';
@@ -247,21 +248,20 @@ export async function createShelfServer(
     );
     const origin = new URL(config.auth.baseUrl).origin;
     const content = createLiveContentRegistry();
-    content.register(
-      'doc',
-      createDocAdapter({
-        repositories,
-        runAgentSession: yjs.runAgentSession,
-        origin,
-        loopbackUrl() {
-          const address = app?.server.address();
-          if (address === undefined || address === null || typeof address === 'string')
-            throw new Error('The live gateway is unavailable.');
-          const host = address.family === 'IPv6' ? '[::1]' : '127.0.0.1';
-          return `ws://${host}:${address.port}/api/v1/live/connect`;
-        },
-      }),
-    );
+    const agentOptions = {
+      repositories,
+      runAgentSession: yjs.runAgentSession,
+      origin,
+      loopbackUrl() {
+        const address = app?.server.address();
+        if (address === undefined || address === null || typeof address === 'string')
+          throw new Error('The live gateway is unavailable.');
+        const host = address.family === 'IPv6' ? '[::1]' : '127.0.0.1';
+        return `ws://${host}:${address.port}/api/v1/live/connect`;
+      },
+    };
+    content.register('doc', createDocAdapter(agentOptions));
+    content.register('slides', createSlidesAdapter(agentOptions));
     if (board !== undefined) content.register('board', createBoardContentAdapter(repositories));
     const restore = createLiveRestoreService({
       repositories,
