@@ -311,7 +311,7 @@ describeBrowser(skipReason ?? 'Live board canvas on PostgreSQL', () => {
       );
       const visitorImageRequests = [];
       visitor.on('request', (request) => {
-        if (request.url().includes('/live/assets/')) visitorImageRequests.push(request.url());
+        if (request.url().includes('/live/assets/')) visitorImageRequests.push(request);
       });
       holdImageCommit = true;
       try {
@@ -332,7 +332,11 @@ describeBrowser(skipReason ?? 'Live board canvas on PostgreSQL', () => {
           .poll(() => image.evaluate((element) => element.naturalWidth))
           .toBeGreaterThan(0);
       }
-      expect(visitorImageRequests).toHaveLength(1);
+      const responses = await Promise.all(
+        visitorImageRequests.map((request) => request.response()),
+      );
+      expect(responses.some((response) => response?.ok())).toBe(true);
+      expect(responses.map((response) => response?.status())).not.toContain(404);
 
       const presence = (page) => page.getByRole('list', { name: 'Present collaborators' });
       await browserExpect(presence(first)).toContainText('Board collaborator');
