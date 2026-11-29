@@ -1,0 +1,87 @@
+:root {
+  font-family: "Instrument Sans", system-ui, sans-serif;
+  color: #24282a;
+  background: #f5f5f2;
+}
+body { margin: 0; }
+main { max-width: 840px; padding: 0 32px; margin: auto; }
+header, .title-row {
+  display: flex;
+  flex-wrap: wrap;
+  align-items: center;
+  justify-content: space-between;
+  gap: 12px;
+}
+header {
+  padding: 23px 0;
+  color: #525650;
+  font-size: 14px;
+  font-weight: 650;
+}
+.viewer { display: flex; align-items: center; gap: 8px; }
+.viewer i { border-radius: 50%; width: 8px; height: 8px; }
+section {
+  background: #fff;
+  border: 1px solid #d9ddd6;
+  border-radius: 14px;
+  padding: 36px;
+}
+h1 { margin: 0; font-size: 38px; letter-spacing: -.04em; }
+button {
+  font: inherit;
+  font-size: 14px;
+  font-weight: 650;
+  color: #3d2c66;
+  background: #f2edf9;
+  border: 1px solid #e1d7ee;
+  border-radius: 8px;
+  padding: 9px 13px;
+  cursor: pointer;
+}
+button:disabled { opacity: .55; cursor: wait; }
+.tiptap { padding: 15px 0; min-height: 220px; line-height: 2.25; }
+.tiptap:focus-visible { outline: 2px solid #8972b3; outline-offset: 3px; }
+.tiptap > * { margin: 1.6em 0; }
+.caret {
+  position: relative;
+  pointer-events: none;
+  border-left: 2px solid var(--caret-color);
+  margin: 0 -1px;
+}
+.caret-label {
+  position: absolute;
+  z-index: 1;
+  top: -20px;
+  left: -2px;
+  display: inline-flex;
+  gap: 6px;
+  align-items: center;
+  white-space: nowrap;
+  padding: 2px 6px;
+  border-radius: 4px 4px 4px 0;
+  color: #fff;
+  background: var(--caret-color);
+  font: 600 12px/17px system-ui, sans-serif;
+}
+.caret-agent .caret-label { border-radius: 9px 9px 9px 0; }
+.caret-status { border-left: 1px solid #ffffff88; padding-left: 6px; }
+
+.caret-robot {
+  position: relative;
+  box-sizing: border-box;
+  width: 12px;
+  height: 9px;
+  border: 1px solid currentColor;
+  border-radius: 2px;
+  background:
+    radial-gradient(circle, currentColor 1px, transparent 1px) 2px 2px / 2px 2px no-repeat,
+    radial-gradient(circle, currentColor 1px, transparent 1px) 6px 2px / 2px 2px no-repeat;
+}
+.caret-robot::before {
+  position: absolute;
+  inset: -4px auto auto 4px;
+  width: 2px;
+  height: 3px;
+  background: currentColor;
+  content: "";
+}
