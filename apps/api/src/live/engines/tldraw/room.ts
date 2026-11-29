@@ -16,6 +16,7 @@ import type { TLRecord } from '@tldraw/tlschema';
 import type { WebSocket } from 'ws';
 
 import type { LiveFirstMessage } from '../../engines.js';
+import { createFrameBudget } from '../frame-budget.js';
 import type { BoardAgentCursor } from './agent-presence.js';
 import { boardConflict, stageOperations } from './operations.js';
 import {
@@ -65,6 +66,7 @@ type OpenAgentCursor = () => Promise<BoardAgentCursor>;
 
 interface DirtySnapshot {
   actorId: string;
+  requiresOpen: boolean;
   since: number;
   at: Date;
   state: Uint8Array;
@@ -150,19 +152,36 @@ export class BoardRoom {
       objectAccess: peer.writable ? 'write' : 'read',
     });
     const assembler = new JsonChunkAssembler();
+    const budget = createFrameBudget();
+    let pendingBytes = 0;
+    let pendingFrames = 0;
     const receive = (data: LiveFirstMessage['data'], binary: boolean) => {
-      if (binary || signal.aborted || this.#closed) {
+      if (binary || signal.aborted || this.#closed || socket.readyState !== socket.OPEN) {
         socket.terminate();
         return;
       }
+      const bytes = Buffer.isBuffer(data)
+        ? data
+        : Array.isArray(data)
+          ? Buffer.concat(data)
+          : Buffer.from(data);
+      if (!budget.accept(bytes.byteLength)) {
+        socket.terminate();
+        return;
+      }
+      pendingBytes += bytes.byteLength;
+      pendingFrames += 1;
       let assembled: ReturnType<JsonChunkAssembler['handleMessage']>;
       try {
-        assembled = assembler.handleMessage(data.toString());
+        assembled = assembler.handleMessage(bytes.toString());
       } catch {
         socket.terminate();
         return;
       }
       if (assembled === null) return;
+      budget.release(pendingBytes, pendingFrames);
+      pendingBytes = 0;
+      pendingFrames = 0;
       if ('error' in assembled || assembled.data === null || typeof assembled.data !== 'object') {
         socket.terminate();
         return;
@@ -181,7 +200,7 @@ export class BoardRoom {
       this.#room.handleSocketMessage(sessionId, JSON.stringify(assembled.data), transport);
       if (peer.actorId !== undefined && this.#storage.getClock() !== previous) {
         try {
-          this.#queueSnapshot(peer.actorId);
+          this.#queueSnapshot(peer.actorId, peer.requiresOpen === true);
         } catch (error) {
           this.#fail(error, peer.actorId);
         }
@@ -224,16 +243,18 @@ export class BoardRoom {
     return { artifactId: this.#artifactId, epoch: this.epoch };
   }
 
-  #queueSnapshot(actorId: string): void {
+  #queueSnapshot(actorId: string, requiresOpen: boolean): void {
     const last = this.#pending.at(-1);
+    const coalesce = last?.actorId === actorId && last.requiresOpen === requiresOpen;
     const snapshot = {
       actorId,
-      since: last?.actorId === actorId ? last.since : performance.now(),
+      requiresOpen,
+      since: coalesce ? last.since : performance.now(),
       at: this.#dependencies.now(),
       state: encodeBoardSnapshot(this.#storage.getSnapshot()),
       clock: this.#storage.getClock(),
     };
-    if (last?.actorId === actorId) this.#pending[this.#pending.length - 1] = snapshot;
+    if (coalesce) this.#pending[this.#pending.length - 1] = snapshot;
     else this.#pending.push(snapshot);
     this.#armDeadline();
     this.#saveTimer ??= setTimeout(() => {
@@ -276,6 +297,17 @@ export class BoardRoom {
     repositories: LiveRepositories,
     snapshot: DirtySnapshot,
   ): Promise<CommittedLiveUpdate> {
+    if (
+      snapshot.requiresOpen &&
+      (await repositories.getSettings(this.#artifactId))?.editMode !== 'open'
+    )
+      throw new ShelfCoreError(
+        'LIVE_ARTIFACT_LOCKED',
+        'The board no longer permits browser edits.',
+        {
+          retryable: false,
+        },
+      );
     const assets = boardSnapshotAssets(decodeBoardSnapshot(snapshot.state), this.#artifactId);
     assertLiveSnapshotLimits(snapshot.state.byteLength, assets.length);
     for (const path of assets) {
@@ -447,6 +479,7 @@ export class BoardRoom {
           const state = encodeBoardSnapshot(staging.getSnapshot());
           update = await this.#commit(repositories, {
             actorId,
+            requiresOpen: input.authority.kind === 'human-session',
             at: this.#dependencies.now(),
             state,
             clock: documentClock,

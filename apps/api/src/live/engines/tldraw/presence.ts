@@ -5,6 +5,7 @@ import { createUserId, type TLUser } from '@tldraw/tlschema';
 export interface BoardPeer {
   actorId?: string;
   writable: boolean;
+  requiresOpen?: boolean;
   agent?: LiveAgentClaim;
 }
 
@@ -18,7 +19,11 @@ export function boardPeer(claims: LiveTicketClaims): BoardPeer {
     return { actorId: authority.actorId, writable: false, agent: claims.agent };
   }
   return claims.permission === 'edit' && 'actorId' in authority
-    ? { actorId: authority.actorId, writable: true }
+    ? {
+        actorId: authority.actorId,
+        writable: true,
+        requiresOpen: authority.kind === 'human-session',
+      }
     : { writable: false };
 }
 

@@ -8,6 +8,7 @@ import { promisify } from 'node:util';
 import { HocuspocusProviderWebsocket } from '@hocuspocus/provider';
 import { createPostgresDatabase, createPostgresLiveRepositories } from '@shelf/postgres';
 import { sheetCellId, sheetModel } from '@shelf/core/live/sheets';
+import { LocalContentStorage } from '@shelf/storage';
 import { JsonChunkAssembler, TLSyncErrorCloseEventCode } from '@tldraw/sync-core';
 import { Pool } from 'pg';
 import { expect, it, vi } from 'vitest';
@@ -73,6 +74,37 @@ function addParagraph(document: Y.Doc, value: string) {
   text.insert(0, value);
   paragraph.insert(0, [text]);
   document.getXmlFragment('default').push([paragraph]);
+}
+
+async function fetchStreamingRows(url: string, rows: object[]) {
+  const byteCount = Buffer.byteLength(JSON.stringify(rows));
+  const pause = Promise.withResolvers<undefined>();
+  const read = LocalContentStorage.prototype.read;
+  let paused = false;
+  const storage = vi
+    .spyOn(LocalContentStorage.prototype, 'read')
+    .mockImplementation(async function (this: LocalContentStorage, content, options) {
+      const bytes = await read.call(this, content, options);
+      if (content.byteCount !== byteCount || options.signal === undefined) return bytes;
+      return (async function* () {
+        for await (const chunk of bytes) {
+          paused = true;
+          yield chunk;
+          await pause.promise;
+        }
+      })();
+    });
+  try {
+    const response = await fetch(url, {
+      headers: { 'accept-encoding': 'identity' },
+      signal: AbortSignal.timeout(3_000),
+    });
+    await vi.waitFor(() => expect(paused).toBe(true));
+    return response;
+  } finally {
+    pause.resolve(undefined);
+    storage.mockRestore();
+  }
 }
 
 it.skipIf(adminUrl === undefined)(
@@ -387,14 +419,15 @@ it.skipIf(adminUrl === undefined)(
         slots,
         JSON.stringify([{ slotName: 'revenue', mode: 'replace', schema: { type: 'object' } }]),
       );
-      await writeFile(rows, JSON.stringify([{ cents: 123 }]));
-      const data = await create('data', '--slots', slots);
+      const storedRows = [{ cents: 123, label: 'x'.repeat(270_000) }, { cents: 456 }];
+      await writeFile(rows, JSON.stringify(storedRows));
+      const data = String((await create('data', '--slots', slots)).artifactId);
       expect(
         await cli([
           'live',
           'push',
           '--artifact',
-          String(data.artifactId),
+          data,
           '--slot',
           'revenue',
           '--file',
@@ -402,7 +435,82 @@ it.skipIf(adminUrl === undefined)(
           '--idempotency-key',
           'push-revenue',
         ]),
-      ).toMatchObject({ version: 1, rowCount: 1 });
+      ).toMatchObject({ version: 1, rowCount: 2 });
+      const shareData = async (key: string, accessType: string, target: object) => {
+        const response = await fetch(
+          `${baseUrl}/api/v1/workspaces/workspace-main/artifacts/${data}/shares`,
+          {
+            method: 'POST',
+            headers: { ...auth, 'content-type': 'application/json', 'idempotency-key': key },
+            body: JSON.stringify({ accessType, target }),
+          },
+        );
+        expect(response.status).toBe(201);
+        return (await response.json()) as { publicCode: string; shareId: string; url: string };
+      };
+      const latest = await shareData('data-latest-public', 'public', { mode: 'latest' });
+      const protectedLatest = await shareData('data-latest-protected', 'protected', {
+        mode: 'latest',
+      });
+      const protectedBase = `${baseUrl}/api/v1/public/shares/${protectedLatest.shareId}`;
+      const session = await fetch(`${protectedBase}/sessions`, {
+        method: 'POST',
+        headers: { 'content-type': 'application/json' },
+        body: JSON.stringify({
+          sessionId: '11111111-1111-4111-8111-111111111111',
+          secret: new URL(protectedLatest.url, baseUrl).hash.slice(1),
+        }),
+      });
+      expect(session.ok).toBe(true);
+      const cookie = session.headers.getSetCookie()[0]?.split(';')[0] ?? '';
+      const publicBase = (code: string) =>
+        `${baseUrl}/api/v1/public/shares/by-selector/${code}/live`;
+      const publicSlot = `${publicBase(latest.publicCode)}/slots/revenue`;
+      const protectedSlot = () =>
+        fetch(`${protectedBase}/live/slots/revenue`, { headers: { cookie } });
+      expect((await fetch(publicSlot)).status).toBe(404);
+      expect((await protectedSlot()).status).toBe(404);
+      expect(await (await get(`${data}/slots/revenue`)).json()).toMatchObject({ rows: storedRows });
+      const editData = (idempotencyKey: string, operations: object[]) =>
+        post(`/${data}/edits`, {
+          liveType: 'data',
+          idempotencyKey,
+          operations,
+        });
+      const tile = { type: 'text', title: 'Revenue', text: 'Revenue data', slot: 'revenue' };
+      expect(
+        (await editData('data-reference', [{ op: 'upsertTile', tileId: 'revenue', tile }])).ok,
+      ).toBe(true);
+      const current = await fetchStreamingRows(publicSlot, storedRows);
+      expect(current.status).toBe(200);
+      expect(await current.json()).toMatchObject({ version: 1, fields: [], rows: storedRows });
+      expect(await (await protectedSlot()).json()).toMatchObject({ rows: storedRows });
+      const etag = current.headers.get('etag');
+      expect(etag).toBeTruthy();
+      const conditional = () => fetch(publicSlot, { headers: { 'if-none-match': etag ?? '' } });
+      expect((await conditional()).status).toBe(304);
+      const checkpoint = await cli(['live', 'checkpoint', '--artifact', data]);
+      const pin = await shareData('data-pinned-public', 'public', {
+        mode: 'pinned',
+        revisionId: checkpoint.revisionId ?? (await history(data))[0]?.revisionId,
+      });
+      const pinnedBase = publicBase(pin.publicCode);
+      expect(await (await fetch(`${pinnedBase}/data`)).json()).toMatchObject({
+        tiles: { revenue: tile },
+      });
+      const pinned = await fetchStreamingRows(`${pinnedBase}/slots/revenue`, storedRows);
+      expect(await pinned.json()).toMatchObject({
+        version: 1,
+        fields: ['cents', 'label'],
+        rows: storedRows,
+      });
+      expect(
+        (await editData('data-unreference', [{ op: 'deleteTile', tileId: 'revenue' }])).ok,
+      ).toBe(true);
+      expect((await conditional()).status).toBe(404);
+      expect((await protectedSlot()).status).toBe(404);
+      expect((await get(`${data}/slots/revenue`)).status).toBe(200);
+      await cli(['live', 'checkpoint', '--artifact', data]);
 
       const boardId = String((await create('board')).artifactId);
       expect(JSON.parse((await exportFile(boardId, 'tldr')).toString())).toMatchObject({

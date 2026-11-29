@@ -1,9 +1,42 @@
 import { createHash } from 'node:crypto';
 import { LIVE_LIMITS, type LiveSlotRow, type LiveSlotSetRequest } from '@shelf/contracts';
-import { ShelfCoreError, type ContentStore } from '@shelf/core';
-import { Ajv } from 'ajv';
+import {
+  ShelfCoreError,
+  type ContentStore,
+  type ContentReader,
+  type LiveSlotVersion,
+  type SealedContent,
+} from '@shelf/core';
+import { Ajv, type ValidateFunction } from 'ajv';
 
 const schemaValidator = new Ajv({ addUsedSchema: false, ownProperties: true });
+const MAX_CACHED_SCHEMAS = 128;
+const MAX_SCHEMA_NODES = 512;
+const MAX_SCHEMA_DEPTH = 16;
+const compiledSchemas = new Map<string, ValidateFunction>();
+const slotSchemaKeywords = new Set([
+  'type',
+  'title',
+  'description',
+  'default',
+  'properties',
+  'required',
+  'additionalProperties',
+  'minProperties',
+  'maxProperties',
+  'items',
+  'minItems',
+  'maxItems',
+  'minLength',
+  'maxLength',
+  'minimum',
+  'maximum',
+  'exclusiveMinimum',
+  'exclusiveMaximum',
+  'multipleOf',
+  'enum',
+  'const',
+]);
 export const MAX_SLOT_BYTES = LIVE_LIMITS.stateBytes;
 
 export function invalidSlot(message: string, field: string, reason: string): ShelfCoreError {
@@ -13,15 +46,47 @@ export function invalidSlot(message: string, field: string, reason: string): She
   });
 }
 
+function checkSlotSchema(schema: Record<string, unknown>): void {
+  let nodes = 0;
+  function visit(node: unknown, depth: number): void {
+    if (++nodes > MAX_SCHEMA_NODES || depth > MAX_SCHEMA_DEPTH)
+      throw new Error('Slot schema is too complex.');
+    if (typeof node === 'boolean') return;
+    if (node === null || typeof node !== 'object' || Array.isArray(node))
+      throw new Error('Expected a slot subschema.');
+    for (const [keyword, value] of Object.entries(node)) {
+      if (!slotSchemaKeywords.has(keyword)) throw new Error('Unsupported slot schema keyword.');
+      if (keyword === 'properties') {
+        if (value === null || typeof value !== 'object' || Array.isArray(value))
+          throw new Error('Expected slot schema properties.');
+        for (const property of Object.values(value)) visit(property, depth + 1);
+      }
+      if (keyword === 'items' || keyword === 'additionalProperties') visit(value, depth + 1);
+    }
+  }
+  visit(schema, 0);
+}
+
 function compileSlotSchema(schema: Record<string, unknown>) {
   try {
-    const validate = schemaValidator.compile(schema);
-    if ('$async' in validate) throw new Error('Async schemas are unsupported.');
+    const hash = digest(JSON.stringify(schema, sortedJson));
+    const cached = compiledSchemas.get(hash);
+    if (cached !== undefined) return cached;
+    checkSlotSchema(schema);
+    let validate: ValidateFunction;
+    try {
+      validate = schemaValidator.compile(schema);
+    } finally {
+      schemaValidator.removeSchema(schema);
+    }
+    if (compiledSchemas.size >= MAX_CACHED_SCHEMAS) {
+      const oldest = compiledSchemas.keys().next().value;
+      if (oldest !== undefined) compiledSchemas.delete(oldest);
+    }
+    compiledSchemas.set(hash, validate);
     return validate;
   } catch {
     throw invalidSlot('The slot schema is invalid.', 'schema', 'must be a supported JSON Schema');
-  } finally {
-    schemaValidator.removeSchema(schema);
   }
 }
 
@@ -60,6 +125,26 @@ export function slotRequestHash(rows: LiveSlotRow[]): string {
 
 function digest(data: string | Uint8Array): string {
   return `sha256:${createHash('sha256').update(data).digest('hex')}`;
+}
+
+export async function readLiveJson<T>(
+  store: ContentReader,
+  content: SealedContent,
+  signal: AbortSignal,
+): Promise<T> {
+  const chunks: Uint8Array[] = [];
+  for await (const chunk of await store.read(content, { signal })) chunks.push(chunk);
+  return JSON.parse(Buffer.concat(chunks).toString('utf8')) as T;
+}
+
+export function readSlotRows(
+  version: LiveSlotVersion,
+  dependencies: { contentReader: ContentReader },
+  signal: AbortSignal,
+): Promise<LiveSlotRow[]> {
+  return 'inlineRows' in version.payload
+    ? Promise.resolve(version.payload.inlineRows)
+    : readLiveJson(dependencies.contentReader, version.payload, signal);
 }
 
 export async function storeSlotPayload(

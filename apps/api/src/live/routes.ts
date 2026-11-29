@@ -22,7 +22,6 @@ import {
   ShelfCoreError,
 } from '@shelf/core';
 import type { FastifyInstance, FastifyReply, FastifyRequest } from 'fastify';
-import ipaddr from 'ipaddr.js';
 import { Type } from 'typebox';
 
 import type { ShelfAppDependencies } from '../app.js';
@@ -34,6 +33,11 @@ import type { LiveEngine } from './engines.js';
 import { type LiveAdmissions, registerLiveGateway } from './gateway.js';
 import type { readSheetBindings } from './sheets/content.js';
 import { liveRevocationsFor } from './revocations.js';
+import {
+  createLiveRequestLimiter,
+  liveVisitorBucket,
+  rejectLiveRateLimit,
+} from './visitor-limits.js';
 
 export interface LiveRoutesOptions {
   origin: string;
@@ -43,6 +47,7 @@ export interface LiveRoutesOptions {
   artifacts: LiveArtifactAccessReader;
   preAuthConnectionLimit?: number;
   visitorTicketsPerMinute?: number;
+  boardAssetMaxBytes?: number;
   sheetBindings?: (artifactId: string, epoch: number) => ReturnType<typeof readSheetBindings>;
 }
 
@@ -54,35 +59,7 @@ export type MintBoardAgentTicket = (
 ) => Promise<string | undefined>;
 
 const MEMBER_TICKETS_PER_MINUTE = 60;
-const TICKET_WINDOW_MS = 60_000;
-const MAX_LIMITER_KEYS = 4_096;
 const MAX_TICKET_REQUEST_BYTES = 1_024;
-
-function createTicketLimiter(limit: number, now: () => number) {
-  const buckets = new Map<string, number>();
-  let window = -1;
-  return (key: string): boolean => {
-    const currentWindow = Math.floor(now() / TICKET_WINDOW_MS);
-    if (currentWindow !== window) {
-      window = currentWindow;
-      buckets.clear();
-    }
-    const count = buckets.get(key);
-    if (count === undefined && buckets.size >= MAX_LIMITER_KEYS) {
-      const oldest = buckets.keys().next().value;
-      if (oldest !== undefined) buckets.delete(oldest);
-    }
-    if ((count ?? 0) >= limit) return false;
-    buckets.set(key, (count ?? 0) + 1);
-    return true;
-  };
-}
-
-function visitorBucket(ip: string, peer: string | undefined): string {
-  const address = ipaddr.process(ipaddr.isValid(ip) ? ip : (peer ?? '0.0.0.0'));
-  if (address instanceof ipaddr.IPv6) return address.toByteArray().slice(0, 8).join('.');
-  return address.toString();
-}
 
 function validLimit(value: number): boolean {
   return Number.isSafeInteger(value) && value > 0;
@@ -111,8 +88,8 @@ export async function registerLiveRoutes(
     random: () => randomBytes(32).toString('base64url'),
   });
   const policy = createLiveAccessPolicy(dependencies, options.artifacts);
-  const allowVisitor = createTicketLimiter(visitorTicketsPerMinute, now);
-  const allowMember = createTicketLimiter(MEMBER_TICKETS_PER_MINUTE, now);
+  const allowVisitor = createLiveRequestLimiter(visitorTicketsPerMinute, now);
+  const allowMember = createLiveRequestLimiter(MEMBER_TICKETS_PER_MINUTE, now);
 
   await registerLiveGateway(app, {
     origin: options.origin,
@@ -142,7 +119,10 @@ export async function registerLiveRoutes(
       throw new AuthorizationDeniedError();
     }
     const { artifactId, engine, permission } = input;
-    const result = tickets.mint({ artifactId, engine, permission, ...access, authority });
+    const result = tickets.mint(
+      { artifactId, engine, permission, ...access, authority },
+      authority.kind === 'public' ? liveVisitorBucket(request) : undefined,
+    );
     if (result === undefined) {
       throw new ShelfCoreError(
         'SERVICE_UNAVAILABLE',
@@ -156,23 +136,13 @@ export async function registerLiveRoutes(
   }
 
   function limitVisitor(request: FastifyRequest, reply: FastifyReply): boolean {
-    if (allowVisitor(visitorBucket(request.ip, request.raw.socket.remoteAddress))) return true;
-    rejectRateLimit(request, reply);
+    if (allowVisitor(liveVisitorBucket(request))) return true;
+    rejectRateLimit(reply);
     return false;
   }
 
-  function rejectRateLimit(request: FastifyRequest, reply: FastifyReply) {
-    return reply
-      .code(429)
-      .header('Retry-After', '60')
-      .send({
-        error: {
-          code: 'SERVICE_UNAVAILABLE',
-          message: 'Too many live ticket requests.',
-          retryable: true,
-          requestId: request.id,
-        },
-      });
+  function rejectRateLimit(reply: FastifyReply) {
+    return rejectLiveRateLimit(reply, 'Too many live ticket requests.');
   }
 
   const response = {
@@ -195,7 +165,7 @@ export async function registerLiveRoutes(
       void reply.header('Cache-Control', 'no-store');
       const authority = await dependencies.authenticator.authenticateLive?.(request);
       if (authority === undefined) throw new AuthenticationRequiredError();
-      if (!allowMember(liveTicketAuthorityKey(authority))) return rejectRateLimit(request, reply);
+      if (!allowMember(liveTicketAuthorityKey(authority))) return rejectRateLimit(reply);
       return mint(request.body, authority, request, reply);
     },
   );

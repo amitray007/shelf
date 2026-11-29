@@ -234,7 +234,7 @@ export function liveSnapshots(
       });
     },
     registerLiveAsset(input) {
-      const { artifactId, mediaType, content } = input;
+      const { artifactId, mediaType, content, maxTotalBytes } = input;
       const path = normalizePortableFolderPath(input.path);
       if (!path.startsWith('assets/')) {
         throw new ShelfCoreError('INVALID_REQUEST', 'A live asset path must start with assets/.', {
@@ -242,6 +242,20 @@ export function liveSnapshots(
         });
       }
       return writeLive(database, input, async (transaction) => {
+        if (maxTotalBytes !== undefined) {
+          const {
+            rows: [quota],
+          } = await sql<{ allowed: boolean }>`
+            select coalesce(bool_or(path = ${path}), false)
+              or coalesce(sum(byte_count), 0) + ${content.byteCount}::bigint <= ${maxTotalBytes}::bigint
+              as allowed
+            from shelf_live_assets where artifact_id = ${artifactId}
+          `.execute(transaction);
+          if (quota?.allowed !== true)
+            throw new ShelfCoreError('LIVE_STATE_TOO_LARGE', 'The board asset quota is full.', {
+              retryable: false,
+            });
+        }
         const {
           rows: [row],
         } = await sql<ObjectRow>`

@@ -98,18 +98,21 @@ their Docker network. Shelf's session cookie is host-only. If a custom authentic
 configuration adds a parent-domain `Domain` attribute, place the renderer on an unrelated
 registrable domain rather than a sibling subdomain; otherwise renderer requests fail closed.
 
-Set `SHELF_TRUST_PROXY` on the Shelf service to rate-limit live visitor tickets by client IP
+Set `SHELF_TRUST_PROXY` on the Shelf service to rate-limit live visitor requests by client IP
 behind a reverse proxy. Supply the proxy CIDRs as a comma-separated list, or use a hop count such
 as `1` for exactly one proxy. A hop count requires every request to take that path and the proxy
 to set or append the actual client IP in `X-Forwarded-For`. The default is `false`, which uses
-the connection's peer IP.
+the connection's peer IP. With the default behind a reverse proxy, all visitors through that
+proxy share one rate-limit bucket.
 
 Route WebSocket upgrades on `/api/v1/live/connect` to the Shelf API. Preserve the browser's
 `Origin` header. It must match the origin in `SHELF_AUTH_BASE_URL`. Use `wss:` on HTTPS
 deployments. Keep query strings out of access logs for this route because they can carry live tickets.
 
 Set `SHELF_TLDRAW_LICENSE_KEY` on the Shelf service to enable board editing. Leave it empty to
-disable the board editor. Set `SHELF_LIVE_SHEETS=true` to enable live sheets. Sheets are off by
+disable the board editor. Each board can store 100 MiB of uploaded assets by default. Set
+`SHELF_LIVE_BOARD_ASSET_MAX_BYTES` to change that per-board limit in bytes.
+Set `SHELF_LIVE_SHEETS=true` to enable live sheets. Sheets are off by
 default.
 
 Live revocation events reach sockets in the API process that handled the change. Other API

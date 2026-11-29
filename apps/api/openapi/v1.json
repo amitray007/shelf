@@ -11211,6 +11211,9 @@
               }
             }
           },
+          "304": {
+            "description": "Default Response"
+          },
           "4XX": {
             "description": "Default Response",
             "content": {
@@ -11776,6 +11779,9 @@
               }
             }
           },
+          "304": {
+            "description": "Default Response"
+          },
           "4XX": {
             "description": "Default Response",
             "content": {
@@ -12034,6 +12040,9 @@
                 }
               }
             }
+          },
+          "304": {
+            "description": "Default Response"
           },
           "4XX": {
             "description": "Default Response",

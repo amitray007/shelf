@@ -49,12 +49,13 @@ import { importMarkdown } from './content/markdown.js';
 import type { LiveContentRegistry } from './content/registry.js';
 import { importSheet } from './sheets/import.js';
 import type { registerLiveRoutes } from './routes.js';
-import { readSlotRows, registerDataSlotRoutes } from './data/routes.js';
+import { registerDataSlotRoutes } from './data/routes.js';
 import { registerSlidesExportRoute } from './slides/export-route.js';
 import { liveRevocationsFor } from './revocations.js';
 import {
   invalidSlot,
   MAX_SLOT_BYTES,
+  readSlotRows,
   slotRequestHash,
   storeSlotPayload,
   validateSlotRows,

@@ -60,7 +60,7 @@ export type LiveTicketClaims = Readonly<
 >;
 
 export interface LiveTicketService {
-  mint(claims: LiveTicketClaims): LiveTicketResponse | undefined;
+  mint(claims: LiveTicketClaims, clientBucket?: string): LiveTicketResponse | undefined;
   consume(proof: LiveTicketProof): LiveTicketClaims | undefined;
   prune(): void;
 }
@@ -107,10 +107,13 @@ export function createLiveTicketService(options: {
     }
   }
   return {
-    mint(claims) {
+    mint(claims, clientBucket) {
       prune();
       if (tickets.size >= MAX_TICKETS) return undefined;
-      const authorityKey = liveTicketAuthorityKey(claims.authority);
+      const authorityKey =
+        claims.authority.kind === 'public'
+          ? JSON.stringify(['public', claims.authority.shareId, clientBucket])
+          : liveTicketAuthorityKey(claims.authority);
       const outstanding = outstandingByAuthority.get(authorityKey) ?? 0;
       if (outstanding >= MAX_TICKETS_PER_AUTHORITY) return undefined;
       const ticket = options.random();

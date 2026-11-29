@@ -310,6 +310,7 @@ The working default limits:
 | Inline slot payload | 256 KiB (larger payloads go to content storage) |
 | Slot row cap | 10,000 rows |
 | Slot versions kept | 50 |
+| Uploaded board assets | 100 MiB per artifact |
 | Authorized connections | 50 per artifact, including reserved owner seats |
 
 ### Contracts
@@ -378,6 +379,7 @@ When the anchored content is deleted or the anchor belongs to an earlier documen
 | `SHELF_TLDRAW_LICENSE_KEY` | Enables the `board` type. The API serves it to the web app for the tldraw editor. It is not a secret, because tldraw validates it in the browser, but it is bound to the operator's domain. |
 | `SHELF_LIVE_IDLE_SECONDS`, `SHELF_LIVE_MAX_GROUP_MINUTES`, `SHELF_LIVE_HANDOFF_SECONDS` | Positive whole numbers within the Node timer limit. Defaults are 120 seconds idle, 30 minutes maximum, and 15 seconds for handoff (LR6). |
 | `SHELF_LIVE_AGENT_PACING` | `auto` (default: pace only with viewers), `always`, or `off`. |
+| `SHELF_LIVE_BOARD_ASSET_MAX_BYTES` | Total bytes of uploaded assets per board. Defaults to 100 MiB. |
 
 ### System-Wide Impact
 

@@ -67,6 +67,7 @@ async function fixture(
   trustProxy?: CreateShelfAppOptions['trustProxy'],
   logger?: CreateShelfAppOptions['logger'],
   preAuthConnectionLimit = 1,
+  visitorTicketsPerMinute = 2,
 ) {
   const stagingRoot = await mkdtemp(join(tmpdir(), 'shelf-live-gateway-'));
   cleanups.push(() => rm(stagingRoot, { recursive: true, force: true }));
@@ -235,7 +236,7 @@ async function fixture(
       origin,
       engines,
       preAuthConnectionLimit,
-      visitorTicketsPerMinute: 2,
+      visitorTicketsPerMinute,
       sheetBindings: async () => ({}),
       artifacts: createLiveArtifactAccessReader(identity, repositories, authorizer),
     },
@@ -551,6 +552,36 @@ describe('live gateway', () => {
     ).toBe(400);
     expect((await mintPublic(app)).statusCode).toBe(200);
     expect((await mintPublic(app)).statusCode).toBe(429);
+  });
+
+  it('balances outstanding Public tickets between client buckets', async () => {
+    vi.useFakeTimers({ toFake: ['Date'] });
+    const { app } = await fixture(1, undefined, 1, 30);
+    const mint = (client: string) =>
+      app.inject({
+        method: 'POST',
+        url: publicPath,
+        headers: { 'x-forwarded-for': client },
+        payload: visitorRequest,
+      });
+    for (let index = 0; index < 20; index += 1)
+      expect((await mint('192.0.2.19')).statusCode).toBe(200);
+    expect((await mint('192.0.2.19')).statusCode).toBe(503);
+    expect((await mint('192.0.2.20')).statusCode).toBe(200);
+  });
+
+  it('shares a visitor read limit between slot and sealed-content routes', async () => {
+    vi.useFakeTimers({ toFake: ['Date'] });
+    const { app } = await fixture(1);
+    const base = `/api/v1/public/shares/by-selector/${selector}/live`;
+    const read = (suffix: string, client = '192.0.2.19') =>
+      app.inject({ url: `${base}/${suffix}`, headers: { 'x-forwarded-for': client } });
+    for (let index = 0; index < 240; index += 1)
+      expect((await read('slots/revenue')).statusCode).toBe(404);
+    const limited = await read('data');
+    expect(limited.statusCode).toBe(429);
+    expect(limited.headers['retry-after']).toBe('60');
+    expect((await read('slides', '192.0.2.20')).statusCode).toBe(404);
   });
 
   it.each([
