@@ -1,6 +1,8 @@
 import type { LiveAgentClaim, LiveTicketClaims } from '@shelf/core';
 import type { TLRecordAuthorizer } from '@tldraw/sync-core';
-import { createUserId, type TLUser } from '@tldraw/tlschema';
+import { createUserId, InstancePresenceRecordType, type TLUser } from '@tldraw/tlschema';
+
+const { color: presenceColor } = InstancePresenceRecordType.createDefaultProperties();
 
 export interface BoardPeer {
   actorId?: string;
@@ -56,6 +58,7 @@ export function sanitizePresence(message: BoardPush, peer: BoardPeer): void {
   const identity = {
     userId: createUserId(peer.actorId),
     userName: peer.name,
+    color: presenceColor,
     meta: peer.kind === 'agent' ? { kind: 'agent' } : {},
     ...(peer.agent === undefined ? { chatMessage: '' } : {}),
   };

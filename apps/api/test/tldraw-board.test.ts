@@ -165,6 +165,7 @@ describePostgres('tldraw board gateway on PostgreSQL', () => {
               kind: actorId === 'agent' ? 'access-credential' : 'human-session',
               id: actorId,
               actorId,
+              displayName: actorId === 'agent' ? 'Fixture Agent' : 'Board Owner',
               installationId: 'installation',
               async isActive() {
                 return true;
@@ -261,6 +262,7 @@ describePostgres('tldraw board gateway on PostgreSQL', () => {
         id: InstancePresenceRecordType.createId(),
         userId: createUserId('forged'),
         userName: 'Forged Name',
+        color: '#123456',
         currentPageId: PageRecordType.createId('page'),
         meta: { kind: 'agent' },
       });
@@ -278,6 +280,7 @@ describePostgres('tldraw board gateway on PostgreSQL', () => {
       expect(JSON.stringify(editor.events)).not.toContain('forged');
       expect(JSON.stringify(editor.events)).not.toContain(page.id);
 
+      const viewerDiffs = () => viewer.events.flatMap(({ diff }) => Object.values(diff ?? {}));
       const started = performance.now();
       const forgedUser = UserRecordType.create({ id: createUserId('forged'), name: 'Forged Name' });
       sendPush(editor, 1, {
@@ -291,6 +294,16 @@ describePostgres('tldraw board gateway on PostgreSQL', () => {
             diff: expect.objectContaining({ [page.id]: ['put', page] }),
           }),
         );
+        expect(viewerDiffs()).toContainEqual([
+          'put',
+          expect.objectContaining({
+            typeName: 'instance_presence',
+            userId: 'user:owner',
+            userName: 'Board Owner',
+            color: '#FF0000',
+            meta: {},
+          }),
+        ]);
         expect(editor.events).toContainEqual(
           expect.objectContaining({
             type: 'custom',
@@ -299,9 +312,7 @@ describePostgres('tldraw board gateway on PostgreSQL', () => {
         );
       });
       expect(performance.now() - started).toBeLessThan(1000);
-      expect(JSON.stringify(viewer.events)).toContain('"userId":"user:owner"');
       expect(JSON.stringify(viewer.events)).not.toContain('forged');
-      expect(JSON.stringify(viewer.events)).not.toContain('"kind":"agent"');
       const committed = await repositories.readState(artifactId);
       if (committed === undefined) throw new Error('Board state missing.');
       expect(committed.state.committedSequence).toBe(1);
@@ -364,12 +375,18 @@ describePostgres('tldraw board gateway on PostgreSQL', () => {
       });
       try {
         await vi.waitFor(() =>
-          expect(JSON.stringify(viewer.events)).toContain('"userId":"user:agent"'),
+          expect(viewerDiffs()).toContainEqual([
+            'put',
+            expect.objectContaining({
+              typeName: 'instance_presence',
+              userId: 'user:agent',
+              userName: 'Fixture Agent',
+              color: '#FF0000',
+              meta: { kind: 'agent' },
+              chatMessage: '',
+            }),
+          ]),
         );
-        const messages = JSON.stringify(viewer.events);
-        expect(messages).not.toContain('Trying the canvas cursor');
-        expect(messages).not.toContain('Forged Agent');
-        expect(messages).not.toContain('"kind":"agent"');
       } finally {
         headless.close();
       }

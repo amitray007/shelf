@@ -73,10 +73,12 @@ export async function connectHeadlessBoardPeer(
       id: InstancePresenceRecordType.createId(),
       userId: createUserId('agent'),
       userName: 'Agent',
+      color: '#654321',
       currentPageId: PageRecordType.createId('page'),
       cursor: { x: 80, y: 100, rotation: 0, type: 'default' },
       lastActivityTimestamp: Date.now(),
-      meta: { kind: 'agent', status: 'Trying the canvas cursor' },
+      chatMessage: 'Trying the canvas cursor',
+      meta: { kind: 'human' },
     }),
   );
   const ready = Promise.withResolvers<undefined>();

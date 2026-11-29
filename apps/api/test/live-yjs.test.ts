@@ -181,7 +181,8 @@ describePostgres('Yjs gateway with committed PostgreSQL state', () => {
       kind: 'agent',
       name: 'Avery',
       status: 'spoof',
-      user: { name: 'Avery' },
+      color: '#123456',
+      user: { name: 'Avery', color: '#123456' },
     });
     right.provider.awareness?.setLocalState({ name: 'Avery' });
     visitor.provider.awareness?.setLocalState({ name: 'Invisible visitor' });
@@ -207,6 +208,20 @@ describePostgres('Yjs gateway with committed PostgreSQL state', () => {
       expect(left.awareness()).toHaveLength(2);
       expect(right.awareness()).toHaveLength(2);
     });
+    const agent = await connect(server, { artifactId, actorId: 'Fixture Agent', agent: true });
+    agent.provider.awareness?.setLocalState({
+      kind: 'human',
+      name: 'Avery',
+      color: '#654321',
+      user: { kind: 'human', name: 'Avery', color: '#654321' },
+    });
+    await vi.waitFor(() =>
+      expect(right.awareness()).toContainEqual({
+        kind: 'agent',
+        name: 'Fixture Agent',
+        user: { kind: 'agent', name: 'Fixture Agent' },
+      }),
+    );
     const stored = await repos.readState(artifactId);
     expect(stored?.state.committedSequence).toBe(2);
     expect(server.events.map(({ actorId }) => actorId).sort()).toEqual(['Avery', 'Mira']);
