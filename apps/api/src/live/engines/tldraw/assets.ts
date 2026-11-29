@@ -94,8 +94,6 @@ export function registerBoardAssets(
           retryable: false,
         });
       const store = dependencies.contentStore;
-      if (!('deleteSealed' in store) || typeof store.deleteSealed !== 'function')
-        throw new Error('Board assets require sealed-object cleanup.');
       const bytes = await file.toBuffer();
       const mediaType = imageType(bytes);
       const name = createHash('sha256').update(bytes).digest('hex');
@@ -115,7 +113,8 @@ export function registerBoardAssets(
         authority,
       );
       if (current?.epoch !== access.epoch) {
-        await store.deleteSealed(content.contentId);
+        if ('deleteSealed' in store && typeof store.deleteSealed === 'function')
+          await store.deleteSealed(content.contentId);
         throw new AuthorizationDeniedError();
       }
       const registered = await repositories.registerLiveAsset({
@@ -125,7 +124,11 @@ export function registerBoardAssets(
         path: `assets/${name}`,
         content,
       });
-      if (registered.contentId !== content.contentId) await store.deleteSealed(content.contentId);
+      if (registered.contentId !== content.contentId) {
+        if (!('deleteSealed' in store) || typeof store.deleteSealed !== 'function')
+          throw new Error('Board asset storage must deduplicate or support sealed-object cleanup.');
+        await store.deleteSealed(content.contentId);
+      }
       return reply
         .code(201)
         .header('Cache-Control', 'no-store')

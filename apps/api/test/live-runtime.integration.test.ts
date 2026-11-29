@@ -192,7 +192,7 @@ it.skipIf(adminUrl === undefined)(
         const response = await post(`/${artifact}/edits`, { liveType, operations: [{ op }] });
         expect(response.status, liveType).toBe(400);
         await expect(response.json()).resolves.toMatchObject({
-          error: { code: 'INVALID_REQUEST' },
+          error: { code: 'INVALID_REQUEST', message: 'The request is invalid.' },
         });
       }
       const insert = (blockId: string, text: string, afterBlockId: string | null) => ({
