@@ -76,7 +76,7 @@
   color: var(--preview-text);
 }
 
-.preview-mode-tab[aria-selected="true"] {
+.preview-mode-tab[aria-selected='true'] {
   border-color: var(--preview-line-strong);
   background: var(--preview-elevated);
   color: var(--preview-text);
@@ -102,7 +102,7 @@
   overflow: auto;
   background: var(--preview-canvas);
   color: var(--preview-subtle);
-  font-family: "Geist Mono Variable", ui-monospace, SFMono-Regular, Menlo, monospace;
+  font-family: 'Geist Mono Variable', ui-monospace, SFMono-Regular, Menlo, monospace;
   font-size: 12px;
   line-height: 1.65;
   padding: 16px;
@@ -252,7 +252,7 @@
   width: 14px;
   flex: 0 0 14px;
   color: var(--preview-muted);
-  content: "›";
+  content: '›';
   font-size: 18px;
   line-height: 1;
   text-align: center;
@@ -273,7 +273,7 @@
 }
 
 .structured-tree-value {
-  font-family: "Geist Mono Variable", ui-monospace, SFMono-Regular, Menlo, monospace;
+  font-family: 'Geist Mono Variable', ui-monospace, SFMono-Regular, Menlo, monospace;
   font-size: 13px;
 }
 
@@ -284,7 +284,7 @@
 
 .structured-tree-key::after {
   color: var(--preview-muted);
-  content: ":";
+  content: ':';
   margin-right: 2px;
 }
 
@@ -318,7 +318,7 @@
   background: var(--preview-surface);
 }
 
-.structured-tree-node[data-path="$"] > summary .structured-tree-key::after {
+.structured-tree-node[data-path='$'] > summary .structured-tree-key::after {
   display: none;
 }
 
@@ -561,7 +561,7 @@
   margin: 0;
   overflow: auto;
   color: var(--preview-subtle);
-  font-family: "Geist Mono Variable", ui-monospace, SFMono-Regular, Menlo, monospace;
+  font-family: 'Geist Mono Variable', ui-monospace, SFMono-Regular, Menlo, monospace;
   font-size: 12px;
   line-height: 1.65;
   padding: 14px;

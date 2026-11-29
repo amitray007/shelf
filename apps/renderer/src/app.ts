@@ -482,9 +482,14 @@ export async function createRendererApp(options: CreateRendererAppOptions): Prom
       if (value !== undefined) reply.raw.setHeader(name, value);
     }
     reply.raw.writeHead(status);
-    await (encoding === undefined
-      ? pipeline(Readable.from(content), reply.raw)
-      : pipeline(Readable.from(content), createContentEncoder(encoding, file.byteCount), reply.raw)
+    await (
+      encoding === undefined
+        ? pipeline(Readable.from(content), reply.raw)
+        : pipeline(
+            Readable.from(content),
+            createContentEncoder(encoding, file.byteCount),
+            reply.raw,
+          )
     ).catch(() => reply.raw.destroy());
   });
 

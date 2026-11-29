@@ -231,9 +231,8 @@ async function manifest() {
 async function rendererBenchmarks() {
   const { createCoreHtmlResolver } = await import(`../apps/renderer/dist/resolver${suffix}.js`);
   const { rewritePublicPreviewReferences } = await import('../apps/renderer/dist/folder-assets.js');
-  const { rendererFolderDependencies, rendererStoredShare, rendererIds } = await import(
-    '../apps/renderer/test/support/renderer-dependencies.ts'
-  );
+  const { rendererFolderDependencies, rendererStoredShare, rendererIds } =
+    await import('../apps/renderer/test/support/renderer-dependencies.ts');
   const authority = { type: 'public', publicCode: rendererIds.publicCode };
   for (const size of [1024 * 1024, 10 * 1024 * 1024]) {
     const bytes = new TextEncoder().encode(`<p>Synthetic</p>${'x'.repeat(size - 16)}`);

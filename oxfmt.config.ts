@@ -11,5 +11,12 @@ export default defineConfig({
   sortImports: false,
   sortPackageJson: false,
   sortTailwindcss: false,
-  ignorePatterns: ['**/blob-report/**', '**/coverage/**', '**/dist/**', '**/node_modules/**', '**/playwright-report/**', '**/test-results/**'],
+  ignorePatterns: [
+    '**/blob-report/**',
+    '**/coverage/**',
+    '**/dist/**',
+    '**/node_modules/**',
+    '**/playwright-report/**',
+    '**/test-results/**',
+  ],
 });

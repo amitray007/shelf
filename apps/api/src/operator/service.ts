@@ -13,8 +13,7 @@ import {
 import type { InstallationCredentialSummary } from '@shelf/postgres';
 
 export interface OperatorRepository
-  extends OwnerActorRepository,
-    WorkspaceAdministrationRepository {
+  extends OwnerActorRepository, WorkspaceAdministrationRepository {
   findHumanOwnerByInstallationId(installationId: string): Promise<HumanActorIdentity | undefined>;
   listInstallationCredentials(installationId: string): Promise<InstallationCredentialSummary[]>;
   findInstallationCredential(

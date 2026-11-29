@@ -35,7 +35,7 @@
   font-size: 12px;
 }
 
-.image-preview-toolbar button[aria-pressed="true"] {
+.image-preview-toolbar button[aria-pressed='true'] {
   background: var(--elevated);
   color: var(--text);
 }

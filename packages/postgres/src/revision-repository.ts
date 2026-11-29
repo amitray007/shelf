@@ -1745,9 +1745,8 @@ export class PostgresRevisionRepository
       let ordered = query.orderBy('recoverable_until', 'asc').orderBy('artifact_id', 'asc');
       if (request.limit !== undefined) ordered = ordered.limit(request.limit);
       const locked = ordered.forUpdate();
-      const artifacts = await (request.expiredOnly === true
-        ? locked.skipLocked()
-        : locked
+      const artifacts = await (
+        request.expiredOnly === true ? locked.skipLocked() : locked
       ).execute();
       for (const artifact of artifacts) {
         const contents = await sql<{ content_id: string }>`
