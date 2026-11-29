@@ -118,9 +118,11 @@ test('push redraws Latest, sealed pin survives eviction, invalid push keeps the 
       data: { email: 'owner@example.test', password: 'data-browser-fixture-password' },
     });
     expect(signedIn.ok(), await signedIn.text()).toBe(true);
-    const owner = await page.goto(`/w/workspace-main/artifacts/${artifactId}/live`);
+    const owner = await page.goto(`/app/w/workspace-main/artifacts/${artifactId}/live`);
     expect(owner?.headers()['content-security-policy']).not.toContain('unsafe-eval');
-    await exec(process.execPath, ['apps/cli/test/live-data-mcp-roundtrip.mjs', artifactId], { cwd });
+    await exec(process.execPath, ['apps/cli/test/live-data-mcp-roundtrip.mjs', artifactId], {
+      cwd,
+    });
     await expect(page.getByRole('heading', { name: 'Revenue by month' })).toBeVisible();
     await addTile(page, 'kpi', 'Latest revenue');
     await expect(page.locator('.data-kpi')).toHaveText('43');
