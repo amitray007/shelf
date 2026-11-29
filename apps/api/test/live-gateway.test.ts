@@ -236,6 +236,7 @@ async function fixture(
       engines,
       preAuthConnectionLimit,
       visitorTicketsPerMinute: 2,
+      sheetBindings: async () => ({}),
       artifacts: createLiveArtifactAccessReader(identity, repositories, authorizer),
     },
   });
@@ -855,4 +856,22 @@ describe('live gateway', () => {
     await closed;
     expect(Date.now() - +start).toBe(60_000);
   });
+});
+
+it('validates sheet binding identifiers and shares the visitor budget across binding routes', async () => {
+  const { app } = await fixture();
+  for (const url of [
+    '/api/v1/live/artifacts/invalid/sheet-bindings',
+    '/api/v1/public/shares/invalid/live/sheet-bindings',
+    '/api/v1/public/shares/by-selector/invalid/live/sheet-bindings',
+  ])
+    expect((await app.inject({ url })).statusCode, url).toBe(400);
+  const publicBindings = publicPath.replace('tickets', 'sheet-bindings');
+  expect((await app.inject({ url: publicBindings })).statusCode).toBe(200);
+  expect(
+    (await app.inject({ url: protectedPath.replace('tickets', 'sheet-bindings') })).statusCode,
+  ).toBe(404);
+  const limited = await app.inject({ url: publicBindings });
+  expect(limited.statusCode).toBe(429);
+  expect(limited.headers['retry-after']).toBe('60');
 });

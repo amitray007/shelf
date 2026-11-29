@@ -85,7 +85,9 @@ it.skipIf(adminUrl === undefined)(
       ...process.env,
       DATABASE_URL: url.href,
       SHELF_STORAGE_DRIVER: 'local',
-      SHELF_TLDRAW_LICENSE_KEY: 'server-test-only',
+      SHELF_TLDRAW_LICENSE_KEY: ' server-test-only ',
+      SHELF_LIVE_IDLE_SECONDS: '4',
+      SHELF_LIVE_AGENT_PACING: 'always',
       SHELF_STORAGE_LOCAL_ROOT: join(root, 'content'),
       SHELF_INSTALLATION_ID: 'installation-main',
       SHELF_AUTH_BASE_URL: origin,
@@ -102,10 +104,10 @@ it.skipIf(adminUrl === undefined)(
     };
     const peers: ReturnType<typeof connect>[] = [];
     const boards: WebSocket[] = [];
-    const server = await createShelfServer(
-      { ...(await loadShelfServerConfig(environment)), port: 0 },
-      { grouping: { idleMs: 4_000 } },
-    );
+    const server = await createShelfServer({
+      ...(await loadShelfServerConfig(environment)),
+      port: 0,
+    });
     try {
       await admin.query(`create database ${database}`);
       await admin.query(`create database ${restoredDatabase}`);
@@ -164,6 +166,15 @@ it.skipIf(adminUrl === undefined)(
           'Live integration test',
           ...args,
         ]);
+      const auth = { authorization: `Bearer ${String(credential.token)}` };
+      const api = '/api/v1/live/artifacts';
+      const get = (path: string) => fetch(`${baseUrl}${api}/${path}`, { headers: auth });
+      const post = (path: string, body: unknown) =>
+        fetch(`${baseUrl}${api}${path}`, {
+          method: 'POST',
+          headers: { ...auth, 'content-type': 'application/json' },
+          body: JSON.stringify(body),
+        });
       const { artifactId } = await create('doc');
       const artifact = String(artifactId);
       const history = async (id = artifact) =>
@@ -171,6 +182,76 @@ it.skipIf(adminUrl === undefined)(
           revisionId: string;
           kind: string;
         }[];
+      for (const [liveType, op] of [
+        ['doc', 'insertBlock'],
+        ['slides', 'addSlide'],
+        ['sheet', 'setCells'],
+        ['data', 'upsertTile'],
+        ['board', 'createShapes'],
+      ]) {
+        const response = await post(`/${artifact}/edits`, { liveType, operations: [{ op }] });
+        expect(response.status, liveType).toBe(400);
+        await expect(response.json()).resolves.toMatchObject({
+          error: { code: 'INVALID_REQUEST' },
+        });
+      }
+      const insert = (blockId: string, text: string, afterBlockId: string | null) => ({
+        op: 'insertBlock',
+        blockId,
+        afterBlockId,
+        block: { type: 'paragraph', content: [{ type: 'text', text }] },
+      });
+      const validEdit = { liveType: 'doc', operations: [insert('first', 'first', null)] };
+      expect((await post('/invalid/edits', validEdit)).status).toBe(400);
+      for (const field of ['status', 'idempotencyKey'])
+        expect(
+          (await post(`/${artifact}/edits`, { ...validEdit, [field]: 'x'.repeat(129) })).status,
+        ).toBe(400);
+
+      const importText = (liveType: string, content: string) =>
+        post('', {
+          workspaceId: 'workspace-main',
+          liveType,
+          title: 'Markdown import',
+          description: 'Imported content',
+          importContent: { format: 'markdown', content },
+        });
+      const docImport = await importText('doc', '# Imported heading\n\n- One\n- Two');
+      expect(docImport.status).toBe(201);
+      const importedDoc = String(((await docImport.json()) as { artifactId: string }).artifactId);
+      await expect(
+        (await get(`${importedDoc}/content?format=markdown`)).json(),
+      ).resolves.toMatchObject({
+        content: expect.stringContaining('# Imported heading'),
+      });
+      const paced = await post(`/${importedDoc}/edits`, {
+        ...validEdit,
+        operations: [insert('first', 'first', null), insert('second', 'second', 'first')],
+        idempotencyKey: 'paced-empty-room',
+      });
+      expect(paced.status).toBe(200);
+      await expect(paced.json()).resolves.toMatchObject({
+        committedSequence: 2,
+        committedProgress: 2,
+      });
+      expect((await importText('doc', '<img src=x onerror=alert(1)>')).status).toBe(400);
+      expect((await importText('doc', '[unsafe](javascript:alert%281%29)')).status).toBe(400);
+      expect((await importText('slides', 'é'.repeat(132_000))).status).toBe(400);
+      const slideImport = await importText('slides', '# First\n\n&#60;h1&#62;\n\n---\n\n# Second');
+      expect(slideImport.status).toBe(201);
+      const deck = String(((await slideImport.json()) as { artifactId: string }).artifactId);
+      const exportPath = `/${deck}/export?format=html`;
+      expect((await fetch(`${baseUrl}${api}${exportPath}`)).status).toBe(401);
+      const htmlExport = await get(exportPath.slice(1));
+      expect(htmlExport.status).toBe(200);
+      expect(htmlExport.headers.get('content-disposition')).toContain('shelf-deck.html');
+      expect(htmlExport.headers.get('content-type')).toContain('text/html');
+      const html = await htmlExport.text();
+      expect(html).toContain('<h1>First</h1>');
+      expect(html).toContain('&lt;h1&gt;');
+      expect(html).toContain('<h1>Second</h1>');
+      expect(html).toContain('href="#slide-2"');
+
       const initial = (await history())[0];
       expect(initial?.kind).toBe('live');
       expect(await cli(['artifacts', 'show', '--artifact', artifact])).toMatchObject({
@@ -313,6 +394,41 @@ it.skipIf(adminUrl === undefined)(
       };
       const original = await openBoard();
       await editBoard(original);
+      const edited = await post(`/${boardId}/edits`, {
+        liveType: 'board',
+        idempotencyKey: 'agent-edit-http',
+        operations: [
+          {
+            op: 'createShapes',
+            shapes: [
+              {
+                shapeId: 'http-group',
+                shape: {
+                  type: 'group',
+                  props: {},
+                },
+              },
+            ],
+          },
+        ],
+      });
+      expect(edited.status, await edited.clone().text()).toBe(200);
+      await expect(edited.json()).resolves.toMatchObject({
+        epoch: 1,
+        committedSequence: 2,
+        committedProgress: 1,
+      });
+      await vi.waitFor(() =>
+        expect(JSON.stringify(original.events)).toContain('"shape:http-group"'),
+      );
+      await expect((await get(`${boardId}/content?format=tldr`)).json()).resolves.toMatchObject({
+        format: 'tldr',
+        content: {
+          tldrawFileFormatVersion: 1,
+          schema: boardSchema.serialize(),
+          records: expect.arrayContaining([expect.objectContaining({ id: 'shape:http-group' })]),
+        },
+      });
       await vi.waitFor(async () => expect(await history(boardId)).toHaveLength(2), {
         timeout: 6_000,
       });

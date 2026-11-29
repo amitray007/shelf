@@ -2,6 +2,7 @@ import { randomBytes } from 'node:crypto';
 
 import {
   ErrorEnvelopeSchema,
+  LiveArtifactParamsSchema,
   type LiveTicketRequest,
   LiveTicketRequestSchema,
   LiveTicketResponseSchema,
@@ -286,7 +287,7 @@ export async function registerLiveRoutes(
     };
     app.get<{ Params: { id: string } }>(
       '/api/v1/live/artifacts/:id/sheet-bindings',
-      { schema: { hide: true } },
+      { schema: { hide: true, params: LiveArtifactParamsSchema } },
       async (request, reply) => {
         const authority = await dependencies.authenticator.authenticateLive?.(request);
         if (!authority) throw new AuthenticationRequiredError();
@@ -295,8 +296,10 @@ export async function registerLiveRoutes(
     );
     app.get<{ Params: { shareId: string } }>(
       '/api/v1/public/shares/:shareId/live/sheet-bindings',
-      { schema: { hide: true } },
+      { schema: { hide: true, params: Type.Object({ shareId: OpaqueShareIdSchema }) } },
       async (request, reply) => {
+        void reply.header('Cache-Control', 'no-store');
+        if (!limitVisitor(request, reply)) return reply;
         const { shareId } = request.params;
         const cookie = readViewerSessionCookie(request, shareId);
         const session =
@@ -321,8 +324,10 @@ export async function registerLiveRoutes(
     );
     app.get<{ Params: { selector: string } }>(
       '/api/v1/public/shares/by-selector/:selector/live/sheet-bindings',
-      { schema: { hide: true } },
+      { schema: { hide: true, params: Type.Object({ selector: PublicShareCodeSchema }) } },
       async (request, reply) => {
+        void reply.header('Cache-Control', 'no-store');
+        if (!limitVisitor(request, reply)) return reply;
         const { selector } = request.params;
         const share = await dependencies.shareRepository.findShareByPublicCode(selector);
         if (!share) throw new ShareNotFoundError();

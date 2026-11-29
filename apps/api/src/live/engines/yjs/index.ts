@@ -7,6 +7,7 @@ import type {
 } from '@shelf/core';
 import type { WebSocket } from 'ws';
 
+import type { LiveAgentPacing } from '../../../server-config.js';
 import type { LiveEngine, LiveFirstMessage } from '../../engines.js';
 import { type AgentPeer, createYjsAgentRunner } from './agent.js';
 import {
@@ -51,6 +52,7 @@ const incomingTypes = new Set([
 ]);
 
 export interface YjsEngineOptions extends JournalOptions {
+  pacing?: LiveAgentPacing;
   lastEditorDisconnected?: LiveGroupingService['lastEditorDisconnected'];
   actorName?(claims: LiveTicketClaims): string;
 }
@@ -305,6 +307,7 @@ export function createYjsEngine(options: YjsEngineOptions) {
 
   const runAgentSession = createYjsAgentRunner({
     peers: agents,
+    pacing: options.pacing ?? 'auto',
     commitTimeoutMs: options.commitTimeoutMs ?? DEFAULT_COMMIT_TIMEOUT_MS,
     beginOperation: (input) => track(options.repositories.beginOperation(input)),
     viewerCount({ artifactId, epoch }) {

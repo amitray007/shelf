@@ -481,8 +481,12 @@ describePostgres('tldraw board gateway on PostgreSQL', () => {
           payload,
         });
       expect((await upload('viewer')).statusCode).toBe(403);
-      const uploaded = await upload('owner');
+      const beforeUpload = (await store.inventory()).sealed.length;
+      const [uploaded, duplicate] = await Promise.all([upload('owner'), upload('owner')]);
       expect(uploaded.statusCode, uploaded.body).toBe(201);
+      expect(duplicate.statusCode, duplicate.body).toBe(201);
+      expect(duplicate.json()).toEqual(uploaded.json());
+      expect((await store.inventory()).sealed).toHaveLength(beforeUpload + 1);
       const assetUrl = uploaded.json<{ src: string }>().src;
       expect((await api.inject({ url: assetUrl })).statusCode).toBe(401);
       expect(

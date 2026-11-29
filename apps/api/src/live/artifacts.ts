@@ -45,6 +45,7 @@ import { Value } from 'typebox/value';
 import type { ShelfAppDependencies } from '../app.js';
 import { authenticate, type AuthenticationContext } from '../authenticate.js';
 import { requestCancellationSignal } from '../request-cancellation.js';
+import { importMarkdown } from './content/markdown.js';
 import type { LiveContentRegistry } from './content/registry.js';
 import { importSheet } from './sheets/import.js';
 import type { registerLiveRoutes } from './routes.js';
@@ -174,7 +175,12 @@ export function registerLiveArtifactRoutes(
       if (input.liveType === 'sheet' && options?.sheetsEnabled !== true)
         throw unavailable('Live sheets are disabled.');
       const imported = input.importContent;
-      if (imported && (input.liveType !== 'sheet' || imported.format === 'markdown'))
+      if (
+        imported &&
+        !(imported.format === 'markdown'
+          ? input.liveType === 'doc' || input.liveType === 'slides'
+          : input.liveType === 'sheet')
+      )
         throw unavailable('This import format is unavailable for the selected live type.');
       const names = new Set<string>();
       for (const slot of input.slots ?? []) {
@@ -184,9 +190,11 @@ export function registerLiveArtifactRoutes(
         validateSlotSettings(slot);
       }
       const importedState =
-        imported && imported.format !== 'markdown'
-          ? await importSheet(imported.format, imported.content)
-          : undefined;
+        imported === undefined
+          ? undefined
+          : imported.format === 'markdown'
+            ? importMarkdown(input.liveType === 'slides' ? 'slides' : 'doc', imported.content)
+            : await importSheet(imported.format, imported.content);
       const state = await persistence().create(input, actor, importedState);
       return reply.code(201).send({
         ...version(state.artifactId),
@@ -424,6 +432,7 @@ export function registerLiveArtifactRoutes(
           {
             settings: current,
             actorId: actor.actorId,
+            authority,
             signal,
             async actorName() {
               return (
@@ -491,7 +500,19 @@ function registerEngineRoutes(
       validatorCompiler:
         ({ schema }) =>
         (value) =>
-          Value.Check(schema as TSchema, value),
+          Value.Check(schema as TSchema, value)
+            ? { value }
+            : {
+                error: [
+                  {
+                    instancePath: '',
+                    schemaPath: '#',
+                    keyword: 'schema',
+                    params: {},
+                    message: 'does not match the schema',
+                  },
+                ],
+              },
       schema: {
         operationId: 'applyLiveEditsV1',
         params: LiveArtifactParamsSchema,

@@ -25,15 +25,22 @@ export function registerSlidesExportRoute(
     reply: FastifyReply,
   ) => Promise<{ signal: AbortSignal }>,
 ) {
-  app.get<{ Params: MemberParams }>(
+  app.get<{ Params: MemberParams; Querystring: { format: 'pptx' | 'html' } }>(
     '/api/v1/live/artifacts/:id/export',
     {
       schema: {
         operationId: 'exportLiveSlidesV1',
         params: LiveArtifactParamsSchema,
-        querystring: Type.Object({ format: Type.Literal('pptx') }),
+        querystring: Type.Object({
+          format: Type.Union([Type.Literal('pptx'), Type.Literal('html')]),
+        }),
         response: {
-          200: { content: { [mediaType]: { schema: Type.String({ format: 'binary' }) } } },
+          200: {
+            content: {
+              [mediaType]: { schema: Type.String({ format: 'binary' }) },
+              'text/html': { schema: Type.String() },
+            },
+          },
           '4xx': ErrorEnvelopeSchema,
           '5xx': ErrorEnvelopeSchema,
         },
@@ -61,6 +68,14 @@ export function registerSlidesExportRoute(
         }
         return { deck, slots };
       });
+      if (request.query.format === 'html') {
+        const { exportSlidesHtml } = await import('./html.js');
+        return reply
+          .header('Cache-Control', 'no-store')
+          .header('Content-Disposition', 'attachment; filename="shelf-deck.html"')
+          .type('text/html; charset=utf-8')
+          .send(exportSlidesHtml(input.deck, input.slots, signal));
+      }
       const { exportPptx } = await import('./pptx.js');
       const bytes = await exportPptx(input.deck, input.slots, signal);
       return reply

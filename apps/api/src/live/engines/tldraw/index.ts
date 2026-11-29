@@ -27,7 +27,9 @@ export interface BoardEngine {
     live: LiveRoutesOptions,
     mintAgentTicket: MintBoardAgentTicket,
   ): void;
-  applyBoardOperations(input: ApplyBoardOperationsInput): Promise<BoardEditResult>;
+  applyBoardOperations(
+    input: ApplyBoardOperationsInput & { expectedEpoch?: number },
+  ): Promise<BoardEditResult>;
   invalidateEpoch(artifactId: string, epoch: number): void;
   close(): Promise<void>;
 }
@@ -152,6 +154,8 @@ export function createBoardEngine(
       }
       validateOperations(input.operations);
       const room = await get(input.artifactId);
+      if (input.expectedEpoch !== undefined && room.epoch !== input.expectedEpoch)
+        throw boardConflict('The board epoch changed.');
       const open = connectAgent;
       if (open === undefined) throw new AuthorizationDeniedError();
       return room.apply(input, () => open(input, room.epoch));

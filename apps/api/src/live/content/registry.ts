@@ -5,11 +5,12 @@ import type {
   LiveEditResult,
   LiveType,
 } from '@shelf/contracts';
-import { ShelfCoreError, type LiveSettings } from '@shelf/core';
+import { ShelfCoreError, type LiveMemberAuthority, type LiveSettings } from '@shelf/core';
 
 export interface LiveEditContext {
   settings: LiveSettings;
   actorId: string;
+  authority: LiveMemberAuthority;
   signal: AbortSignal;
   actorName(): Promise<string>;
   mintTicket(): Promise<string>;

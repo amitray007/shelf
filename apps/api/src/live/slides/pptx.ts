@@ -27,7 +27,7 @@ const unavailable = async (): Promise<never> => {
   throw new Error('Slide charts cannot load external data.');
 };
 
-async function chartPng(node: JSONContent, slot: SlideExportSlot | undefined) {
+export async function chartPng(node: JSONContent, slot: SlideExportSlot | undefined) {
   const spec = slideRecord(node.attrs?.spec);
   if (!spec || !slot || !validateSlideChart(spec, slot.fields)) return undefined;
   const { spec: compiled } = compile(
