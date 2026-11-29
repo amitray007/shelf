@@ -174,15 +174,24 @@ export const ArtifactPageSchema = Type.Object(
   { additionalProperties: false, $id: 'ArtifactPage' },
 );
 
+const LiveHistoryActorFields = {
+  displayName: Type.Optional(Type.String()),
+  kind: Type.Optional(Type.Union([Type.Literal('human'), Type.Literal('agent')])),
+};
+
 const LiveRevisionGroupSchema = Type.Object(
   {
     revisionId: OpaqueRevisionIdSchema,
     contributors: Type.Array(Type.String()),
+    contributorDetails: Type.Optional(
+      Type.Array(Type.Object({ actorId: Type.String(), ...LiveHistoryActorFields })),
+    ),
     steps: Type.Array(
       Type.Object(
         {
           stepId: Type.String(),
           actorId: Type.String(),
+          ...LiveHistoryActorFields,
           startedAt: IsoInstantSchema,
           endedAt: IsoInstantSchema,
         },

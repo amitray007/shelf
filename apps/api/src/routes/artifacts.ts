@@ -448,19 +448,25 @@ export async function registerArtifactRoutes(
       const snapshots = await Promise.all(
         history.items
           .filter(({ kind }) => kind === 'live')
-          .map(({ revisionId }) => live.readLiveSnapshot(history.artifactId, revisionId)),
+          .map(({ revisionId }) =>
+            live.readLiveSnapshot(history.artifactId, revisionId, { includeActors: true }),
+          ),
       );
       return {
         ...history,
         liveGroups: snapshots.flatMap((snapshot) => {
           if (snapshot?.steps === undefined || snapshot.steps.length === 0) return [];
+          const actors = new Map(snapshot.actors?.map((actor) => [actor.actorId, actor]));
+          const contributors = snapshot.contributors ?? [];
           return [
             {
               revisionId: snapshot.revisionId,
-              contributors: snapshot.contributors ?? [],
+              contributors,
+              contributorDetails: contributors.map((actorId) => actors.get(actorId) ?? { actorId }),
               steps: snapshot.steps.map(({ stepId, actorId, startedAt, endedAt }) => ({
                 stepId,
                 actorId,
+                ...actors.get(actorId),
                 startedAt: startedAt.toISOString(),
                 endedAt: endedAt.toISOString(),
               })),

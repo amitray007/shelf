@@ -70,11 +70,13 @@ export function liveSnapshots(
       `.execute(database);
       return row?.hash ?? undefined;
     },
-    async readLiveSnapshot(artifactId, revisionId) {
+    async readLiveSnapshot(artifactId, revisionId, options) {
       const {
         rows: [revision],
-      } = await sql<ObjectRow & { contributors: string[]; group_id: string | null }>`
-        select content_id, content_hash, byte_count,
+      } = await sql<
+        ObjectRow & { contributors: string[]; group_id: string | null; installation_id: string }
+      >`
+        select content_id, content_hash, byte_count, installation_id,
           array(select jsonb_array_elements_text((publisher_metadata ->> 'liveContributors')::jsonb)) as contributors,
           (select group_id from shelf_live_groups where sealed_revision_id = revision_id) as group_id
         from shelf_revisions
@@ -88,14 +90,34 @@ export function liveSnapshots(
         select path, kind, media_type, content_id, content_hash, byte_count from shelf_revision_entries
         where revision_id = ${revisionId} order by path
       `.execute(database);
+      const steps =
+        revision.group_id === null ? [] : await liveGroups(database).listSteps(revision.group_id);
+      const actorIds = [
+        ...new Set([...revision.contributors, ...steps.map(({ actorId }) => actorId)]),
+      ];
+      const actors =
+        options?.includeActors === true && actorIds.length > 0
+          ? (
+              await sql<{ actorId: string; displayName: string; kind: 'human' | 'agent' }>`
+            select actor.actor_id as "actorId",
+              coalesce(nullif(person.name, ''), actor.actor_name) as "displayName",
+              case when actor.actor_kind = 'service' then 'agent' else 'human' end as kind
+            from shelf_actors as actor
+            left join auth."user" as person on person.id = actor.auth_user_id
+              and actor.actor_kind = 'human'
+            where actor.installation_id = ${revision.installation_id}
+              and actor.actor_id = any(${actorIds}::text[])
+          `.execute(database)
+            ).rows
+          : undefined;
       return {
         artifactId,
         revisionId,
         manifest: descriptor(revision),
         contentHash: revision.content_hash,
         contributors: revision.contributors,
-        steps:
-          revision.group_id === null ? [] : await liveGroups(database).listSteps(revision.group_id),
+        steps,
+        ...(actors === undefined ? {} : { actors }),
         entries: rows.map((row) =>
           row.kind === 'directory'
             ? { path: row.path, kind: row.kind }

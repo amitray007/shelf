@@ -36,11 +36,16 @@ export interface StoredLiveSnapshot {
   entries: readonly StoredFolderEntry[];
   contributors?: readonly string[];
   steps?: readonly LiveStep[];
+  actors?: readonly { actorId: string; displayName: string; kind: 'human' | 'agent' }[];
 }
 
 export interface LiveSnapshotRepository {
   latestSnapshotHash(artifactId: string): Promise<string | undefined>;
-  readLiveSnapshot(artifactId: string, revisionId: string): Promise<StoredLiveSnapshot | undefined>;
+  readLiveSnapshot(
+    artifactId: string,
+    revisionId: string,
+    options?: { includeActors?: boolean },
+  ): Promise<StoredLiveSnapshot | undefined>;
   /** Called inside the live artifact transaction. */
   insertLiveSnapshot(
     input: StoredLiveSnapshot & {

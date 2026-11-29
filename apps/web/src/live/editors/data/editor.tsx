@@ -21,7 +21,7 @@ import type {
   LiveSyncState,
 } from '../../editor-module.js';
 import { editor as placeholder } from '../../placeholder-editor.js';
-import { type DataShareSource, dataSharePath, useSlots } from './slot-data.js';
+import { type DataShareSource, type DataSlotSource, type SealedDataSource, dataSharePath, useSlots } from './slot-data.js';
 import { TileForm } from './tile-form.js';
 import { Freshness, TileBody } from './tile.js';
 import 'react-grid-layout/css/styles.css';
@@ -29,7 +29,7 @@ import './editor.css';
 
 interface DashboardProps {
   artifactId: string;
-  source: LiveSyncSource;
+  source: DataSlotSource;
   document: Doc;
   provider: HocuspocusProvider | null;
   editable: boolean;
@@ -242,17 +242,22 @@ export function PinnedDataDashboard({
   source,
 }: {
   artifactId: string;
-  source: DataShareSource;
+  source: DataShareSource | SealedDataSource;
 }) {
-  const [state, setState] = useState<{ path: string; document?: Doc }>();
-  const path = `${dataSharePath(source)}/data`;
+  const [state, setState] = useState<{ path: string; document?: Doc; slots?: Extract<DataSlotSource, { kind: 'sealed' }>['slots'] }>();
+  const path = source.kind === 'sealed' ? source.entryUrl('content.json') : `${dataSharePath(source)}/data`;
+  const slotsPath = source.kind === 'sealed' ? source.entryUrl('slots.json') : undefined;
   useEffect(() => {
     const controller = new AbortController();
     const document = new Doc();
-    void fetch(path, { credentials: 'same-origin', cache: 'no-store', signal: controller.signal })
-      .then(async (response) => {
-        if (!response.ok) throw new Error('The sealed dashboard is unavailable.');
-        const snapshot = (await response.json()) as {
+    async function load(url: string) {
+      const response = await fetch(url, { credentials: 'same-origin', cache: 'no-store', signal: controller.signal });
+      if (!response.ok) throw new Error('The sealed dashboard is unavailable.');
+      return response.json() as Promise<unknown>;
+    }
+    void Promise.all([load(path), slotsPath === undefined ? undefined : load(slotsPath)])
+      .then(([content, index]) => {
+        const snapshot = content as {
           tiles: Record<string, DataTile>;
           layout: Record<string, DataPosition>;
         };
@@ -260,7 +265,8 @@ export function PinnedDataDashboard({
         const { tiles, layout } = dataMaps(document);
         for (const [id, tile] of Object.entries(snapshot.tiles)) tiles.set(id, tile);
         for (const [id, position] of Object.entries(snapshot.layout)) layout.set(id, position);
-        setState({ path, document });
+        const slots = index as Extract<DataSlotSource, { kind: 'sealed' }>['slots'] | undefined;
+        setState({ path, document, ...(slots === undefined ? {} : { slots }) });
         return undefined;
       })
       .catch(() => {
@@ -270,7 +276,7 @@ export function PinnedDataDashboard({
       controller.abort();
       document.destroy();
     };
-  }, [path]);
+  }, [path, slotsPath]);
   if (state?.path !== path) return <output>Loading dashboard…</output>;
   if (state.document === undefined) return <output>The sealed dashboard is unavailable.</output>;
   return (
@@ -278,7 +284,7 @@ export function PinnedDataDashboard({
       key={path}
       artifactId={artifactId}
       document={state.document}
-      source={source}
+      source={source.kind === 'sealed' ? { ...source, slots: state.slots ?? [] } : source}
       provider={null}
       editable={false}
     />

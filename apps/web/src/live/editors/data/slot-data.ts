@@ -11,6 +11,20 @@ export interface SlotData {
   rows: LiveSlotRow[];
 }
 
+export interface SealedDataSource {
+  kind: 'sealed';
+  entryUrl(path: string): string;
+}
+
+interface SealedSlot {
+  slotName: string;
+  path: string;
+  version: number;
+  createdAt?: string;
+}
+
+export type DataSlotSource = LiveSyncSource | (SealedDataSource & { slots: readonly SealedSlot[] });
+
 export type DataShareSource = Exclude<LiveSyncSource, { kind: 'member' }>;
 
 export function dataSharePath(source: DataShareSource): string {
@@ -29,9 +43,30 @@ export function slotPath(source: LiveSyncSource, artifactId: string, slot: strin
 
 export type SlotState = { state: 'ready'; data: SlotData } | { state: 'error'; message: string };
 
-async function fetchSlot(path: string, signal: AbortSignal): Promise<SlotState> {
+type SlotRequest = { path: string; sealed?: SealedSlot };
+
+function slotRequest(source: DataSlotSource, artifactId: string, name: string): SlotRequest | null {
+  if (source.kind !== 'sealed') return { path: slotPath(source, artifactId, name) };
+  const slot = source.slots.find(({ slotName }) => slotName === name);
+  return slot ? { path: source.entryUrl(slot.path), sealed: slot } : null;
+}
+
+async function fetchSlot({ path, sealed }: SlotRequest, signal: AbortSignal): Promise<SlotState> {
   const response = await fetch(path, { credentials: 'same-origin', cache: 'no-store', signal });
   if (!response.ok) return { state: 'error', message: 'The slot is missing or unavailable.' };
+  if (sealed !== undefined) {
+    const rows = (await response.json()) as LiveSlotRow[];
+    if (!Array.isArray(rows)) return { state: 'error', message: 'The slot data is invalid.' };
+    return {
+      state: 'ready',
+      data: {
+        rows,
+        fields: [...new Set(rows.flatMap(Object.keys))],
+        version: sealed.version,
+        createdAt: sealed.createdAt ?? null,
+      },
+    };
+  }
   const data = (await response.json()) as SlotData;
   if (!Array.isArray(data.rows) || !Array.isArray(data.fields)) {
     return { state: 'error', message: 'The slot data is invalid.' };
@@ -40,24 +75,26 @@ async function fetchSlot(path: string, signal: AbortSignal): Promise<SlotState> 
 }
 
 export function useSlots(
-  source: LiveSyncSource,
+  source: DataSlotSource,
   artifactId: string,
   names: readonly string[],
   provider: HocuspocusProvider | null,
 ) {
   const [slots, setSlots] = useState<ReadonlyMap<string, SlotState>>(() => new Map());
-  const paths = JSON.stringify(names.map((name) => [name, slotPath(source, artifactId, name)]));
+  const paths = JSON.stringify(names.map((name) => [name, slotRequest(source, artifactId, name)]));
   useEffect(() => {
     const active = new Map<string, AbortController>();
-    const routes = new Map<string, string>(JSON.parse(paths) as [string, string][]);
-    async function read(name: string, path: string) {
+    const routes = new Map<string, SlotRequest | null>(JSON.parse(paths) as [string, SlotRequest | null][]);
+    async function read(name: string, request: SlotRequest | null) {
       active.get(name)?.abort();
       const controller = new AbortController();
       active.set(name, controller);
       const { signal } = controller;
       let next: SlotState;
       try {
-        next = await fetchSlot(path, signal);
+        next = request === null
+          ? { state: 'error', message: 'The slot is missing or unavailable.' }
+          : await fetchSlot(request, signal);
       } catch (error) {
         next = {
           state: 'error',
