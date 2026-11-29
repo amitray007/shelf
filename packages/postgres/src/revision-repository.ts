@@ -34,6 +34,7 @@ import { initialArtifactNameFromFileName } from '@shelf/core';
 import { sql, type Transaction } from 'kysely';
 
 import type { RevisionRow, ShelfPostgresDatabase, ShelfPostgresSchema } from './database.js';
+import { createPostgresLiveRepositories } from './live/repositories.js';
 import { autoTrashDeadline } from './retention-deadline.js';
 
 type DatabaseExecutor = ShelfPostgresDatabase | Transaction<ShelfPostgresSchema>;
@@ -1414,15 +1415,7 @@ export class PostgresRevisionRepository
     return findArtifactDeletionState(this.#database, artifactId);
   }
 
-  deleteArtifact(request: {
-    installationId: string;
-    workspaceId: string;
-    artifactId: string;
-    actorId: string;
-    deletedAt: string;
-    recoverableUntil: string;
-    reason: 'manual' | 'retention';
-  }) {
+  deleteArtifact(request: Parameters<ArtifactDeletionRepository['deleteArtifact']>[0]) {
     return this.#database.transaction().execute(async (transaction) => {
       const artifact = await transaction
         .selectFrom('shelf_artifacts')
@@ -1450,6 +1443,20 @@ export class PostgresRevisionRepository
         };
       }
 
+      if (request.liveSeal !== undefined) {
+        await sql`savepoint seal_before_trash`.execute(transaction);
+        try {
+          await request.liveSeal.seal(
+            createPostgresLiveRepositories(transaction),
+            request.artifactId,
+          );
+        } catch (error) {
+          // Leave the unsealed group durable so recovery can try again.
+          await sql`rollback to savepoint seal_before_trash`.execute(transaction);
+          request.liveSeal.onError(error);
+        }
+        await sql`release savepoint seal_before_trash`.execute(transaction);
+      }
       const deletedAt = new Date(request.deletedAt);
       const recoverableUntil = new Date(request.recoverableUntil);
       const revoked = await transaction

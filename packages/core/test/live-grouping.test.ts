@@ -1,6 +1,11 @@
 import { afterEach, describe, expect, it, vi } from 'vitest';
 
-import { createLiveGroupingService, type LiveGroup, type LiveRepositories } from '../src/index.js';
+import {
+  createLiveGroupingService,
+  type LiveGroup,
+  type LiveRepositories,
+  ShelfCoreError,
+} from '../src/index.js';
 
 function fixture() {
   vi.useFakeTimers();
@@ -24,8 +29,9 @@ function fixture() {
     async getFrozenGroup() {
       return frozen ? current : undefined;
     },
-    async freezeGroup() {
+    async freezeGroup(group: LiveGroup) {
       frozen = true;
+      return group;
     },
     async getSettings() {
       return epoch;
@@ -42,7 +48,7 @@ function fixture() {
   const onError = vi.fn();
   const grouping = createLiveGroupingService({
     repositories,
-    sealer: { seal },
+    sealer: { seal, freeze: (repos, group) => repos.freezeGroup(group, []) },
     onError,
     now: () => new Date(),
     schedule(delay, run) {
@@ -70,12 +76,37 @@ function fixture() {
       sequence: 1,
       at: new Date(),
     });
-  return { grouping, repositories, seal, onError, setGroup, notify };
+  return {
+    grouping,
+    repositories,
+    seal,
+    onError,
+    setGroup,
+    notify,
+    clearGroup() {
+      current = undefined;
+    },
+  };
 }
 
 afterEach(() => vi.useRealTimers());
 
 describe('live grouping timers', () => {
+  it('stops automatic seal retries when the artifact goes to Trash', async () => {
+    const { setGroup, clearGroup, notify, seal, onError } = fixture();
+    setGroup(0, 500);
+    seal.mockImplementationOnce(async () => {
+      clearGroup();
+      throw new ShelfCoreError('ARTIFACT_NOT_FOUND', 'The artifact is in Trash.', {
+        retryable: false,
+      });
+    });
+    await notify();
+    await vi.advanceTimersByTimeAsync(120_000);
+    expect(onError).not.toHaveBeenCalled();
+    expect(seal).toHaveBeenCalledOnce();
+    expect(vi.getTimerCount()).toBe(0);
+  });
   it('seals a recent committed orphan before returning', async () => {
     const { grouping, seal, setGroup } = fixture();
     setGroup(0, 500);

@@ -223,7 +223,7 @@ export async function createShelfServer(
     const now = () => new Date();
     const sealer = createLiveSealer({
       ...persistence,
-      source: createLiveSnapshotSource({ repositories, contentReader: persistence.contentReader }),
+      source: createLiveSnapshotSource(),
     });
     const reportError = (error: unknown) =>
       app?.log.error({ err: error }, 'Shelf live commit follow-up failed.');
@@ -315,11 +315,12 @@ export async function createShelfServer(
         origin,
         engines,
         assertWritable: grouping.assertWritable,
-        sheetBindings: (artifactId, epoch) =>
+        sheetBindings: (artifactId, epoch, signal) =>
           readSheetBindings(
             { repositories, contentReader: persistence.contentReader },
             artifactId,
             epoch,
+            signal,
           ),
         ...(board === undefined ? {} : { board }),
         artifacts:
@@ -344,6 +345,17 @@ export async function createShelfServer(
         onEditModeChanged: yjs.lockChanged,
         onSlotPushed: yjs.slotPushed,
         checkpoint: grouping.checkpoint,
+        lifecycle: {
+          beforeTrash: { seal: grouping.sealBeforeTrash, onError: reportError },
+          async afterRecovery(artifactId) {
+            try {
+              const settings = await repositories.getSettings(artifactId);
+              if (settings !== undefined) await grouping.sealAfterRecovery(settings);
+            } catch (error) {
+              reportError(error);
+            }
+          },
+        },
         boardEnabled: board !== undefined,
         sheetsEnabled: config.sheetsEnabled ?? false,
       },

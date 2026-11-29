@@ -11,6 +11,7 @@ import { sealFolderManifest } from '../../folders/publish.js';
 import {
   canonicalFolderManifest,
   normalizePortableFolderPath,
+  type StoredFolderEntry,
   type StoredFolderDirectoryEntry,
   type StoredFolderFileEntry,
 } from '../../folders/snapshot.js';
@@ -28,6 +29,8 @@ export {
 export const LIVE_SNAPSHOT_MEDIA_TYPE = 'application/vnd.shelf.live-snapshot+json';
 
 export interface LiveSealer {
+  /** Record the boundary and its slot versions inside the same artifact transaction. */
+  freeze(repositories: LiveRepositories, group: LiveGroup): Promise<LiveGroup>;
   seal(
     repositories: LiveRepositories,
     group: LiveGroup,
@@ -230,7 +233,7 @@ async function writeSnapshot(
   repositories: LiveRepositories,
   artifactId: string,
   snapshot: LiveSnapshot,
-  previousHash?: string,
+  previous: readonly StoredFolderEntry[] = [],
 ): Promise<StoredLiveSnapshot | undefined> {
   const { contentStore, generateRevisionId = () => createOpaqueId('rev') } = dependencies;
   assertLiveSnapshotLimits(
@@ -263,8 +266,15 @@ async function writeSnapshot(
     files.push(await snapshotAsset(repositories, artifactId, path));
   }
   const directories = snapshotDirectories(files);
+  const visibleFiles = (entries: readonly StoredFolderEntry[]) =>
+    entries.filter(({ path }) => path !== LIVE_SNAPSHOT_FILES.state);
+  if (
+    previous.length > 0 &&
+    canonicalFolderManifest(visibleFiles([...directories, ...files])).contentHash ===
+      canonicalFolderManifest(visibleFiles(previous)).contentHash
+  )
+    return undefined;
   const canonical = canonicalFolderManifest([...directories, ...files]);
-  if (canonical.contentHash === previousHash) return undefined;
 
   const entries: StoredFolderFileEntry[] = [];
   for (const file of files) entries.push(await writeFile(file));
@@ -290,7 +300,7 @@ export function createLiveInitialSeal(
         settings?.liveType !== liveType ||
         committed?.state.committedSequence !== 0 ||
         settings.epoch !== committed.state.epoch ||
-        (await repositories.latestSnapshotHash(artifactId)) !== undefined
+        (await repositories.latestSnapshotEntries(artifactId)).length > 0
       ) {
         throw new ShelfCoreError(
           'LIVE_EDIT_CONFLICT',
@@ -323,6 +333,25 @@ export function createLiveInitialSeal(
 export function createLiveSealer(dependencies: LiveSealerDependencies): LiveSealer {
   const { source } = dependencies;
   return {
+    async freeze(repositories, group) {
+      const { artifactId, epoch, throughSequence = 0 } = group;
+      const settings = await repositories.getSettings(artifactId);
+      if (settings?.epoch !== epoch)
+        throw unavailable('The live group epoch changed before freezing.');
+      let slots = group.frozenSlots ?? [];
+      if (settings.liveType !== 'board' && throughSequence > 0 && source.slotNames) {
+        const committed = await repositories.readState(artifactId, throughSequence);
+        if (
+          committed === undefined ||
+          throughSequence < committed.state.compactedThroughSequence ||
+          throughSequence > committed.state.committedSequence
+        )
+          throw unavailable('The live group cannot be reconstructed at its committed sequence.');
+        const names = source.slotNames({ ...committed, settings, sequence: throughSequence });
+        slots = await repositories.readSlotReferences(artifactId, [...new Set(names)]);
+      }
+      return repositories.freezeGroup(group, slots);
+    },
     async seal(repositories, group, at, options) {
       const { artifactId, epoch, throughSequence = 0 } = group;
       const publish = async (commit: (transaction: LiveRepositories) => Promise<string | null>) => {
@@ -366,14 +395,14 @@ export function createLiveSealer(dependencies: LiveSealerDependencies): LiveSeal
         state: committed.state,
         tail: committed.tail.filter(({ sequence }) => sequence <= throughSequence),
         sequence: throughSequence,
-        slots: repositories,
+        ...(group.frozenSlots === undefined ? { slots: repositories } : {}),
       });
       const sealed = await writeSnapshot(
         dependencies,
         repositories,
         artifactId,
-        snapshot,
-        await repositories.latestSnapshotHash(artifactId),
+        { ...snapshot, slots: group.frozenSlots ?? snapshot.slots },
+        await repositories.latestSnapshotEntries(artifactId),
       );
       return publish(async (transaction) => {
         if (sealed !== undefined) {

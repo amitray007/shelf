@@ -14,6 +14,7 @@ import {
 } from '@shelf/contracts';
 import {
   createArtifactLifecycleService,
+  type LiveArtifactLifecycleHooks,
   createProtectedSessionEstablishmentService,
   createShareAccessService,
   createShareResolutionService,
@@ -328,6 +329,7 @@ export function readViewerSessionCookie(
 export async function registerShareRoutes(
   app: FastifyInstance,
   dependencies: ShelfAppDependencies,
+  liveLifecycle?: LiveArtifactLifecycleHooks,
 ): Promise<ShareDocumentReader> {
   app.addContentTypeParser(
     'application/x-www-form-urlencoded',
@@ -355,6 +357,7 @@ export async function registerShareRoutes(
     authorizer: dependencies.authorizer,
     artifacts: dependencies.revisionRepository,
     deletions: dependencies.artifactDeletionRepository,
+    ...(liveLifecycle === undefined ? {} : { liveLifecycle }),
     ...(dependencies.artifactClock === undefined ? {} : { clock: dependencies.artifactClock }),
   });
   const resolution = createShareResolutionService({

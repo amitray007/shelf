@@ -4,6 +4,7 @@ import type {
   LiveEpoch,
   LiveJournalEntry,
   LiveSettings,
+  LiveSlotReference,
   LiveSlotRepository,
   LiveState,
   LiveStep,
@@ -14,18 +15,22 @@ export interface LiveSnapshot {
   /** Canonical JSON bytes for the viewer export. */
   content: Uint8Array;
   assets: readonly string[];
-  slots: readonly { slotName: string; version: number }[];
+  slots: readonly LiveSlotReference[];
+}
+
+export interface LiveSnapshotInput {
+  settings: LiveSettings;
+  state: LiveState;
+  tail: readonly LiveJournalEntry[];
+  sequence: number;
 }
 
 export interface LiveSnapshotSource {
+  slotNames?(input: LiveSnapshotInput): Iterable<string>;
   /** Reconstruct exactly sequence from the supplied base and journal prefix. */
-  snapshot(input: {
-    settings: LiveSettings;
-    state: LiveState;
-    tail: readonly LiveJournalEntry[];
-    sequence: number;
-    slots?: Pick<LiveSlotRepository, 'readSlotVersion'>;
-  }): Promise<LiveSnapshot>;
+  snapshot(
+    input: LiveSnapshotInput & { slots?: Pick<LiveSlotRepository, 'readSlotVersion'> },
+  ): Promise<LiveSnapshot>;
 }
 
 export interface StoredLiveSnapshot {
@@ -40,7 +45,7 @@ export interface StoredLiveSnapshot {
 }
 
 export interface LiveSnapshotRepository {
-  latestSnapshotHash(artifactId: string): Promise<string | undefined>;
+  latestSnapshotEntries(artifactId: string): Promise<readonly StoredFolderEntry[]>;
   readLiveSnapshot(
     artifactId: string,
     revisionId: string,

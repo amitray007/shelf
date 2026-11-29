@@ -3,6 +3,7 @@ import {
   type LiveInitialSeal,
   type LiveRepositories,
   type LiveSealerDependencies,
+  ShelfCoreError,
 } from '@shelf/core';
 
 import type { ShelfPostgresDatabase } from '../database.js';
@@ -21,6 +22,45 @@ export function createPostgresLiveRepositories(database: ShelfPostgresDatabase):
     ...liveGroups(database),
     ...liveSlots(database),
     ...liveSnapshots(database),
+    async withSlotRead(select, consume) {
+      for (let attempt = 0; ; attempt++) {
+        let selected = false;
+        try {
+          return await database
+            .transaction()
+            .setIsolationLevel('repeatable read')
+            .execute(async (transaction) => {
+              const repos = {
+                ...liveSettings(transaction),
+                ...liveState(transaction, true),
+                ...liveSlots(transaction, true),
+              };
+              const selection = await select(repos);
+              selected = true;
+              return consume(selection);
+            });
+        } catch (error) {
+          if (
+            selected ||
+            typeof error !== 'object' ||
+            error === null ||
+            !('code' in error) ||
+            error.code !== '40001'
+          )
+            throw error;
+          if (attempt >= 2) {
+            throw new ShelfCoreError(
+              'CONTENT_UNAVAILABLE',
+              'The live slot changed during the read.',
+              {
+                retryable: true,
+                cause: error,
+              },
+            );
+          }
+        }
+      }
+    },
     transaction(artifactId, work, options) {
       return inTransaction(database, (transaction) => {
         const run = async () => {

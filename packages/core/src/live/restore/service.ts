@@ -41,7 +41,12 @@ interface LiveRestoreDependencies {
 
 export interface LiveRestoreService {
   restore(
-    input: LiveEpoch & { revisionId: string; actorId: string; idempotencyKey?: string },
+    input: LiveEpoch & {
+      revisionId: string;
+      actorId: string;
+      idempotencyKey?: string;
+      requireOpen?: boolean;
+    },
   ): Promise<LiveEpochChanged & { replayed: boolean }>;
 }
 
@@ -88,7 +93,14 @@ export function createLiveRestoreService(
     generateRevisionId = () => createOpaqueId('rev'),
   } = dependencies;
   return {
-    async restore({ artifactId, epoch, revisionId: sourceRevisionId, actorId, idempotencyKey }) {
+    async restore({
+      artifactId,
+      epoch,
+      revisionId: sourceRevisionId,
+      actorId,
+      idempotencyKey,
+      requireOpen,
+    }) {
       const key =
         idempotencyKey === undefined ? undefined : { artifactId, actorId, idempotencyKey };
       let replayed = false;
@@ -108,8 +120,14 @@ export function createLiveRestoreService(
             return result;
           }
         }
-        if ((await transaction.getSettings(artifactId))?.epoch !== epoch) {
+        const settings = await transaction.getSettings(artifactId);
+        if (settings?.epoch !== epoch) {
           throw new ShelfCoreError('LIVE_EDIT_CONFLICT', 'The live artifact epoch changed.', {
+            retryable: false,
+          });
+        }
+        if (requireOpen && settings.editMode === 'locked') {
+          throw new ShelfCoreError('LIVE_ARTIFACT_LOCKED', 'The live artifact is locked.', {
             retryable: false,
           });
         }

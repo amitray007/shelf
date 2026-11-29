@@ -24,7 +24,7 @@ describe('live restore identity', () => {
     const onEpochChanged = vi.fn();
     const restore = createLiveRestoreService({
       repositories,
-      sealer: { seal: vi.fn() },
+      sealer: { freeze: vi.fn(), seal: vi.fn() },
       contentReader: { read: vi.fn() },
       now: () => new Date(0),
       onEpochChanged,

@@ -34,6 +34,7 @@ import {
   ArtifactNotFoundError,
   AuthorizationDeniedError,
   type LiveEpoch,
+  type LiveArtifactLifecycleHooks,
   type LiveRestoreService,
   type LiveRepositories,
   type LiveSettings,
@@ -80,6 +81,7 @@ export interface LiveArtifactHttpOptions {
   agentName?: (installationId: string, credentialId: string) => Promise<string | undefined>;
   onSlotPushed?: (artifactId: string, slotName: string, version: number) => void;
   checkpoint?: (input: LiveEpoch) => Promise<string | null>;
+  lifecycle?: LiveArtifactLifecycleHooks;
   boardEnabled?: boolean;
   sheetsEnabled?: boolean;
 }
@@ -415,6 +417,7 @@ export function registerLiveArtifactRoutes(
           epoch: current.epoch,
           actorId: actor.actorId,
           ...request.body,
+          requireOpen: actor.authenticationMethod === 'human-session',
         })),
       };
     },

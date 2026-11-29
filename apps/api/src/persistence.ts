@@ -76,10 +76,7 @@ export function createShelfPersistence(
       database,
       initialSeal ??
         createPostgresLiveInitialSeal({
-          source: createLiveSnapshotSource({
-            repositories: liveRepositories,
-            contentReader: contentStorage,
-          }),
+          source: createLiveSnapshotSource(),
           contentStore: contentStorage,
           contentReader: contentStorage,
         }),

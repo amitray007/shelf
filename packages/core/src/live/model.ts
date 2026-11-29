@@ -50,6 +50,7 @@ export interface LiveGroup extends LiveEpoch {
   openedAt: Date;
   lastEditAt: Date;
   throughSequence?: number;
+  frozenSlots?: readonly LiveSlotReference[];
   sealedAt: Date | null;
   sealedRevisionId: string | null;
 }
@@ -65,6 +66,10 @@ export interface LiveStep {
 
 export type LiveSlot = Required<LiveSlotDeclaration> & { artifactId: string };
 export type LiveSlotKey = Pick<LiveSlot, 'artifactId' | 'slotName'>;
+export interface LiveSlotReference {
+  slotName: string;
+  version: number;
+}
 export type LiveSlotPayload =
   | { inlineRows: LiveSlotRow[] }
   | { contentId: string; contentHash: string; byteCount: number };
@@ -118,7 +123,7 @@ export interface LiveGroupRepository {
   lastGroupedSequence(input: LiveEpoch): Promise<number>;
   getOpenGroup(artifactId: string): Promise<LiveGroup | undefined>;
   getFrozenGroup(artifactId: string): Promise<LiveGroup | undefined>;
-  freezeGroup(group: LiveGroup): Promise<void>;
+  freezeGroup(group: LiveGroup, slots: readonly LiveSlotReference[]): Promise<LiveGroup>;
   reopenLatestGroup(group: LiveGroup): Promise<boolean>;
   readFrozenBoardState(group: LiveGroup): Promise<Uint8Array | undefined>;
   extendGroup(
@@ -143,6 +148,10 @@ export interface LiveSlotRepository {
     >,
   ): Promise<LiveSlotVersion | undefined>;
   readSlotVersion(input: LiveSlotKey & { version?: number }): Promise<LiveSlotVersion | undefined>;
+  readSlotReferences(
+    artifactId: string,
+    slotNames: readonly string[],
+  ): Promise<LiveSlotReference[]>;
 }
 
 export interface LiveRepositories
@@ -160,4 +169,14 @@ export interface LiveRepositories
     work: (repositories: LiveRepositories) => Promise<Result>,
     options?: { offlineSeal?: boolean },
   ): Promise<Result>;
+  /** Select against one committed snapshot and retain selected slot payloads through consumption. */
+  withSlotRead<Selection, Result>(
+    select: (repositories: LiveSlotReadRepositories) => Promise<Selection>,
+    consume: (selection: Selection) => Promise<Result>,
+  ): Promise<Result>;
 }
+
+export type LiveSlotReadRepositories = Pick<
+  LiveRepositories,
+  'getSettings' | 'readState' | 'getSlot' | 'readSlotVersion'
+>;

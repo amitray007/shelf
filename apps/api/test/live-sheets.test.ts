@@ -52,7 +52,8 @@ describe('sheet state', () => {
       await expect(projectSheet(doc, 'sheet', options).then(() => undefined)).rejects.toMatchObject(
         { code: 'LIVE_STATE_TOO_LARGE', message: expect.stringContaining('32 MiB') },
       );
-      const snapshot = await createSheetSnapshotSource(options).snapshot({
+      const snapshot = await createSheetSnapshotSource().snapshot({
+        slots: options.repositories,
         settings: {
           artifactId: 'sheet',
           liveType: 'sheet',

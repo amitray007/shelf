@@ -1,4 +1,4 @@
-import type { ContentReader, LiveRepositories, LiveSnapshotSource } from '@shelf/core';
+import type { LiveRepositories, LiveSnapshotInput, LiveSnapshotSource } from '@shelf/core';
 import { dataTileSlot, readDataDashboard } from '@shelf/core/live/data';
 import { sheetModel } from '@shelf/core/live/sheets';
 import { slideChartSlots } from '@shelf/core/live/slides';
@@ -60,12 +60,23 @@ function slidesProjection(doc: Y.Doc) {
   };
 }
 
-function slotNames(projection: ReturnType<typeof readDataDashboard> | { content?: unknown[] }) {
-  return new Set(
-    'tiles' in projection
-      ? Object.values(projection.tiles).flatMap((tile) => dataTileSlot(tile) ?? [])
-      : slideChartSlots(projection.content ?? []),
-  );
+function yjsProjection(doc: Y.Doc, type: LiveSnapshotInput['settings']['liveType']) {
+  if (type === 'data') return readDataDashboard(doc);
+  if (type === 'slides') return slidesProjection(doc);
+  if (type === 'doc') return readDoc(doc).toJSON();
+  return doc.toJSON();
+}
+
+function yjsSlotNames(doc: Y.Doc, type: LiveSnapshotInput['settings']['liveType']): Set<string> {
+  if (type === 'sheet')
+    return new Set([...sheetModel(doc).bindings.values()].map(({ slot }) => slot));
+  if (type === 'data')
+    return new Set(
+      Object.values(readDataDashboard(doc).tiles).flatMap((tile) => dataTileSlot(tile) ?? []),
+    );
+  if (type === 'slides' || type === 'doc')
+    return new Set(slideChartSlots(yjsProjection(doc, type).content ?? []));
+  return new Set();
 }
 
 export async function committedSlotNames(
@@ -77,32 +88,32 @@ export async function committedSlotNames(
   const doc = new Y.Doc();
   try {
     replayYjsState(doc, stored);
-    if (settings.liveType === 'data') return slotNames(readDataDashboard(doc));
-    if (settings.liveType === 'slides') return slotNames(slidesProjection(doc));
-    if (settings.liveType === 'sheet')
-      return new Set([...sheetModel(doc).bindings.values()].map(({ slot }) => slot));
-    return slotNames(readDoc(doc).toJSON() as { content?: unknown[] });
+    return yjsSlotNames(doc, settings.liveType);
+  } finally {
+    doc.destroy();
+  }
+}
+
+function snapshotSlotNames({ settings, state, tail, sequence }: LiveSnapshotInput) {
+  const doc = new Y.Doc();
+  try {
+    replayYjsState(doc, { state, tail: tail.filter((entry) => entry.sequence <= sequence) });
+    return yjsSlotNames(doc, settings.liveType);
   } finally {
     doc.destroy();
   }
 }
 
 export const yjsSnapshotSource: LiveSnapshotSource = {
+  slotNames: snapshotSlotNames,
   async snapshot({ settings, state, tail, sequence, slots: slotReader }) {
     const doc = new Y.Doc();
     try {
       replayYjsState(doc, { state, tail: tail.filter((entry) => entry.sequence <= sequence) });
-      const type = settings.liveType;
-      const projection =
-        type === 'slides'
-          ? slidesProjection(doc)
-          : type === 'data'
-            ? readDataDashboard(doc)
-            : undefined;
-      const content = projection ?? (type === 'doc' ? readDoc(doc).toJSON() : doc.toJSON());
+      const content = yjsProjection(doc, settings.liveType);
       const slots: { slotName: string; version: number }[] = [];
-      if ((type === 'data' || type === 'slides' || type === 'doc') && slotReader !== undefined) {
-        for (const slotName of slotNames(projection ?? (content as { content?: unknown[] }))) {
+      if (slotReader !== undefined) {
+        for (const slotName of yjsSlotNames(doc, settings.liveType)) {
           const version = await slotReader.readSlotVersion({
             artifactId: settings.artifactId,
             slotName,
@@ -122,12 +133,10 @@ export const yjsSnapshotSource: LiveSnapshotSource = {
   },
 };
 
-export function createLiveSnapshotSource(options: {
-  repositories: Pick<LiveRepositories, 'readSlotVersion'>;
-  contentReader: ContentReader;
-}): LiveSnapshotSource {
-  const sheets = createSheetSnapshotSource(options);
+export function createLiveSnapshotSource(): LiveSnapshotSource {
+  const sheets = createSheetSnapshotSource();
   return {
+    slotNames: snapshotSlotNames,
     snapshot(input) {
       const type = input.settings.liveType;
       const source =

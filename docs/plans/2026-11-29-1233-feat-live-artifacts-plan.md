@@ -70,7 +70,7 @@ Files and folders keep their current behavior.
 
 - **LR1.** An artifact has kind `file`, `folder`, or `live`. A live artifact has exactly one live type: `doc`, `sheet`, `slides`, `data`, or `board`. The live type is fixed at creation. V1 enables all five types.
 - **LR2.** Live artifacts keep every existing artifact behavior: rename, shares, Latest and pinned targets, retention, Trash, recovery, comments, and provenance.
-- **LR3.** A live artifact has an edit mode, `open` or `locked`. `open` allows interactive edits from the owner's browser and from agents. `locked` rejects interactive browser edits, but agents with the `live.edit` grant and slot pushes still work. Locked mode suits dashboards that an agent maintains.
+- **LR3.** A live artifact has an edit mode, `open` or `locked`. `open` allows interactive edits from the owner's browser and from agents. `locked` rejects interactive browser edits and revision restores from human sessions. Agents with the `live.edit` grant can still edit and restore. Authorized agent slot pushes still work. Locked mode suits dashboards that an agent maintains.
 - **LR4.** A Latest share shows the live working state and updates while open. A pinned share shows one sealed revision and never changes. A pinned view reads the slot payloads sealed into that revision, even after slot retention removes the source versions.
 - **LR5.** Live editing and slot pushes count as activity for automatic retention. An automatic live artifact enters the 30-day grace period only after 30 days with no edit, no push, and no active custom share.
 
@@ -191,7 +191,7 @@ Approving this plan requires these changes to the Product Contract and the [Deci
 - **KTD5. Slot data stays out of the CRDT document.**
   - Slot versions live in PostgreSQL. Large payloads go to content storage.
   - The shared document holds slot declarations, specs, and layout. An authorized stateless message announces the new version so viewers can fetch it over HTTP.
-  - When Shelf seals a group, it copies the referenced slot payloads into immutable sealed objects and records them in the revision manifest. Slot retention can then remove the source versions without affecting pinned views (AE1). A push never opens a group.
+  - When Shelf freezes a group, it records the versions of slots referenced by that group. Sealing copies those payloads into immutable objects and records them in the revision manifest. Slot retention can then remove the source versions without affecting pinned views (AE1). A push never opens a group.
 - **KTD6. Agents edit through presence-capable peers.**
   - Stamp actor identity on the server. Apply the same ticket, lock, revocation, size, and grouping rules as for browsers. Return success only after commit. Count authorized connections that can see the edit, including the owner and invisible visitors. Exclude agent peers from the viewer count.
   - For Yjs, open an authenticated loopback Hocuspocus provider with its own awareness for each active agent operation. If the integration needs direct transaction context, use a direct connection with an awareness bridge that forwards updates and owns heartbeat and removal (S4 RESULT.md).
