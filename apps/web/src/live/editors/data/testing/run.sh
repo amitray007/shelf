@@ -24,9 +24,11 @@ export SHELF_AUTH_SECRET=data-browser-auth-secret-at-least-32-characters
 export SHELF_SHARE_SIGNING_KEY=data-browser-share-signing-key-at-least-32-characters
 export SHELF_PRIVACY_KEY=data-browser-privacy-key-at-least-32-characters
 
-pnpm install --frozen-lockfile
-pnpm build
-env -u SHELF_WEB_ROOT pnpm exec vitest run apps/api/src/live/data/operations.test.ts apps/api/test/live-artifacts.integration.test.ts apps/api/test/live-runtime.integration.test.ts
+if [[ "${1:-}" != --browser-only ]]; then
+  pnpm install --frozen-lockfile
+  pnpm build
+  env -u SHELF_WEB_ROOT pnpm exec vitest run apps/api/src/live/data/operations.test.ts apps/api/test/live-artifacts.integration.test.ts apps/api/test/live-runtime.integration.test.ts
+fi
 pnpm --filter @shelf/web exec vite build --config src/live/editors/data/testing/vite.config.mjs
 
 admin=(node apps/api/dist/operator/cli.js)
@@ -38,12 +40,23 @@ SHELF_TOKEN=$("${admin[@]}" credential issue --name LiveDataFixture --grant work
   --grant workspace-main:revision.read --grant workspace-main:file.publish | jq -er '.token')
 export SHELF_TOKEN
 
-node apps/api/dist/server-cli.js >"$fixture_root/server.log" 2>&1 &
+node --input-type=module - >"$fixture_root/server.log" 2>&1 <<'JS' &
+import { createShelfServer } from './apps/api/dist/server.js';
+import { loadShelfServerConfig } from './apps/api/dist/server-config.js';
+
+const server = await createShelfServer(await loadShelfServerConfig());
+await server.start();
+process.once('SIGTERM', () => void server.close());
+JS
 server_pid=$!
 for attempt in $(seq 1 40); do
   if curl -fsS "$SHELF_AUTH_BASE_URL/health/ready" >/dev/null 2>&1; then break; fi
   if ! kill -0 "$server_pid" 2>/dev/null; then cat "$fixture_root/server.log"; exit 1; fi
   sleep 0.25
 done
+if ! curl -fsS "$SHELF_AUTH_BASE_URL/health/ready" >/dev/null 2>&1; then
+  cat "$fixture_root/server.log"
+  exit 1
+fi
 
 pnpm --filter @shelf/web exec playwright test --config src/live/editors/data/testing/playwright.config.ts

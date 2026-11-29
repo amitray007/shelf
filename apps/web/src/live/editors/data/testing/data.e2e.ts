@@ -80,7 +80,7 @@ test('push redraws Latest, sealed pin survives eviction, invalid push keeps the 
         '--file',
         rows,
         '--idempotency-key',
-        label,
+        `${artifactId}-${label}`,
         '--url',
         origin,
         '--allow-insecure-loopback',
@@ -92,7 +92,7 @@ test('push redraws Latest, sealed pin survives eviction, invalid push keeps the 
     const response = await request.post(
       `/api/v1/workspaces/workspace-main/artifacts/${artifactId}/shares`,
       {
-        headers: { ...headers, 'idempotency-key': revisionId ?? 'latest' },
+        headers: { ...headers, 'idempotency-key': revisionId ?? `${artifactId}-latest` },
         data: {
           accessType: 'public',
           target: revisionId === undefined ? { mode: 'latest' } : { mode: 'pinned', revisionId },
