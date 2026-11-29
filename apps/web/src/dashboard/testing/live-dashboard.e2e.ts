@@ -31,6 +31,7 @@ test('offers only enabled optional types', async ({ page }) => {
 test('creates, finds, restores, and shares a live document', async ({ page }, testInfo) => {
   const save = (name: string) =>
     page.screenshot({
+      animations: 'disabled',
       path: join(screenshots, testInfo.project.name, `${name}.png`),
     });
   const title = `Project notes ${testInfo.project.name}`;
