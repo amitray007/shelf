@@ -5,7 +5,7 @@ import { liveDocField } from '@shelf/core/live/doc';
 import { validateSheetTransition } from '@shelf/core/live/sheets';
 import { liveSlidesField } from '@shelf/core/live/slides';
 import { assertDeclaredSheetSlots, sheetError } from '../../sheets/operations.js';
-import { planYjsAgentUpdate, replayYjsState, validateYjsUpdate } from '@shelf/core/live/yjs';
+import { replayYjsState, YjsUpdateValidator } from '@shelf/core/live/yjs';
 import * as Y from 'yjs';
 
 import { changedCharts, validateChartReferences } from '../../content/charts.js';
@@ -38,6 +38,7 @@ export interface JournalOptions {
 
 export interface YjsRoom extends LiveEpoch {
   document: Document;
+  validation: YjsUpdateValidator;
   sequence: number;
   lastCompactCheck: number;
   queue: Promise<unknown>;
@@ -55,6 +56,7 @@ export async function loadRoom(
   replayYjsState(document, stored);
   return {
     document,
+    validation: new YjsUpdateValidator(document),
     artifactId,
     epoch: stored.state.epoch,
     sequence: stored.state.committedSequence,
@@ -190,19 +192,14 @@ export async function commitYjsUpdate(
 ): Promise<number | undefined> {
   signal.throwIfAborted();
 
-  const { artifactId, document, epoch } = room;
+  const { artifactId, document, epoch, validation } = room;
   const key = { artifactId, epoch };
   const settings = await roomSettings(room, options);
   signal.throwIfAborted();
   if (settings?.epoch !== epoch) throw new Error('The live artifact no longer permits this edit.');
   // An empty sync reply must let editors load legacy state before they can repair it.
   if (agent === undefined && isEmptyYjsUpdate(bytes)) return undefined;
-  const plan =
-    agent === undefined
-      ? { planned: true, update: bytes }
-      : planYjsAgentUpdate(document, agent.steps);
-  if (plan.update.byteLength > UPDATE_LIMIT) throw new Error('The Yjs update is too large.');
-  const conflicted = !plan.planned;
+  if (bytes.byteLength > UPDATE_LIMIT) throw new Error('The Yjs update is too large.');
   let sheetSlots: Set<string> | undefined;
   let tiles: ReturnType<typeof validateDataTransition> = [];
   let charts: ReturnType<typeof changedCharts> = [];
@@ -232,7 +229,12 @@ export async function commitYjsUpdate(
       // no default
     }
   };
-  const update = conflicted ? undefined : validateYjsUpdate(document, plan.update, validate);
+  const { planned, update } = validation.stage(agent?.steps ?? bytes, validate);
+  if (agent !== undefined && update !== undefined && update.byteLength > UPDATE_LIMIT) {
+    validation.reset();
+    throw new Error('The Yjs update is too large.');
+  }
+  const conflicted = !planned;
   const changed = update !== undefined;
   if (!changed && agent === undefined) return room.sequence;
 
@@ -281,7 +283,10 @@ export async function commitYjsUpdate(
       return { event, operation };
     },
     agent?.operation.committedProgress,
-  );
+  ).catch((error: unknown) => {
+    validation.reset();
+    throw error;
+  });
 
   if (changed) {
     room.sequence = committed.event.sequence;

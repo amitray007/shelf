@@ -11,30 +11,6 @@ export function replayYjsState(
   for (const entry of tail) Y.applyUpdate(document, entry.update);
 }
 
-export function validateYjsUpdate(
-  document: Y.Doc,
-  update: Uint8Array,
-  validate?: (candidate: Y.Doc) => void,
-): Uint8Array | undefined {
-  const candidate = new Y.Doc();
-  try {
-    Y.applyUpdate(candidate, Y.encodeStateAsUpdate(document));
-    const updates: Uint8Array[] = [];
-    candidate.on('update', (bytes) => updates.push(bytes));
-    Y.applyUpdate(candidate, update);
-    if (candidate.store.pendingStructs !== null || candidate.store.pendingDs !== null) {
-      throw new Error('The Yjs update has missing dependencies.');
-    }
-    if (Y.encodeStateAsUpdate(candidate).byteLength > LIVE_LIMITS.stateBytes) {
-      throw new Error('The live state exceeds 10 MiB.');
-    }
-    validate?.(candidate);
-    return updates.length === 0 ? undefined : Y.mergeUpdates(updates);
-  } finally {
-    candidate.destroy();
-  }
-}
-
 /** Each step describes its expected target state, including when resumed after a partial commit. */
 export interface YjsAgentStep {
   /** This step can shrink a legacy document that exceeds the current projection limits. */
@@ -49,18 +25,93 @@ export interface YjsCursor {
   head: Y.RelativePosition;
 }
 
-export function planYjsAgentUpdate(document: Y.Doc, steps: readonly YjsAgentStep[]) {
-  const candidate = new Y.Doc();
-  try {
-    Y.applyUpdate(candidate, Y.encodeStateAsUpdate(document));
-    const updates: Uint8Array[] = [];
-    candidate.on('update', (bytes) => updates.push(bytes));
-    for (const step of steps) {
-      if (!step.matches(candidate)) return { planned: false, update: Y.mergeUpdates([]) };
+const SIZE_CHECK_MARGIN = 1024 * 1024;
+// A Yjs v1 inserted struct or deletion range can split two existing structs.
+// Budget for their headers, IDs, lengths, and new client or delete-set entries.
+const MAX_GROWTH_PER_UPDATE_BYTE = 128;
+
+interface ValidationShadow {
+  document: Y.Doc;
+  exactBytes: number;
+  uncheckedGrowth: number;
+}
+
+function applyCandidateEdit(candidate: Y.Doc, edit: Uint8Array | readonly YjsAgentStep[]): boolean {
+  if (edit instanceof Uint8Array) {
+    Y.applyUpdate(candidate, edit);
+  } else {
+    for (const step of edit) {
+      if (!step.matches(candidate)) return false;
       step.apply(candidate);
     }
-    return { planned: true, update: Y.mergeUpdates(updates) };
-  } finally {
-    candidate.destroy();
+  }
+  if (candidate.store.pendingStructs !== null || candidate.store.pendingDs !== null) {
+    throw new Error('The Yjs update has missing dependencies.');
+  }
+  return true;
+}
+
+function checkShadowSize(shadow: ValidationShadow, updateBytes: number): void {
+  shadow.uncheckedGrowth += updateBytes * MAX_GROWTH_PER_UPDATE_BYTE;
+  if (
+    shadow.uncheckedGrowth < SIZE_CHECK_MARGIN &&
+    shadow.exactBytes + shadow.uncheckedGrowth <= LIVE_LIMITS.stateBytes
+  )
+    return;
+  shadow.exactBytes = Y.encodeStateAsUpdate(shadow.document).byteLength;
+  shadow.uncheckedGrowth = 0;
+  if (shadow.exactBytes > LIVE_LIMITS.stateBytes) {
+    throw new Error('The live state exceeds 10 MiB.');
+  }
+}
+
+/** Stages one room's serialized edits. Reset if the staged bytes do not commit. */
+export class YjsUpdateValidator {
+  readonly #source: Y.Doc;
+  #shadow: ValidationShadow | undefined;
+
+  constructor(source: Y.Doc) {
+    this.#source = source;
+    source.on('destroy', () => this.reset());
+  }
+
+  #loadShadow(): ValidationShadow {
+    const document = new Y.Doc();
+    Y.applyUpdate(document, Y.encodeStateAsUpdate(this.#source));
+    return { document, exactBytes: Y.encodeStateAsUpdate(document).byteLength, uncheckedGrowth: 0 };
+  }
+
+  reset(): void {
+    this.#shadow?.document.destroy();
+    this.#shadow = undefined;
+  }
+
+  stage(
+    edit: Uint8Array | readonly YjsAgentStep[],
+    validate: (candidate: Y.Doc) => void,
+  ): { planned: boolean; update: Uint8Array | undefined } {
+    const shadow = this.#shadow ?? this.#loadShadow();
+    this.#shadow = shadow;
+    const candidate = shadow.document;
+    const updates: Uint8Array[] = [];
+    const capture = (bytes: Uint8Array) => updates.push(bytes);
+    candidate.on('update', capture);
+    try {
+      if (!applyCandidateEdit(candidate, edit)) {
+        this.reset();
+        return { planned: false, update: undefined };
+      }
+      const update = updates.length === 0 ? undefined : Y.mergeUpdates(updates);
+      const receivedBytes = edit instanceof Uint8Array ? edit.byteLength : 0;
+      const updateBytes = Math.max(receivedBytes, update?.byteLength ?? 0);
+      checkShadowSize(shadow, updateBytes);
+      validate(candidate);
+      return { planned: true, update };
+    } catch (error) {
+      this.reset();
+      throw error;
+    } finally {
+      candidate.off('update', capture);
+    }
   }
 }
