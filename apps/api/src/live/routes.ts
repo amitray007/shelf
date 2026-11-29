@@ -32,6 +32,7 @@ import { createLiveAccessPolicy } from './access.js';
 import type { LiveEngine } from './engines.js';
 import { type LiveAdmissions, registerLiveGateway } from './gateway.js';
 import type { readSheetBindings } from './sheets/content.js';
+import { liveSlotCaptureLimiter } from './slot-captures.js';
 import { liveRevocationsFor } from './revocations.js';
 import {
   createLiveRequestLimiter,
@@ -64,6 +65,7 @@ export type MintBoardAgentTicket = (
 ) => Promise<string | undefined>;
 
 const MEMBER_TICKETS_PER_MINUTE = 60;
+const VISITOR_SHEET_REFRESHES_PER_MINUTE = 240;
 const MAX_TICKET_REQUEST_BYTES = 1_024;
 
 function validLimit(value: number): boolean {
@@ -244,6 +246,13 @@ export async function registerLiveRoutes(
   );
   const sheetBindings = options.sheetBindings;
   if (sheetBindings !== undefined) {
+    const allowRefresh = createLiveRequestLimiter(VISITOR_SHEET_REFRESHES_PER_MINUTE, now);
+    const captureSlots = liveSlotCaptureLimiter(app);
+    const limitRefresh = (request: FastifyRequest, reply: FastifyReply) => {
+      if (allowRefresh(liveVisitorBucket(request))) return true;
+      rejectLiveRateLimit(reply, 'Too many sheet binding refreshes.');
+      return false;
+    };
     const bindings = async (
       artifactId: string,
       authority: LiveAuthority,
@@ -258,9 +267,11 @@ export async function registerLiveRoutes(
         signal,
       );
       if (!access) throw new ShareNotFoundError();
-      const cells = await sheetBindings(artifactId, access.epoch, signal);
-      if (!cells) throw new ShareNotFoundError();
-      return { cells };
+      return captureSlots(async () => {
+        const cells = await sheetBindings(artifactId, access.epoch, signal);
+        if (!cells) throw new ShareNotFoundError();
+        return { cells };
+      });
     };
     app.get<{ Params: { id: string } }>(
       '/api/v1/live/artifacts/:id/sheet-bindings',
@@ -276,7 +287,7 @@ export async function registerLiveRoutes(
       { schema: { hide: true, params: Type.Object({ shareId: OpaqueShareIdSchema }) } },
       async (request, reply) => {
         void reply.header('Cache-Control', 'no-store');
-        if (!limitVisitor(request, reply)) return reply;
+        if (!limitRefresh(request, reply)) return reply;
         const { shareId } = request.params;
         const cookie = readViewerSessionCookie(request, shareId);
         const session =
@@ -304,7 +315,7 @@ export async function registerLiveRoutes(
       { schema: { hide: true, params: Type.Object({ selector: PublicShareCodeSchema }) } },
       async (request, reply) => {
         void reply.header('Cache-Control', 'no-store');
-        if (!limitVisitor(request, reply)) return reply;
+        if (!limitRefresh(request, reply)) return reply;
         const { selector } = request.params;
         const share = await dependencies.shareRepository.findShareByPublicCode(selector);
         if (!share) throw new ShareNotFoundError();

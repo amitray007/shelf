@@ -27,7 +27,15 @@ import {
   LIVE_EXPORT_IMAGE_BYTES,
   type ResolveExportImage,
 } from './export-images.js';
-import { invalidSlot, readLiveJson, readSlotRows, slotPayloadBytes } from './slots.js';
+import { liveSlotCaptureLimiter } from './slot-captures.js';
+import {
+  captureSlotRows,
+  invalidSlot,
+  parseSlotRows,
+  readLiveBytes,
+  readLiveJson,
+  slotPayloadBytes,
+} from './slots.js';
 import type { SlideExportSlot } from './slides/chart-render.js';
 import { readSlidesContent } from './slides/content.js';
 
@@ -92,18 +100,30 @@ async function captureExport(
   format: LiveBinaryExportFormat,
   signal: AbortSignal,
 ): Promise<ExportContent> {
-  return repositories.withSlotRead(
+  const captured = await repositories.withSlotRead(
     (repository) => selectExport(repository, artifactId, format, signal),
     async ({ document, versions }) => {
-      const slots = new Map<string, SlideExportSlot>();
+      const slots = new Map<
+        string,
+        Omit<SlideExportSlot, 'rows'> & { rows: LiveSlotRow[] | Buffer }
+      >();
       for (const [name, { fields, version, byteCount }] of versions) {
         signal.throwIfAborted();
-        const rows = version === undefined ? [] : await readSlotRows(version, dependencies, signal);
+        const rows =
+          version === undefined
+            ? []
+            : await captureSlotRows(version, dependencies.contentReader, signal);
         slots.set(name, { fields, rows, byteCount });
       }
       return { document, slots };
     },
   );
+  const slots = new Map<string, SlideExportSlot>();
+  for (const [name, slot] of captured.slots) {
+    signal.throwIfAborted();
+    slots.set(name, { ...slot, rows: parseSlotRows(slot.rows) });
+  }
+  return { document: captured.document, slots };
 }
 
 async function captureSealedExport(
@@ -138,7 +158,7 @@ async function captureSealedExport(
     const { byteCount } = file.content;
     bytes += byteCount;
     if (bytes > LIVE_PROJECTION_BYTES) throw slotDataTooLarge(format === 'docx');
-    const rows = await readLiveJson<LiveSlotRow[]>(contentReader, file.content, signal);
+    const rows = parseSlotRows(await readLiveBytes(contentReader, file.content, signal));
     // Slot declarations can change after sealing. The chart spec and rows are immutable.
     slots.set(slotName, { rows, byteCount });
   }
@@ -196,6 +216,7 @@ export function registerLiveExportRoute(
     reply: FastifyReply,
   ) => Promise<{ signal: AbortSignal; resolveImage?: ResolveExportImage }>,
 ) {
+  const captureSlots = liveSlotCaptureLimiter(app);
   let activeExports = 0;
   function reserveExport(reply: FastifyReply) {
     if (activeExports >= MAX_CONCURRENT_EXPORTS) {
@@ -256,17 +277,12 @@ export function registerLiveExportRoute(
       try {
         const { format, revisionId } = request.query;
         const artifactId = request.params.id;
-        const captured =
+        const repository = repositories();
+        const captured = await captureSlots(() =>
           revisionId === undefined
-            ? await captureExport(repositories(), dependencies, artifactId, format, signal)
-            : await captureSealedExport(
-                repositories(),
-                dependencies,
-                artifactId,
-                revisionId,
-                format,
-                signal,
-              );
+            ? captureExport(repository, dependencies, artifactId, format, signal)
+            : captureSealedExport(repository, dependencies, artifactId, revisionId, format, signal),
+        );
         const body = await renderExport(format, captured, signal, resolveImage);
         const name = format === 'docx' ? 'document' : 'deck';
         signal.throwIfAborted();

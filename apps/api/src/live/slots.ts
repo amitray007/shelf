@@ -141,14 +141,39 @@ export async function readLiveJson<T>(
   return JSON.parse(Buffer.concat(chunks).toString('utf8')) as T;
 }
 
-export function readSlotRows(
-  version: LiveSlotVersion,
-  dependencies: { contentReader: ContentReader },
+export async function readLiveBytes(
+  reader: ContentReader,
+  content: SealedContent,
   signal: AbortSignal,
-): Promise<LiveSlotRow[]> {
+): Promise<Buffer> {
+  const bytes = Buffer.alloc(content.byteCount);
+  let offset = 0;
+  const unavailable = () =>
+    new ShelfCoreError('CONTENT_UNAVAILABLE', 'The slot payload is unavailable.', {
+      retryable: true,
+    });
+  for await (const chunk of await reader.read(content, { signal })) {
+    signal.throwIfAborted();
+    if (offset + chunk.byteLength > bytes.byteLength) throw unavailable();
+    bytes.set(chunk, offset);
+    offset += chunk.byteLength;
+  }
+  if (offset !== bytes.byteLength) throw unavailable();
+  return bytes;
+}
+
+export function captureSlotRows(
+  version: LiveSlotVersion,
+  reader: ContentReader,
+  signal: AbortSignal,
+): Promise<LiveSlotRow[] | Buffer> {
   return 'inlineRows' in version.payload
     ? Promise.resolve(version.payload.inlineRows)
-    : readLiveJson(dependencies.contentReader, version.payload, signal);
+    : readLiveBytes(reader, version.payload, signal);
+}
+
+export function parseSlotRows(rows: LiveSlotRow[] | Buffer): LiveSlotRow[] {
+  return Buffer.isBuffer(rows) ? (JSON.parse(rows.toString('utf8')) as LiveSlotRow[]) : rows;
 }
 
 export function slotPayloadBytes(payload: LiveSlotPayload): number {
@@ -218,28 +243,29 @@ export async function pushLiveSlot(
   const { slot, epoch } = plan;
 
   const enforceRowCap = (count: number) => {
-    if (count > slot.rowCap)
+    if (count > Math.min(slot.rowCap, LIVE_LIMITS.maxSlotRowCap))
       throw invalidSlot('The slot row cap was exceeded.', 'rows', 'exceeds the slot row cap');
   };
 
+  function captureAppendBase() {
+    return repositories.withSlotRead(
+      (snapshot) => snapshot.readSlotVersion(key),
+      async (previous) => {
+        if (previous === undefined) return undefined;
+        enforceRowCap(previous.rowCount + rows.length);
+        return {
+          version: previous.version,
+          rows: await captureSlotRows(previous, dependencies.contentReader, signal),
+        };
+      },
+    );
+  }
+
   async function attempt() {
     signal.throwIfAborted();
-    const { previous, combined } =
-      slot.mode === 'append'
-        ? await repositories.withSlotRead(
-            (snapshot) => snapshot.readSlotVersion(key),
-            async (selected) => {
-              enforceRowCap((selected?.rowCount ?? 0) + rows.length);
-              return {
-                previous: selected,
-                combined:
-                  selected === undefined
-                    ? rows
-                    : [...(await readSlotRows(selected, dependencies, signal)), ...rows],
-              };
-            },
-          )
-        : { previous: undefined, combined: rows };
+    const previous = slot.mode === 'append' ? await captureAppendBase() : undefined;
+    signal.throwIfAborted();
+    const combined = previous === undefined ? rows : [...parseSlotRows(previous.rows), ...rows];
     enforceRowCap(combined.length);
     validateSlotRows(slot.schema, combined);
     const payload = await storeSlotPayload(contentStore, combined, signal);

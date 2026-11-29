@@ -11,7 +11,8 @@ import {
 import { describe, expect, it, vi } from 'vitest';
 import * as Y from 'yjs';
 import { evaluateSheet } from '../dist/live/sheets/evaluation.js';
-import { createSheetSnapshotSource, projectSheet } from '../src/live/sheets/content.js';
+import type { LiveRepositories, LiveSettings } from '@shelf/core';
+import { createSheetSnapshotSource, readWorkingSheet } from '../src/live/sheets/content.js';
 
 describe('sheet state', () => {
   it('uses one slot read for repeated bindings and applies the aggregate projection limit', async () => {
@@ -32,7 +33,36 @@ describe('sheet state', () => {
       }));
       const repository = { readSlotVersion };
       const read = vi.fn();
-      const options = { repositories: repository, contentReader: { read } };
+      const settings: LiveSettings = {
+        artifactId: 'sheet',
+        liveType: 'sheet',
+        epoch: 1,
+        editMode: 'open',
+        engineVersion: 'test',
+      };
+      const state = () => ({
+        artifactId: 'sheet',
+        epoch: 1,
+        state: Y.encodeStateAsUpdate(doc),
+        updatedAt: new Date(0),
+        committedSequence: 0,
+        compactedThroughSequence: 0,
+      });
+      const withSlotRead: LiveRepositories['withSlotRead'] = async (select, consume) =>
+        consume(
+          await select({
+            ...repository,
+            getSettings: vi.fn(),
+            getSlot: vi.fn(),
+            readState: async () => ({ state: state(), tail: [] }),
+          }),
+        );
+      const project = () =>
+        readWorkingSheet(
+          { repositories: { withSlotRead }, contentReader: { read } },
+          settings,
+          new AbortController().signal,
+        );
       const column = model.columns.get(0);
       const bind = (index: number) => {
         const row = model.rows.get(index);
@@ -44,31 +74,19 @@ describe('sheet state', () => {
         });
       };
       for (let index = 0; index < 4; index++) bind(index);
-      const projected = await projectSheet(doc, 'sheet', options);
+      const projected = await project();
       expect(projected.cells).toHaveLength(4);
       expect(projected.cells[3]?.input.slice(0, 4)).toBe("'=A1");
       expect(readSlotVersion).toHaveBeenCalledOnce();
       bind(4);
-      await expect(projectSheet(doc, 'sheet', options).then(() => undefined)).rejects.toMatchObject(
-        { code: 'LIVE_STATE_TOO_LARGE', message: expect.stringContaining('32 MiB') },
-      );
+      await expect(project().then(() => undefined)).rejects.toMatchObject({
+        code: 'LIVE_STATE_TOO_LARGE',
+        message: expect.stringContaining('32 MiB'),
+      });
       const snapshot = await createSheetSnapshotSource().snapshot({
-        slots: options.repositories,
-        settings: {
-          artifactId: 'sheet',
-          liveType: 'sheet',
-          epoch: 1,
-          editMode: 'open',
-          engineVersion: 'test',
-        },
-        state: {
-          artifactId: 'sheet',
-          epoch: 1,
-          state: Y.encodeStateAsUpdate(doc),
-          updatedAt: new Date(0),
-          committedSequence: 0,
-          compactedThroughSequence: 0,
-        },
+        slots: repository,
+        settings,
+        state: state(),
         sequence: 0,
         tail: [],
       });

@@ -1,6 +1,8 @@
 import type { ErrorCode, ErrorDetail } from '@shelf/contracts';
 import { ShelfCoreError } from '@shelf/core';
 import type { FastifyError, FastifyInstance } from 'fastify';
+import { LiveSlotCaptureBusyError } from '../live/slot-captures.js';
+import { rejectLiveRateLimit } from '../live/visitor-limits.js';
 
 export class AuthenticationRequiredError extends ShelfCoreError {
   // oxlint-disable-next-line unicorn/custom-error-definition -- Preserve the error name used by existing diagnostic output.
@@ -61,6 +63,10 @@ function validationDetails(error: FastifyError): ErrorDetail[] | undefined {
 
 export function registerErrorHandler(app: FastifyInstance): void {
   app.setErrorHandler((error: FastifyError | ShelfCoreError, request, reply) => {
+    if (error instanceof LiveSlotCaptureBusyError) {
+      void rejectLiveRateLimit(reply, 'Too many live slot reads are in progress.', 1);
+      return;
+    }
     let code: ErrorCode = 'INTERNAL_ERROR';
     let message = 'An internal error occurred.';
     let retryable = false;

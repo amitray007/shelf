@@ -889,7 +889,7 @@ describe('live gateway', () => {
   });
 });
 
-it('validates sheet binding identifiers and shares the visitor budget across binding routes', async () => {
+it('validates sheet binding identifiers and keeps refreshes off the visitor ticket budget', async () => {
   const { app } = await fixture();
   for (const url of [
     '/api/v1/live/artifacts/invalid/sheet-bindings',
@@ -902,6 +902,14 @@ it('validates sheet binding identifiers and shares the visitor budget across bin
   expect(
     (await app.inject({ url: protectedPath.replace('tickets', 'sheet-bindings') })).statusCode,
   ).toBe(404);
+  const ticket = () => mintPublic(app);
+  expect((await ticket()).statusCode).toBe(200);
+  expect((await ticket()).statusCode).toBe(200);
+  expect((await ticket()).statusCode).toBe(429);
+  expect((await app.inject({ url: publicBindings })).statusCode).toBe(200);
+  for (let i = 3; i < 240; i++) {
+    expect((await app.inject({ url: publicBindings })).statusCode).toBe(200);
+  }
   const limited = await app.inject({ url: publicBindings });
   expect(limited.statusCode).toBe(429);
   expect(limited.headers['retry-after']).toBe('60');
