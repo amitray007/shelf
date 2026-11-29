@@ -324,6 +324,13 @@ export function createYjsEngine(options: YjsEngineOptions) {
     async drain(): Promise<void> {
       while (pending.size > 0) await Promise.allSettled(pending);
     },
+    slotPushed(artifactId: string, slotName: string, version: number): void {
+      try {
+        hocuspocus.documents.get(artifactId)?.broadcastStateless(`slot: ${slotName} v${version}`);
+      } catch (error) {
+        options.reportError?.(error);
+      }
+    },
     lockChanged(artifactId: string): void {
       const document = hocuspocus.documents.get(artifactId);
       const room = document === undefined ? undefined : rooms.get(document);

@@ -145,7 +145,7 @@ export function registerLiveCommands(
       },
     );
 
-  withArtifact(live.command('read').description('Read working document content'))
+  withArtifact(live.command('read').description('Read working live artifact content'))
     .requiredOption('--format <format>', 'markdown or json')
     .action(async (options: ArtifactOptions & { format: string }) => {
       if (options.format !== 'json' && options.format !== 'markdown')
@@ -153,19 +153,25 @@ export function registerLiveCommands(
       finish(await readLive(options, options.format, runtime));
     });
 
-  withArtifact(live.command('edit').description('Apply typed operations to a live document'))
-    .requiredOption('--ops <file>', 'JSON array of document operations')
+  withArtifact(live.command('edit').description('Apply typed operations to a live artifact'))
+    .requiredOption('--ops <file>', 'JSON array of live edit operations')
+    .option('--type <type>', 'doc or data', 'doc')
     .option('--status <text>', 'status displayed to viewers')
     .option('--idempotency-key <key>', 'stable operation key for retries')
     .action(
       async (
-        options: ArtifactOptions & { ops: string; status?: string; idempotencyKey?: string },
+        options: ArtifactOptions & {
+          ops: string;
+          type: string;
+          status?: string;
+          idempotencyKey?: string;
+        },
       ) => {
         const path = `${artifactPath(options.artifact)}/edits`;
         const operations = await readJson(options.ops);
         const context = await resolveRemoteContext(options, runtime);
         const request = {
-          liveType: 'doc',
+          liveType: options.type,
           operations,
           ...(options.status === undefined ? {} : { status: options.status }),
           ...(options.idempotencyKey === undefined
@@ -173,7 +179,7 @@ export function registerLiveCommands(
             : { idempotencyKey: options.idempotencyKey }),
         };
         if (!Value.Check(LiveEditRequestSchema, request))
-          throw usageFailure('The document operations are invalid.');
+          throw usageFailure('The live edit operations are invalid.');
         const fingerprint = createHash('sha256')
           .update(
             JSON.stringify([

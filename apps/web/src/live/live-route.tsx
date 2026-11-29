@@ -52,7 +52,8 @@ const member = { kind: 'member' } as const;
 export function LiveArtifactRoute() {
   const artifact = useLoaderData<typeof liveArtifactLoader>();
 
-  const editable = artifact.liveType === 'doc' || artifact.liveType === 'board';
+  const editable =
+    artifact.liveType === 'doc' || artifact.liveType === 'board' || artifact.liveType === 'data';
   return (
     <LiveViewer
       {...artifact}

@@ -24,6 +24,7 @@ import { createLiveEngineRegistry } from './live/engines.js';
 import { createBoardEngine } from './live/engines/tldraw/index.js';
 import { createBoardContentAdapter } from './live/content/board.js';
 import { createLiveContentRegistry } from './live/content/registry.js';
+import { createDataAdapter } from './live/data/adapter.js';
 import { createDocAdapter } from './live/edits/doc-adapter.js';
 import { createYjsEngine } from './live/engines/yjs/index.js';
 import { liveSnapshotSource } from './live/snapshot.js';
@@ -246,22 +247,21 @@ export async function createShelfServer(
       config.tldrawLicenseKey ?? '',
     );
     const origin = new URL(config.auth.baseUrl).origin;
+    const yjsContent = {
+      repositories,
+      runAgentSession: yjs.runAgentSession,
+      origin,
+      loopbackUrl() {
+        const address = app?.server.address();
+        if (address === undefined || address === null || typeof address === 'string')
+          throw new Error('The live gateway is unavailable.');
+        const host = address.family === 'IPv6' ? '[::1]' : '127.0.0.1';
+        return `ws://${host}:${address.port}/api/v1/live/connect`;
+      },
+    };
     const content = createLiveContentRegistry();
-    content.register(
-      'doc',
-      createDocAdapter({
-        repositories,
-        runAgentSession: yjs.runAgentSession,
-        origin,
-        loopbackUrl() {
-          const address = app?.server.address();
-          if (address === undefined || address === null || typeof address === 'string')
-            throw new Error('The live gateway is unavailable.');
-          const host = address.family === 'IPv6' ? '[::1]' : '127.0.0.1';
-          return `ws://${host}:${address.port}/api/v1/live/connect`;
-        },
-      }),
-    );
+    content.register('doc', createDocAdapter(yjsContent));
+    content.register('data', createDataAdapter(yjsContent));
     if (board !== undefined) content.register('board', createBoardContentAdapter(repositories));
     const restore = createLiveRestoreService({
       repositories,
@@ -307,6 +307,7 @@ export async function createShelfServer(
         },
         restore,
         onEditModeChanged: yjs.lockChanged,
+        onSlotPushed: yjs.slotPushed,
         checkpoint: grouping.checkpoint,
         boardEnabled: board !== undefined,
         sheetsEnabled: config.sheetsEnabled ?? false,

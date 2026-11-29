@@ -13,7 +13,7 @@ const editorLoaders = {
   doc: () => import('./editors/doc/editor.js'),
   sheet: placeholder,
   slides: placeholder,
-  data: placeholder,
+  data: () => import('./editors/data/editor.js'),
   board: () => import('./editors/board/editor.js'),
 } satisfies Record<LiveType, () => Promise<{ editor: LiveEditorModule }>>;
 

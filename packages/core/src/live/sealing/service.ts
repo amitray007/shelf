@@ -73,6 +73,7 @@ interface SnapshotFile {
   mediaType: string;
   content: SealedContent;
   write?: () => Promise<SealedContent>;
+  createdAt?: string;
 }
 
 function jsonFile(
@@ -109,13 +110,17 @@ async function snapshotSlot(
   const path = normalizePortableFolderPath(`slots/${safeName}.json`);
   const { payload } = version;
   if ('inlineRows' in payload) {
-    return jsonFile(dependencies.contentStore, path, encode(sortedJson(payload.inlineRows)));
+    return {
+      ...jsonFile(dependencies.contentStore, path, encode(sortedJson(payload.inlineRows))),
+      createdAt: version.createdAt.toISOString(),
+    };
   }
   return {
     kind: 'file',
     path,
     mediaType: 'application/json',
     content: payload,
+    createdAt: version.createdAt.toISOString(),
     async write() {
       return sealObject(
         dependencies.contentStore,
@@ -198,12 +203,15 @@ async function writeSnapshot(
   for (const slot of slots) {
     slotFiles.push(await snapshotSlot(dependencies, repositories, artifactId, slot));
   }
-  const slotIndex = slotFiles.map(({ path, content: { contentHash, byteCount } }, index) => ({
-    ...slots[index],
-    path,
-    contentHash,
-    byteCount,
-  }));
+  const slotIndex = slotFiles.map(
+    ({ path, createdAt, content: { contentHash, byteCount } }, index) => ({
+      ...slots[index],
+      createdAt,
+      path,
+      contentHash,
+      byteCount,
+    }),
+  );
   const files = [
     jsonFile(contentStore, 'content.json', snapshot.content),
     jsonFile(contentStore, 'state.bin', snapshot.state, 'application/octet-stream'),
@@ -254,6 +262,7 @@ export function createLiveInitialSeal(
         state: committed.state,
         tail: [],
         sequence: 0,
+        slots: repositories,
       });
       const sealed = await writeSnapshot(dependencies, repositories, artifactId, snapshot);
       if (sealed === undefined) throw new Error('The initial live snapshot was skipped.');
@@ -303,6 +312,7 @@ export function createLiveSealer(dependencies: LiveSealerDependencies): LiveSeal
         state: committed.state,
         tail: committed.tail.filter(({ sequence }) => sequence <= throughSequence),
         sequence: throughSequence,
+        slots: repositories,
       });
       const sealed = await writeSnapshot(
         dependencies,

@@ -26,7 +26,6 @@ import {
   type LiveSlotSetRequest,
   LiveSlotSetRequestSchema,
   LiveSlotSetResultSchema,
-  type LiveSlotRow,
   PUBLISH_OPERATION,
   READ_REVISION_OPERATION,
 } from '@shelf/contracts';
@@ -37,7 +36,6 @@ import {
   type LiveRestoreService,
   type LiveRepositories,
   type LiveSettings,
-  type LiveSlotVersion,
   ShelfCoreError,
 } from '@shelf/core';
 import type { FastifyInstance, FastifyReply, FastifyRequest } from 'fastify';
@@ -49,6 +47,7 @@ import { authenticate, type AuthenticationContext } from '../authenticate.js';
 import { requestCancellationSignal } from '../request-cancellation.js';
 import type { LiveContentRegistry } from './content/registry.js';
 import type { registerLiveRoutes } from './routes.js';
+import { readSlotRows, registerDataSlotRoutes } from './data/routes.js';
 import { liveRevocationsFor } from './revocations.js';
 import {
   invalidSlot,
@@ -70,6 +69,7 @@ export interface LiveArtifactHttpOptions {
   onEditModeChanged?: (artifactId: string) => void;
   content?: LiveContentRegistry;
   agentName?: (installationId: string, credentialId: string) => Promise<string | undefined>;
+  onSlotPushed?: (artifactId: string, slotName: string, version: number) => void;
   checkpoint?: (input: LiveEpoch) => Promise<string | null>;
   boardEnabled?: boolean;
   sheetsEnabled?: boolean;
@@ -244,6 +244,13 @@ export function registerLiveArtifactRoutes(
     },
   );
 
+  registerDataSlotRoutes(
+    app,
+    dependencies,
+    () => persistence().repositories,
+    (request, reply) => authorize(request, reply, READ_REVISION_OPERATION),
+  );
+
   app.put<{ Params: { id: string; slot: string }; Body: LiveSlotSetRequest }>(
     `${base}/:id/slots/:slot`,
     {
@@ -313,7 +320,7 @@ export function registerLiveArtifactRoutes(
         const combined =
           previous === undefined
             ? rows
-            : [...(await readRows(previous, dependencies, signal)), ...rows];
+            : [...(await readSlotRows(previous, dependencies, signal)), ...rows];
         if (combined.length > slot.rowCap)
           throw invalidSlot('The slot row cap was exceeded.', 'rows', 'exceeds the slot row cap');
         validateSlotRows(slot.schema, combined);
@@ -325,6 +332,7 @@ export function registerLiveArtifactRoutes(
           rowCount: combined.length,
         });
       });
+      if (!result.replayed) options?.onSlotPushed?.(artifactId, slotName, result.version.version);
       return {
         ...version(artifactId),
         slotName,
@@ -428,18 +436,6 @@ export function registerLiveArtifactRoutes(
       },
     });
   }
-}
-
-async function readRows(
-  version: LiveSlotVersion,
-  dependencies: ShelfAppDependencies,
-  signal: AbortSignal,
-): Promise<LiveSlotRow[]> {
-  if ('inlineRows' in version.payload) return version.payload.inlineRows;
-  const stream = await dependencies.contentReader.read(version.payload, { signal });
-  const chunks: Uint8Array[] = [];
-  for await (const chunk of stream) chunks.push(chunk);
-  return JSON.parse(Buffer.concat(chunks).toString('utf8')) as LiveSlotRow[];
 }
 
 interface ArtifactRequest {

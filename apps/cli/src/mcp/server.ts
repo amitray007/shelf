@@ -10,8 +10,10 @@ import {
   LiveContentResultSchema,
   LiveCreateRequestSchema,
   LiveCreateResultSchema,
+  LiveDataOperationSchema,
   LiveDocOperationSchema,
   LiveEditModeResultSchema,
+  LiveEditRequestSchema,
   LiveEditResultSchema,
   LiveIdempotencyKeySchema,
   LiveRestoreRequestSchema,
@@ -81,7 +83,7 @@ function liveTools(context: WorkspaceRemoteContext, fetch: CliRuntime['fetch']) 
     ),
     tool(
       'live_read',
-      'Read a working document.',
+      'Read working live artifact content.',
       Type.Object(
         {
           artifactId,
@@ -102,27 +104,34 @@ function liveTools(context: WorkspaceRemoteContext, fetch: CliRuntime['fetch']) 
     ),
     tool(
       'live_edit',
-      'Apply operations to a document and wait for commit.',
+      'Apply operations to a document or dashboard and wait for commit.',
       Type.Object(
         {
           artifactId,
-          operations: Type.Array(LiveDocOperationSchema, { minItems: 1 }),
+          liveType: Type.Optional(Type.Union([Type.Literal('doc'), Type.Literal('data')])),
+          operations: Type.Array(Type.Union([LiveDocOperationSchema, LiveDataOperationSchema]), {
+            minItems: 1,
+          }),
           status: Type.Optional(Type.String({ maxLength: 128 })),
           idempotencyKey: LiveIdempotencyKeySchema,
         },
         exact,
       ),
-      ({ artifactId: id, ...input }) =>
-        requestLiveArtifact(
+      async ({ artifactId: id, liveType = 'doc', ...input }) => {
+        const body = { ...input, liveType };
+        if (!Value.Check(LiveEditRequestSchema, body))
+          throw failure('INVALID_REQUEST', 'The live edit operations are invalid.');
+        return requestLiveArtifact(
           context,
           {
             path: `/${id}/edits`,
             method: 'POST',
-            body: { liveType: 'doc', ...input },
+            body,
           },
           LiveEditResultSchema,
           fetch,
-        ),
+        );
+      },
     ),
     tool(
       'live_checkpoint',

@@ -15,6 +15,10 @@
     "./live/doc": {
       "types": "./dist/live/doc/schema.d.ts",
       "import": "./dist/live/doc/schema.js"
+    },
+    "./live/data": {
+      "types": "./dist/live/data/index.d.ts",
+      "import": "./dist/live/data/index.js"
     }
   },
   "files": [

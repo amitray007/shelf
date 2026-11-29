@@ -31,6 +31,7 @@ export interface LiveSyncState {
 
 export interface LiveEditorProps {
   readonly sync?: LiveSyncSource;
+  readonly pinnedDataSource?: Exclude<LiveSyncSource, { kind: 'member' }>;
   readonly snapshot?: Readonly<Record<string, unknown>>;
   readonly boardLicenseKey?: string;
   readonly onSync?: (state: LiveSyncState) => void;
