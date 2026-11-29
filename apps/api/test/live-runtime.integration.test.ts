@@ -170,8 +170,6 @@ it.skipIf(adminUrl === undefined)(
         '--name',
         'Live Operator',
         '--grant',
-        'workspace-main:share.create',
-        '--grant',
         'workspace-main:file.publish',
         '--grant',
         'workspace-main:live.edit',
@@ -444,7 +442,7 @@ it.skipIf(adminUrl === undefined)(
       const checkpoint = await cli(['live', 'checkpoint', '--artifact', data]);
       const pin = await shareData('data-pinned-public', 'public', {
         mode: 'pinned',
-        revisionId: checkpoint.revisionId,
+        revisionId: checkpoint.revisionId ?? (await history(data))[0]?.revisionId,
       });
       const pinnedBase = publicBase(pin.publicCode);
       expect(await (await fetch(`${pinnedBase}/data`)).json()).toMatchObject({

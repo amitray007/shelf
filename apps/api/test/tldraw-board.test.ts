@@ -14,7 +14,6 @@ import {
   type StoredShare,
 } from '@shelf/core';
 import {
-  AssetRecordType,
   createPostgresDatabase,
   createPostgresLiveRepositories,
   migratePostgresToLatest,
@@ -546,8 +545,8 @@ describePostgres('tldraw board gateway on PostgreSQL', () => {
       const publicAssetUrl = `/api/v1/public/shares/by-selector/${share.publicCode}/live/assets/${assetUrl.split('/').at(-1)}`;
       const publicAsset = () => api.inject({ url: publicAssetUrl });
       expect((await publicAsset()).statusCode).toBe(404);
-      const asset = AssetRecordType.create({
-        id: AssetRecordType.createId('pixel'),
+      const asset = boardSchema.types.asset.create({
+        id: boardSchema.types.asset.createId('pixel'),
         type: 'image',
         props: {
           src: assetUrl,
@@ -681,20 +680,18 @@ describePostgres('tldraw board gateway on PostgreSQL', () => {
       transactions.mockRestore();
 
       const lockedEditor = await open('owner', 'edit');
-      const queued = Promise.withResolvers<undefined>();
       const proceed = Promise.withResolvers<undefined>();
       const liveTransaction = repositories.transaction;
       const pauseSnapshot = vi
         .spyOn(repositories, 'transaction')
         .mockImplementationOnce(async (...args) => {
-          queued.resolve(undefined);
           await proceed.promise;
           return liveTransaction(...args);
         });
       const prior = (await repositories.readState(artifactId))?.state.committedSequence;
       sendPush(lockedEditor, 1, { diff: { [blockedPage.id]: ['put', blockedPage] } });
       try {
-        await queued.promise;
+        await vi.waitFor(() => expect(pauseSnapshot).toHaveBeenCalled());
         await repositories.setEditMode({ artifactId, epoch: 2, editMode: 'locked' });
       } finally {
         proceed.resolve(undefined);
