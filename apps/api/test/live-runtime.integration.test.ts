@@ -19,7 +19,7 @@ import {
 import { boardSchema } from '../src/live/engines/tldraw/snapshot.js';
 import { runBackupCommand } from '../src/operator/backup.js';
 import { runShelfAdmin } from '../src/operator/cli.js';
-import { createShelfServer } from '../src/server.js';
+import type { createShelfServer } from '../src/server.js';
 import { loadShelfServerConfig } from '../src/server-config.js';
 
 const adminUrl = process.env.SHELF_TEST_POSTGRES_URL;
@@ -77,6 +77,7 @@ function addParagraph(document: Y.Doc, value: string) {
 it.skipIf(adminUrl === undefined)(
   'drives live edits, restore, offline sealing and backup through production wiring',
   async () => {
+    const { createShelfServer: createBuiltServer } = await import('../dist/server.js');
     const root = await mkdtemp(join(tmpdir(), 'shelf-live-runtime-'));
     const suffix = randomBytes(8).toString('hex');
     const database = `shelf_live_runtime_${suffix}`;
@@ -113,7 +114,7 @@ it.skipIf(adminUrl === undefined)(
     const boards: WebSocket[] = [];
     const config = { ...(await loadShelfServerConfig(environment)), port: 0 };
     const databasePool = new Pool({ connectionString: url.href });
-    const server = await createShelfServer(config, { grouping: { idleMs: 4_000 } });
+    const server = await createBuiltServer(config, { grouping: { idleMs: 4_000 } });
     const restarted: Awaited<ReturnType<typeof createShelfServer>>[] = [];
     try {
       await admin.query(`create database ${database}`);
@@ -603,7 +604,7 @@ it.skipIf(adminUrl === undefined)(
         boardId,
         Buffer.from('{'),
       ]);
-      const recoveredServer = await createShelfServer(config, { grouping: { idleMs: 1 } });
+      const recoveredServer = await createBuiltServer(config, { grouping: { idleMs: 1 } });
       restarted.push(recoveredServer);
       const startupErrors = vi.spyOn(recoveredServer.app.log, 'error');
       baseUrl = await recoveredServer.start();
@@ -627,7 +628,7 @@ it.skipIf(adminUrl === undefined)(
       });
       await recoveredServer.close();
 
-      const sheetServer = await createShelfServer(config, { grouping: { idleMs: 15_000 } });
+      const sheetServer = await createBuiltServer(config, { grouping: { idleMs: 15_000 } });
       restarted.push(sheetServer);
       baseUrl = await sheetServer.start();
       const sheetId = String((await create('sheet', '--slots', slots)).artifactId);
@@ -684,7 +685,7 @@ it.skipIf(adminUrl === undefined)(
         status: 'sealed',
         revisionIds: [expect.any(String)],
       });
-      const backupServer = await createShelfServer(config, { grouping: { idleMs: 15_000 } });
+      const backupServer = await createBuiltServer(config, { grouping: { idleMs: 15_000 } });
       restarted.push(backupServer);
       baseUrl = await backupServer.start();
       const sealed = (await history(sheetId))[0]?.revisionId;
@@ -733,7 +734,7 @@ it.skipIf(adminUrl === undefined)(
       await expect(
         runAdmin(['backup', 'create', '--output', backup, ...offline]),
       ).rejects.toMatchObject({ code: 1 });
-      const candidate = await createShelfServer(config);
+      const candidate = await createBuiltServer(config);
       restarted.push(candidate);
       const output: string[] = [];
       let startBlocked = false;
