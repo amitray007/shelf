@@ -1,4 +1,5 @@
 import type { LiveSnapshotSource } from '@shelf/core';
+import { dataMaps, readDataDashboard } from '@shelf/core/live/data';
 import { replayYjsState } from '@shelf/core/live/yjs';
 import * as Y from 'yjs';
 import { readDoc } from './content/doc.js';
@@ -46,7 +47,7 @@ function canonical(value: unknown): unknown {
 }
 
 export const yjsSnapshotSource: LiveSnapshotSource = {
-  async snapshot({ settings, state, tail, sequence }) {
+  async snapshot({ settings, state, tail, sequence, slots: slotReader }) {
     const doc = new Y.Doc();
     try {
       replayYjsState(doc, { state, tail: tail.filter((entry) => entry.sequence <= sequence) });
@@ -67,15 +68,19 @@ export const yjsSnapshotSource: LiveSnapshotSource = {
                   ),
               }
             : type === 'data'
-              ? { spec: doc.getMap('spec').toJSON(), layout: doc.getMap('layout').toJSON() }
+              ? readDataDashboard(doc)
               : doc.toJSON();
-      const slots =
-        type === 'data'
-          ? [...doc.getMap<number>('slots').entries()].map(([slotName, version]) => ({
-              slotName,
-              version,
-            }))
-          : [];
+      const slots: { slotName: string; version: number }[] = [];
+      if (type === 'data' && slotReader !== undefined) {
+        const names = new Set([...dataMaps(doc).tiles.values()].map((tile) => tile.slot));
+        for (const slotName of names) {
+          const version = await slotReader.readSlotVersion({
+            artifactId: settings.artifactId,
+            slotName,
+          });
+          if (version !== undefined) slots.push({ slotName, version: version.version });
+        }
+      }
       return {
         state: Y.encodeStateAsUpdate(doc),
         content: Buffer.from(JSON.stringify(canonical(content))),

@@ -38,7 +38,7 @@ function applyDocumentHeaders(
       "base-uri 'none'",
       `connect-src 'self'${websocketOrigin === undefined ? '' : ` ${websocketOrigin}`}`,
       "font-src 'self'",
-      `form-action 'self' ${rendererSource}`,
+      `form-action 'self'${rendererOrigin === undefined ? '' : ` ${rendererOrigin}`}`,
       `frame-src ${rendererSource}`,
       `frame-ancestors ${frameAncestors}`,
       "img-src 'self' https://api.dicebear.com data: blob:",

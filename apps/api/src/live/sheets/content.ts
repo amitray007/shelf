@@ -9,6 +9,7 @@ import {
   type SheetInput,
 } from '@shelf/core/live/sheets';
 import * as Y from 'yjs';
+import { readSlotRows } from '../data/routes.js';
 
 export function emptySheetState() {
   const doc = new Y.Doc();
@@ -41,13 +42,7 @@ export async function projectSheet(
       const latest = await options.repositories.readSlotVersion({ artifactId, slotName: name });
       if (!latest) continue;
       slots.push({ slotName: name, version: latest.version });
-      if ('inlineRows' in latest.payload) data.set(name, latest.payload.inlineRows);
-      else {
-        const chunks: Uint8Array[] = [];
-        for await (const chunk of await options.contentReader.read(latest.payload, {}))
-          chunks.push(chunk);
-        data.set(name, JSON.parse(Buffer.concat(chunks).toString('utf8')) as LiveSlotRow[]);
-      }
+      data.set(name, await readSlotRows(latest, options, new AbortController().signal));
     }
     for (const [, binding] of bindings) {
       const slot = data.get(binding.slot);
@@ -84,7 +79,7 @@ export function createSheetSnapshotSource(
   options?: Parameters<typeof projectSheet>[2],
 ): LiveSnapshotSource {
   return {
-    async snapshot({ settings, state, tail, sequence }) {
+    async snapshot({ settings, state, tail, sequence, slots: slotReader }) {
       const doc = new Y.Doc();
       try {
         replayYjsState(doc, { state, tail: tail.filter((entry) => entry.sequence <= sequence) });
@@ -92,7 +87,11 @@ export function createSheetSnapshotSource(
           slots,
           overrides: _overrides,
           ...content
-        } = await projectSheet(doc, settings.artifactId, options);
+        } = await projectSheet(
+          doc,
+          settings.artifactId,
+          options && { ...options, repositories: slotReader ?? options.repositories },
+        );
         return {
           state: Y.encodeStateAsUpdate(doc),
           content: Buffer.from(JSON.stringify(content)),

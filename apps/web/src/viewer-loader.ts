@@ -105,6 +105,9 @@ export async function loadViewerPayload(
   if (isFolderShareResolution(resolution)) {
     const liveType = resolution.artifact.liveType;
     const sealed = resolution.target.mode === 'pinned' || revisionId !== undefined;
+    if (liveType === 'data' && resolution.target.mode === 'pinned') {
+      return { kind: 'live', resolution, authority, liveType };
+    }
     if (liveType !== undefined && (!sealed || liveType === 'doc' || liveType === 'slides')) {
       const snapshot: unknown = sealed
         ? JSON.parse(

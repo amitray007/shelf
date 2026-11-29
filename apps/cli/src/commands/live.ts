@@ -166,7 +166,7 @@ export function registerLiveCommands(
       },
     );
 
-  withArtifact(live.command('read').description('Read working document content'))
+  withArtifact(live.command('read').description('Read working live artifact content'))
     .requiredOption('--format <format>', 'markdown, json or csv')
     .action(async (options: ArtifactOptions & { format: string }) => {
       if (options.format !== 'json' && options.format !== 'markdown' && options.format !== 'csv')
@@ -174,9 +174,9 @@ export function registerLiveCommands(
       finish(await readLive(options, options.format, runtime));
     });
 
-  withArtifact(live.command('edit').description('Apply typed operations to a live document'))
-    .option('--type <type>', 'live type of the operations', 'doc')
-    .requiredOption('--ops <file>', 'JSON array of document operations')
+  withArtifact(live.command('edit').description('Apply typed operations to a live artifact'))
+    .requiredOption('--ops <file>', 'JSON array of live edit operations')
+    .option('--type <type>', 'doc, data or sheet', 'doc')
     .option('--status <text>', 'status displayed to viewers')
     .option('--idempotency-key <key>', 'stable operation key for retries')
     .action(
@@ -200,7 +200,7 @@ export function registerLiveCommands(
             : { idempotencyKey: options.idempotencyKey }),
         };
         if (!Value.Check(LiveEditRequestSchema, request))
-          throw usageFailure('The document operations are invalid.');
+          throw usageFailure('The live edit operations are invalid.');
         const fingerprint = createHash('sha256')
           .update(
             JSON.stringify([

@@ -7,14 +7,12 @@ import type {
   MountedLiveEditor,
 } from './editor-module.js';
 
-const placeholder = () => import('./placeholder-editor.js');
-
 const editorLoaders = {
   doc: () => import('./editors/slides/entry.js').then(({ docEditor }) => ({ editor: docEditor })),
   sheet: () => import('./editors/sheet/editor.js'),
   slides: () =>
     import('./editors/slides/entry.js').then(({ slidesEditor }) => ({ editor: slidesEditor })),
-  data: placeholder,
+  data: () => import('./editors/data/editor.js'),
   board: () => import('./editors/board/editor.js'),
 } satisfies Record<LiveType, () => Promise<{ editor: LiveEditorModule }>>;
 

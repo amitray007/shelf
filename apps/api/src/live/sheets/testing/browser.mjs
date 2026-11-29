@@ -208,6 +208,7 @@ registerLiveArtifactRoutes(
   {
     persistence: artifacts,
     sheetsEnabled: true,
+    onSlotPushed: engine.slotPushed,
     content,
   },
   false,

@@ -744,3 +744,25 @@
     padding-left: 13px;
   }
 }
+
+.live-artifact-settings {
+  display: grid;
+  gap: 8px;
+  padding: 20px;
+}
+
+.live-artifact-settings p,
+.live-revision-group {
+  margin: 0;
+  color: var(--text-muted);
+  font-size: var(--font-meta);
+  overflow-wrap: anywhere;
+}
+
+.live-revision-group summary {
+  cursor: pointer;
+}
+
+.live-revision-group ol {
+  padding-inline-start: 20px;
+}

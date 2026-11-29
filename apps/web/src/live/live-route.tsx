@@ -57,6 +57,7 @@ export function LiveArtifactRoute() {
   const editable =
     artifact.liveType === 'doc' ||
     artifact.liveType === 'board' ||
+    artifact.liveType === 'data' ||
     artifact.liveType === 'slides' ||
     artifact.liveType === 'sheet';
   return (

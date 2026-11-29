@@ -19,6 +19,7 @@ import {
   createArtifactCatalogService,
   createArtifactLifecycleService,
   createArtifactRetentionService,
+  type LiveRepositories,
 } from '@shelf/core';
 import type { FastifyInstance } from 'fastify';
 import { Type } from 'typebox';
@@ -105,6 +106,7 @@ const ArtifactHistoryQuerySchema = Type.Object(
     limit: Type.Optional(Type.Integer({ minimum: 1, maximum: 100 })),
     cursor: Type.Optional(Type.String({ minLength: 1, maxLength: 2048 })),
     order: Type.Optional(Type.Union([Type.Literal('newest'), Type.Literal('oldest')])),
+    includeLiveGroups: Type.Optional(Type.Boolean()),
   },
   { additionalProperties: false },
 );
@@ -122,6 +124,7 @@ const errorResponses = {
 export async function registerArtifactRoutes(
   app: FastifyInstance,
   dependencies: ShelfAppDependencies,
+  live?: Pick<LiveRepositories, 'readLiveSnapshot'>,
 ): Promise<void> {
   const catalog = createArtifactCatalogService({
     authorizer: dependencies.authorizer,
@@ -430,8 +433,9 @@ export async function registerArtifactRoutes(
         limit?: number;
         cursor?: string;
         order?: 'newest' | 'oldest';
+        includeLiveGroups?: boolean;
       };
-      return catalog.listArtifactRevisions({
+      const history = await catalog.listArtifactRevisions({
         installationId: identity.installationId,
         actorId: identity.actorId,
         artifactId: params.artifactId,
@@ -440,6 +444,30 @@ export async function registerArtifactRoutes(
         ...(query.cursor === undefined ? {} : { cursor: query.cursor }),
         signal: requestCancellationSignal(request, reply),
       });
+      if (live === undefined || query.includeLiveGroups !== true) return history;
+      const snapshots = await Promise.all(
+        history.items
+          .filter(({ kind }) => kind === 'live')
+          .map(({ revisionId }) => live.readLiveSnapshot(history.artifactId, revisionId)),
+      );
+      return {
+        ...history,
+        liveGroups: snapshots.flatMap((snapshot) => {
+          if (snapshot?.steps === undefined || snapshot.steps.length === 0) return [];
+          return [
+            {
+              revisionId: snapshot.revisionId,
+              contributors: snapshot.contributors ?? [],
+              steps: snapshot.steps.map(({ stepId, actorId, startedAt, endedAt }) => ({
+                stepId,
+                actorId,
+                startedAt: startedAt.toISOString(),
+                endedAt: endedAt.toISOString(),
+              })),
+            },
+          ];
+        }),
+      };
     },
   );
 

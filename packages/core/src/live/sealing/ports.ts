@@ -1,6 +1,13 @@
 import type { StoredFolderEntry, StoredFolderFileEntry } from '../../folders/snapshot.js';
 import type { SealedContent } from '../../publishing/ports.js';
-import type { LiveEpoch, LiveJournalEntry, LiveSettings, LiveState, LiveStep } from '../model.js';
+import type {
+  LiveEpoch,
+  LiveJournalEntry,
+  LiveSettings,
+  LiveSlotRepository,
+  LiveState,
+  LiveStep,
+} from '../model.js';
 
 export interface LiveSnapshot {
   state: Uint8Array;
@@ -17,6 +24,7 @@ export interface LiveSnapshotSource {
     state: LiveState;
     tail: readonly LiveJournalEntry[];
     sequence: number;
+    slots?: Pick<LiveSlotRepository, 'readSlotVersion'>;
   }): Promise<LiveSnapshot>;
 }
 

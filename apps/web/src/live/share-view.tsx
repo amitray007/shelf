@@ -7,18 +7,24 @@ export function LiveShareView({ payload }: { payload: PublicLivePayload }) {
     authority.accessType === 'protected'
       ? { kind: 'protected' as const, shareId: authority.shareId }
       : { kind: 'public' as const, selector: authority.publicCode };
+  const pinnedData = liveType === 'data' && resolution.target.mode === 'pinned';
+  const sealed = pinnedData || snapshot !== undefined;
   const accessKey = sync.kind === 'protected' ? sync.shareId : sync.selector;
   return (
     <LiveViewer
-      key={snapshot === undefined ? `${sync.kind}:${accessKey}` : resolution.revision.revisionId}
+      key={sealed ? resolution.revision.revisionId : `${sync.kind}:${accessKey}`}
       artifactId={resolution.artifact.artifactId}
       liveType={liveType}
       title={resolution.revision.title ?? resolution.artifact.name}
-      connection={snapshot === undefined ? 'connecting' : 'offline'}
+      connection={sealed ? 'offline' : 'connecting'}
       permission="read-only"
       presence={[]}
       save={{ editedThrough: null, persistedThrough: null }}
-      {...(snapshot === undefined ? { sync } : { snapshot })}
+      {...(pinnedData
+        ? { pinnedDataSource: sync }
+        : snapshot === undefined
+          ? { sync }
+          : { snapshot })}
     />
   );
 }

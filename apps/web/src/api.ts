@@ -323,7 +323,14 @@ async function loadPublicClientConfigOnce(signal?: AbortSignal): Promise<PublicC
     typeof value !== 'object' ||
     value === null ||
     Object.keys(value).some(
-      (key) => !['apiVersion', 'rendererOrigin', 'boardsEnabled', 'tldrawLicenseKey'].includes(key),
+      (key) =>
+        ![
+          'apiVersion',
+          'rendererOrigin',
+          'boardsEnabled',
+          'sheetsEnabled',
+          'tldrawLicenseKey',
+        ].includes(key),
     ) ||
     !('apiVersion' in value) ||
     value.apiVersion !== 'v1' ||

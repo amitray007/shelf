@@ -44,6 +44,7 @@ const origin = { row: 0, column: 0 };
 const rowHeight = 28;
 const rowHeader = 56;
 const columnWidth = 112;
+const noBindingInputs: [string, SheetInput][] = [];
 
 function cellKey(rows: string[], columns: string[], { row, column }: Position) {
   return sheetCellId(rows[row] ?? '', columns[column] ?? '');
@@ -88,7 +89,8 @@ function useValues(inputs: EngineCell[]) {
 function useBindingInputs(
   artifactId: string,
   sync: LiveSyncSource | undefined,
-  hasBindings: boolean,
+  bindingKey: string,
+  provider: HocuspocusProvider | undefined,
 ) {
   const [data, setData] = useState<[string, SheetInput][]>([]);
   const path =
@@ -98,36 +100,40 @@ function useBindingInputs(
         ? `/api/v1/public/shares/by-selector/${encodeURIComponent(sync.selector)}/live/sheet-bindings`
         : `/api/v1/live/artifacts/${encodeURIComponent(artifactId)}/sheet-bindings`;
   useEffect(() => {
-    if (!sync || !hasBindings) return;
-    const controller = new AbortController();
-    let timer: ReturnType<typeof setTimeout>;
-    let previous = '';
+    if (!sync || bindingKey === '[]') return;
+    let active: AbortController | undefined;
     async function update() {
+      active?.abort();
+      const controller = new AbortController();
+      active = controller;
       try {
         const response = await fetch(path, {
           cache: 'no-store',
           signal: controller.signal,
         });
-        if (response.ok) {
-          const result = (await response.json()) as { cells: [string, SheetInput][] };
-          const next = JSON.stringify(result.cells);
-          if (next !== previous) {
-            previous = next;
-            setData(result.cells);
-          }
-        }
+        if (!response.ok) return;
+        const result = (await response.json()) as { cells: [string, SheetInput][] };
+        if (!controller.signal.aborted) setData(result.cells);
       } catch {
-        // A later refresh can recover a disconnected session or a busy evaluator.
+        // A reconnect or slot update will refresh the projection.
       }
-      if (!controller.signal.aborted) timer = setTimeout(() => void update(), 1500);
     }
+    function onStateless({ payload }: { payload: string }) {
+      if (payload.startsWith('slot: ')) void update();
+    }
+    function onSynced({ state }: { state: boolean }) {
+      if (state) void update();
+    }
+    provider?.on('stateless', onStateless);
+    provider?.on('synced', onSynced);
     void update();
     return () => {
-      controller.abort();
-      clearTimeout(timer);
+      active?.abort();
+      provider?.off('stateless', onStateless);
+      provider?.off('synced', onSynced);
     };
-  }, [hasBindings, path, sync]);
-  return data;
+  }, [bindingKey, path, provider, sync]);
+  return bindingKey === '[]' ? noBindingInputs : data;
 }
 
 function remoteCursors(provider: HocuspocusProvider) {
@@ -173,6 +179,7 @@ function projectGrid(model: ReturnType<typeof sheetModel>) {
     columns,
     offsets,
     bound: boundCells(model),
+    bindingKey: JSON.stringify([...model.bindings]),
     inputs: sheetInputs(rows, columns, model.cells),
   };
 }
@@ -235,7 +242,7 @@ function Grid({
     };
   }, []);
   const { rows, columns, offsets, bound } = projection;
-  const boundInputs = useBindingInputs(artifactId, sync, bound.size > 0);
+  const boundInputs = useBindingInputs(artifactId, sync, projection.bindingKey, provider);
   const inputs = useMemo(
     () => [
       ...projection.inputs,

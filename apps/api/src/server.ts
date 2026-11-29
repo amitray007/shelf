@@ -24,6 +24,7 @@ import { createLiveEngineRegistry } from './live/engines.js';
 import { createBoardEngine } from './live/engines/tldraw/index.js';
 import { createBoardContentAdapter } from './live/content/board.js';
 import { createLiveContentRegistry } from './live/content/registry.js';
+import { createDataAdapter } from './live/data/adapter.js';
 import { createDocAdapter } from './live/edits/doc-adapter.js';
 import { createSheetAdapter } from './live/sheets/adapter.js';
 import { createSheetSnapshotSource, readSheetBindings } from './live/sheets/content.js';
@@ -262,8 +263,7 @@ export async function createShelfServer(
       config.tldrawLicenseKey ?? '',
     );
     const origin = new URL(config.auth.baseUrl).origin;
-    const content = createLiveContentRegistry();
-    const agentOptions = {
+    const yjsContent = {
       repositories,
       runAgentSession: yjs.runAgentSession,
       origin,
@@ -275,12 +275,14 @@ export async function createShelfServer(
         return `ws://${host}:${address.port}/api/v1/live/connect`;
       },
     };
-    content.register('doc', createDocAdapter(agentOptions));
+    const content = createLiveContentRegistry();
+    content.register('doc', createDocAdapter(yjsContent));
+    content.register('data', createDataAdapter(yjsContent));
     content.register(
       'sheet',
-      createSheetAdapter({ ...agentOptions, contentReader: persistence.contentReader }),
+      createSheetAdapter({ ...yjsContent, contentReader: persistence.contentReader }),
     );
-    content.register('slides', createSlidesAdapter(agentOptions));
+    content.register('slides', createSlidesAdapter(yjsContent));
     if (board !== undefined) content.register('board', createBoardContentAdapter(repositories));
     const restore = createLiveRestoreService({
       repositories,
@@ -332,6 +334,7 @@ export async function createShelfServer(
         },
         restore,
         onEditModeChanged: yjs.lockChanged,
+        onSlotPushed: yjs.slotPushed,
         checkpoint: grouping.checkpoint,
         boardEnabled: board !== undefined,
         sheetsEnabled: config.sheetsEnabled ?? false,
