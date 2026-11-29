@@ -228,6 +228,7 @@ describeBrowser(skipReason ?? 'Live board canvas on PostgreSQL', () => {
               if (update.actorId === 'agent') await agentCommit.promise;
               if (update.actorId === 'collaborator' && failCollaboratorCommit) {
                 await finishBrokenCommit.promise;
+                failCollaboratorCommit = false;
                 throw injectedFailure;
               }
               if (update.actorId === 'owner' && holdImageCommit) {
@@ -486,13 +487,18 @@ describeBrowser(skipReason ?? 'Live board canvas on PostgreSQL', () => {
         expect(firstPushes.documentClock).toBeGreaterThanOrEqual(lostClock);
         const replacement = await shapeIds(first);
         expect(replacement).not.toContain(lostShape);
+        holdCollaboratorTicket = false;
         reconnectSecond.resolve();
         await browserExpect.poll(() => shapeIds(second)).toEqual(replacement);
         await browserExpect(lostEdits(first)).toHaveCount(0);
         await browserExpect(lostEdits(second)).toBeVisible();
+        const beforeNextSave = await repositories.readState(artifactId);
         await draw(second, 390, 470);
         await browserExpect(geo(first)).toHaveCount(replacement.length + 1);
         await browserExpect.poll(() => shapeIds(first)).toEqual(await shapeIds(second));
+        await browserExpect
+          .poll(async () => (await repositories.readState(artifactId)).state.committedSequence)
+          .toBeGreaterThan(beforeNextSave.state.committedSequence);
         await browserExpect(saveStatus(second)).toHaveText('Saved');
         await browserExpect(lostEdits(second)).toBeVisible();
         const committed = await repositories.readState(artifactId);
