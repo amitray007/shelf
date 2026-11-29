@@ -9,3 +9,6 @@ export * from './persistence-env.js';
 export * from './server.js';
 export * from './server-config.js';
 export * from './share-capability.js';
+export * from './live/engines.js';
+export * from './live/revocations.js';
+export type { LiveRoutesOptions } from './live/routes.js';

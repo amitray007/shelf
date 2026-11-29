@@ -20,3 +20,4 @@ export * from './shares/ports.js';
 export * from './shares/resolution.js';
 export * from './trusted-resource-origins.js';
 export type * from './live/model.js';
+export * from './live/tickets/index.js';

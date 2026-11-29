@@ -3,6 +3,7 @@ import { AuthorizationDeniedError, type Authorizer } from '@shelf/core';
 import type { FastifyInstance, FastifyRequest } from 'fastify';
 
 import type { Authenticator } from '../authenticate.js';
+import type { LiveRevocations } from '../live/revocations.js';
 
 function requestHeaders(request: FastifyRequest): Headers {
   const headers = new Headers();
@@ -16,6 +17,10 @@ function requestHeaders(request: FastifyRequest): Headers {
   return headers;
 }
 
+function readBearer(header: string): string | undefined {
+  return /^Bearer ([^\s]+)$/.exec(header)?.[1];
+}
+
 export function createHybridAuthenticator(options: {
   humanAuth: HumanAuth;
   credentials: AccessCredentialService;
@@ -25,9 +30,9 @@ export function createHybridAuthenticator(options: {
     async authenticate(request) {
       const authorization = request.headers.authorization;
       if (authorization !== undefined) {
-        const match = /^Bearer ([^\s]+)$/.exec(authorization);
-        if (match?.[1] === undefined) return undefined;
-        const actor = await options.credentials.authenticate(match[1]);
+        const token = readBearer(authorization);
+        if (token === undefined) return undefined;
+        const actor = await options.credentials.authenticate(token);
         return actor === undefined
           ? undefined
           : {
@@ -40,6 +45,52 @@ export function createHybridAuthenticator(options: {
       if (human === undefined) return undefined;
       const actor = await options.actors.findHumanActorByAuthUserId(human.userId);
       return actor === undefined ? undefined : { ...actor, authenticationMethod: 'human-session' };
+    },
+    async authenticateLive(request) {
+      const authorization = request.headers.authorization;
+      if (authorization !== undefined) {
+        const token = readBearer(authorization);
+        if (token === undefined) return undefined;
+        const actor = await options.credentials.authenticate(token);
+        if (actor === undefined) return undefined;
+        return {
+          kind: 'access-credential',
+          id: actor.credentialId,
+          installationId: actor.installationId,
+          actorId: actor.actorId,
+          async isActive() {
+            const current = await options.credentials.authenticate(token);
+            return (
+              current?.credentialId === actor.credentialId &&
+              current.actorId === actor.actorId &&
+              current.installationId === actor.installationId
+            );
+          },
+        };
+      }
+
+      const cookie = request.headers.cookie;
+      if (cookie === undefined) return undefined;
+      const headers = new Headers({ cookie });
+      const session = await options.humanAuth.authenticateSession?.(headers);
+      if (session === undefined) return undefined;
+      const actor = await options.actors.findHumanActorByAuthUserId(session.userId);
+      if (actor === undefined) return undefined;
+      return {
+        ...actor,
+        kind: 'human-session',
+        id: session.sessionId,
+        expiresAt: session.expiresAt.getTime(),
+        async isActive() {
+          const current = await options.humanAuth.authenticateSession?.(headers);
+          if (current?.sessionId !== session.sessionId || current.userId !== session.userId)
+            return false;
+          const identity = await options.actors.findHumanActorByAuthUserId(current.userId);
+          return (
+            identity?.actorId === actor.actorId && identity.installationId === actor.installationId
+          );
+        },
+      };
     },
   };
 }
@@ -56,6 +107,7 @@ export function createShelfAuthorizer(credentials: AccessCredentialService): Aut
 export async function registerHumanAuthRoutes(
   app: FastifyInstance,
   humanAuth: HumanAuth,
+  revocations?: LiveRevocations,
 ): Promise<void> {
   app.route({
     method: ['GET', 'POST'],
@@ -63,6 +115,18 @@ export async function registerHumanAuthRoutes(
     schema: { hide: true },
     async handler(request, reply) {
       const url = new URL(request.url, humanAuth.baseUrl);
+      const authPath = url.pathname.replace(/\/$/u, '');
+      const endsSessions =
+        revocations !== undefined &&
+        ((request.method === 'POST' &&
+          /^\/api\/auth\/(?:sign-out|revoke-sessions?|revoke-other-sessions|delete-user)$/u.test(
+            authPath,
+          )) ||
+          (request.method === 'GET' && authPath === '/api/auth/delete-user/callback'));
+      const ending =
+        endsSessions && authPath === '/api/auth/sign-out'
+          ? await humanAuth.authenticateSession?.(requestHeaders(request))
+          : undefined;
       const response = await humanAuth.handle(
         new Request(url, {
           method: request.method,
@@ -70,6 +134,13 @@ export async function registerHumanAuthRoutes(
           ...(request.body === undefined ? {} : { body: JSON.stringify(request.body) }),
         }),
       );
+      if (endsSessions && (response.ok || response.status === 302)) {
+        revocations?.publish(
+          ending === undefined
+            ? { kind: 'sessions-changed' }
+            : { kind: 'session', id: ending.sessionId },
+        );
+      }
       reply.status(response.status);
       for (const [name, value] of response.headers) {
         if (name !== 'set-cookie') reply.header(name, value);

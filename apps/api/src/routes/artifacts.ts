@@ -25,6 +25,7 @@ import { Type } from 'typebox';
 
 import type { ShelfAppDependencies } from '../app.js';
 import { authenticate } from '../authenticate.js';
+import { liveRevocationsFor } from '../live/revocations.js';
 import { requestCancellationSignal } from '../request-cancellation.js';
 import { createAuthenticatedShareLifecycle } from '../share-lifecycle.js';
 
@@ -289,12 +290,14 @@ export async function registerArtifactRoutes(
     async (request, reply) => {
       const identity = await authenticate(request, dependencies.authenticator);
       const params = request.params as { artifactId: string };
-      return lifecycle.deleteArtifact({
+      const result = await lifecycle.deleteArtifact({
         installationId: identity.installationId,
         actorId: identity.actorId,
         artifactId: params.artifactId,
         signal: requestCancellationSignal(request, reply),
       });
+      liveRevocationsFor(app).publish({ kind: 'trash', id: params.artifactId });
+      return result;
     },
   );
 

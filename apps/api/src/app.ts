@@ -63,6 +63,8 @@ import { registerHumanAuthRoutes } from './auth/runtime.js';
 import type { Authenticator } from './authenticate.js';
 import { type ReadinessState, registerHealthRoutes } from './health.js';
 import type { DashboardHtmlPreviewSettings } from './html-preview-settings.js';
+import { liveRevocationsFor } from './live/revocations.js';
+import { type LiveRoutesOptions, registerLiveRoutes } from './live/routes.js';
 import { registerErrorHandler } from './plugins/errors.js';
 import { registerArtifactRoutes } from './routes/artifacts.js';
 import { registerCommentRoutes } from './routes/comments.js';
@@ -163,6 +165,7 @@ export interface CreateShelfAppOptions {
   generatePublicCode?: PublicShareCodeGenerator;
   commentRepository?: CommentRepository;
   privacyKey?: string | Uint8Array;
+  live?: LiveRoutesOptions;
   multipartLimits?: Partial<ShelfMultipartLimits>;
   logger?: FastifyServerOptions['logger'];
   humanAuth?: HumanAuth;
@@ -274,8 +277,16 @@ export async function createShelfApp(options: CreateShelfAppOptions): Promise<Fa
     },
   });
   await app.register(multipart, { throwFileSizeLimit: true, limits });
+  registerErrorHandler(app);
+  if (options.live !== undefined) await registerLiveRoutes(app, dependencies, options.live);
   if (options.health !== undefined) registerHealthRoutes(app, options.health);
-  if (options.humanAuth !== undefined) await registerHumanAuthRoutes(app, options.humanAuth);
+  if (options.humanAuth !== undefined) {
+    await registerHumanAuthRoutes(
+      app,
+      options.humanAuth,
+      options.live === undefined ? undefined : liveRevocationsFor(app),
+    );
+  }
   app.addSchema(PublishResultSchema);
   app.addSchema(FolderPublishResultSchema);
   app.addSchema(FolderTreePageSchema);
@@ -304,7 +315,6 @@ export async function createShelfApp(options: CreateShelfAppOptions): Promise<Fa
   app.addSchema(CommentThreadPageSchema);
   app.addSchema(CommentSummarySchema);
   app.addSchema(InlineContentSchema);
-  registerErrorHandler(app);
   await registerPublishRoute(app, dependencies, limits);
   await registerFolderRoutes(app, dependencies);
   await registerArtifactRoutes(app, dependencies);

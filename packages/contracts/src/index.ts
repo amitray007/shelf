@@ -10,6 +10,7 @@ export * from './live/http.js';
 export * from './live/model.js';
 export * from './live/operations.js';
 export * from './live/slots.js';
+export * from './live/tickets.js';
 export * from './publish.js';
 export * from './revisions.js';
 export * from './shares.js';
