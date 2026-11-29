@@ -9,6 +9,7 @@ import { sql } from 'kysely';
 
 import type { ShelfPostgresDatabase } from '../database.js';
 import {
+  activeArtifactPredicate,
   inTransaction,
   liveConflict,
   lockArtifact,
@@ -75,8 +76,13 @@ type StateRow = Omit<LiveState, 'committedSequence' | 'compactedThroughSequence'
 
 export function liveState(database: ShelfPostgresDatabase): LiveStateRepository {
   return {
-    append(input) {
+    async append(input) {
       const { artifactId, epoch, actorId, update } = input;
+      if (update.byteLength > 1024 * 1024) {
+        throw new ShelfCoreError('LIVE_STATE_TOO_LARGE', 'The live update exceeds 1 MiB.', {
+          retryable: false,
+        });
+      }
       return writeLive(database, input, async (transaction) => {
         const result = await sql<{ sequence: string }>`
           with advanced as (
@@ -97,7 +103,8 @@ export function liveState(database: ShelfPostgresDatabase): LiveStateRepository 
       return inTransaction(database, async (transaction) => {
         // The same parent lock covers reads, appends, compaction, and epoch changes.
         const locked = await sql`
-          select artifact_id from shelf_artifacts where artifact_id = ${artifactId} for share
+          select artifact_id from shelf_artifacts where artifact_id = ${artifactId} ${activeArtifactPredicate(transaction, artifactId)}
+          for share
         `.execute(transaction);
         if (locked.rows.length === 0) return undefined;
         const {

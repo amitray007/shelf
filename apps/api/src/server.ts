@@ -58,6 +58,7 @@ interface CommentAbuseCleanupScheduler {
 
 export interface ArtifactRetentionCleanupSchedulerOptions extends CommentAbuseCleanupSchedulerOptions {
   onTrash?: () => void;
+  cleanupLiveHistory?: ShelfPersistence['cleanupLiveHistory'];
 }
 
 export function createArtifactRetentionCleanupScheduler(
@@ -89,6 +90,7 @@ export function createArtifactRetentionCleanupScheduler(
           );
           if (count < batchSize) break;
         }
+        await options.cleanupLiveHistory?.(now(), batchSize);
         const queued = await persistence.revisionRepository.listQueuedContentPurges(batchSize * 5);
         for (const item of queued) {
           try {
@@ -318,6 +320,7 @@ export async function createShelfServer(
     );
     const retentionCleanup = createArtifactRetentionCleanupScheduler(persistence, shelfApp.log, {
       ...config.artifactRetentionCleanup,
+      cleanupLiveHistory: persistence.cleanupLiveHistory,
       onTrash: () => liveRevocationsFor(shelfApp).publish({ kind: 'artifacts-changed' }),
     });
 

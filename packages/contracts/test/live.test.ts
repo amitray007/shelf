@@ -21,7 +21,7 @@ describe('live wire contracts', () => {
       }),
     ).toBe(true);
     expect(exitCodeForError('LIVE_TYPE_UNAVAILABLE')).toBe(5);
-    expect(exitCodeForError('LIVE_ARTIFACT_LOCKED')).toBe(4);
+    expect(exitCodeForError('LIVE_ARTIFACT_LOCKED')).toBe(5);
   });
 
   it('ties operations to a live type and requires stable IDs and a key on paced requests', () => {

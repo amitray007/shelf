@@ -45,6 +45,10 @@ export async function withOfflineSeal<Result>(
   }
 }
 
+export function activeArtifactPredicate(database: ShelfPostgresDatabase, artifactId: string) {
+  return offlineSeals.get(database) === artifactId ? sql`` : sql`and deleted_at is null`;
+}
+
 export async function lockArtifact(
   database: ShelfPostgresDatabase,
   artifactId: string,
@@ -52,7 +56,7 @@ export async function lockArtifact(
   const result = await sql`
     select artifact_id from shelf_artifacts
     where artifact_id = ${artifactId} and kind = 'live'
-      ${offlineSeals.get(database) === artifactId ? sql`` : sql`and deleted_at is null`}
+      ${activeArtifactPredicate(database, artifactId)}
     for update
   `.execute(database);
   if (result.rows.length === 0) {

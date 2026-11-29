@@ -1,6 +1,7 @@
 import type { LiveInitialSeal } from '@shelf/core';
 import {
   assertPostgresMigrationsCurrent,
+  cleanupLiveHistory,
   createPostgresDatabase,
   createPostgresLiveRepositories,
   createPostgresLiveArtifacts,
@@ -43,6 +44,7 @@ export interface ShelfPersistence {
   commentRepository: PostgresCommentRepository;
   referencedContentInventory: PostgresReferencedContentInventory;
   authRepository: PostgresAuthRepository;
+  cleanupLiveHistory(now: Date, limit: number): Promise<void>;
   migrate(): Promise<void>;
   assertMetadataCurrent(): Promise<void>;
   ready(): Promise<void>;
@@ -88,6 +90,7 @@ export function createShelfPersistence(
     commentRepository: new PostgresCommentRepository(database),
     referencedContentInventory: new PostgresReferencedContentInventory(database),
     authRepository: new PostgresAuthRepository(database),
+    cleanupLiveHistory: (now, limit) => cleanupLiveHistory(database, now, limit),
     async migrate(): Promise<void> {
       await migratePostgresToLatest(database);
     },

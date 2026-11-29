@@ -84,9 +84,9 @@ export function exitCodeForError(code: ErrorCode): CliExitCode {
     case 'AUTHENTICATION_REQUIRED':
       return CLI_EXIT_CODES.authentication;
     case 'AUTHORIZATION_DENIED':
-    case 'LIVE_ARTIFACT_LOCKED':
       return CLI_EXIT_CODES.authorization;
     case 'INVALID_REQUEST':
+    case 'LIVE_ARTIFACT_LOCKED':
     case 'LIVE_TYPE_UNAVAILABLE':
     case 'LIVE_EDIT_CONFLICT':
     case 'LIVE_STATE_TOO_LARGE':

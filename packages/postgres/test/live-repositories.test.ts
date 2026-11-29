@@ -20,6 +20,7 @@ import { afterAll, beforeAll, describe, expect, it } from 'vitest';
 
 import { sealAllLiveGroups } from '../../../apps/api/src/operator/live.js';
 import {
+  cleanupLiveHistory,
   createPostgresDatabase,
   createPostgresLiveInitialSeal,
   createPostgresLiveRepositories,
@@ -53,6 +54,7 @@ describePostgres('live repositories', () => {
       { migrationName: '0019_live_artifacts', status: 'Success' },
       { migrationName: '0020_live_snapshots', status: 'Success' },
       { migrationName: '0021_live_restores', status: 'Success' },
+      { migrationName: '0022_live_cleanup', status: 'Success' },
     ]);
   });
 
@@ -668,6 +670,131 @@ describePostgres('live repositories', () => {
       state: { state: Buffer.from('board'), committedSequence: 1, compactedThroughSequence: 1 },
       tail: [],
     });
+  });
+
+  it('rejects invalid slot pushes and preserves versions when a declaration is updated', async () => {
+    const { artifactId } = await initialize('invalid-slots');
+    const slot = { artifactId, slotName: 'metrics' };
+    const input = {
+      ...slot,
+      actorId: 'feeder',
+      idempotencyKey: 'valid-key',
+      requestHash: 'valid-request',
+      payload: { inlineRows: [{ value: 1 }] },
+      rowCount: 1,
+    };
+    await expect(repos.pushSlotVersion(input)).rejects.toMatchObject({ code: 'INVALID_REQUEST' });
+    await repos.declareSlot({ ...slot, mode: 'replace', schema: {}, rowCap: 1 });
+    await expect(
+      repos.pushSlotVersion({
+        ...input,
+        rowCount: 2,
+        payload: { inlineRows: [{}, {}] },
+      }),
+    ).rejects.toThrow('outside the slot limit');
+    await expect(
+      repos.pushSlotVersion({
+        ...input,
+        payload: { inlineRows: [{ value: 'x'.repeat(256 * 1024) }] },
+      }),
+    ).rejects.toThrow('exceeds 256 KiB');
+    await expect(
+      repos.pushSlotVersion({
+        ...input,
+        rowCount: 0,
+      }),
+    ).rejects.toThrow('invalid row count');
+    await expect(repos.pushSlotVersion(input)).resolves.toMatchObject({
+      version: { version: 1 },
+    });
+    const declaration = {
+      ...slot,
+      mode: 'append' as const,
+      schema: { type: 'object' },
+      rowCap: 2,
+      retainVersions: 3,
+    };
+    await expect(repos.declareSlot(declaration)).resolves.toEqual(declaration);
+    await expect(repos.getSlot(slot)).resolves.toEqual(declaration);
+    await expect(repos.readSlotVersion(slot)).resolves.toMatchObject({ version: 1 });
+  });
+
+  it('rejects oversized working state and journal updates without changing the sequence', async () => {
+    const key = await initialize('oversized-state');
+    await expect(
+      repos.compact({
+        ...key,
+        throughSequence: 0,
+        state: Buffer.alloc(10 * 1024 * 1024 + 1),
+      }),
+    ).rejects.toMatchObject({ code: 'LIVE_STATE_TOO_LARGE' });
+    await expect(
+      repos.append({
+        ...key,
+        actorId: 'owner',
+        update: Buffer.alloc(1024 * 1024 + 1),
+      }),
+    ).rejects.toMatchObject({ code: 'LIVE_STATE_TOO_LARGE' });
+    await expect(repos.readState(key.artifactId)).resolves.toMatchObject({
+      state: { committedSequence: 0, state: Buffer.from('initial') },
+      tail: [],
+    });
+  });
+
+  it('hides working state in Trash outside the offline sealing transaction', async () => {
+    const { artifactId } = await initialize('trashed-state');
+    await sql`
+      insert into shelf_actors (actor_id, installation_id, actor_kind, actor_name, created_at)
+      values ('trashed-owner', 'installation', 'service', 'Trash owner', now());
+    `.execute(database);
+    await sql`
+      update shelf_artifacts set deleted_at = now(), recoverable_until = now() + interval '720 hours',
+        deleted_by_actor_id = 'trashed-owner', deleted_share_count = 0,
+        deletion_reason = 'manual', auto_trash_at = null
+      where artifact_id = ${artifactId}
+    `.execute(database);
+    await expect(repos.readState(artifactId)).resolves.toBeUndefined();
+    await expect(
+      repos.transaction(artifactId, (transaction) => transaction.readState(artifactId), {
+        offlineSeal: true,
+      }),
+    ).resolves.toMatchObject({ state: { artifactId } });
+  });
+
+  it('archives stale edit outcomes without replaying them and removes obsolete journal rows', async () => {
+    const initial = await initialize('history-cleanup');
+    const { artifactId } = initial;
+    const epoch = await repos.bumpEpoch({ ...initial, state: Buffer.from('restored') });
+    await sql`insert into shelf_live_updates (artifact_id, epoch, sequence, actor_id, "update")
+      values (${artifactId}, 1, 1, 'owner', decode('ab', 'hex'))`.execute(database);
+    await repos.append({ artifactId, epoch, actorId: 'owner', update: Buffer.from('current') });
+    const operation = {
+      artifactId,
+      epoch,
+      actorId: 'owner',
+      idempotencyKey: 'done',
+      requestHash: 'hash',
+    };
+    const pending = { ...operation, idempotencyKey: 'in-flight' };
+    await repos.beginOperation(operation);
+    await repos.beginOperation(pending);
+    const complete = { ...operation, committedProgress: 2, status: 'complete' as const };
+    await repos.recordProgress(complete);
+    await sql`update shelf_live_edit_operations set updated_at = now() - interval '31 days'
+      where artifact_id = ${artifactId}`.execute(database);
+
+    await cleanupLiveHistory(database, new Date(), 100);
+    const operations = await sql`select idempotency_key from shelf_live_edit_operations
+      where artifact_id = ${artifactId}`.execute(database);
+    expect(operations.rows).toEqual([{ idempotency_key: 'in-flight' }]);
+    await expect(repos.beginOperation(operation)).resolves.toMatchObject(complete);
+    await expect(repos.recordProgress(complete)).resolves.toMatchObject(complete);
+    await expect(
+      repos.beginOperation({ ...operation, requestHash: 'different' }),
+    ).rejects.toMatchObject({ code: 'IDEMPOTENCY_CONFLICT' });
+    const journal = await sql`select epoch from shelf_live_updates
+      where artifact_id = ${artifactId}`.execute(database);
+    expect(journal.rows).toEqual([{ epoch }]);
   });
 
   it('replays concurrent slot pushes, scopes keys, and lists external slot content in inventory', async () => {

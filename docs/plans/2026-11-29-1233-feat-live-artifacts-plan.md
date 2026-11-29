@@ -356,7 +356,7 @@ shelf mcp serve
 
 `shelf mcp serve` runs a stdio MCP server that uses the active profile. It exposes one tool per operation family. The CLI's error envelope and exit codes apply unchanged.
 
-**New error codes:** `LIVE_TYPE_UNAVAILABLE` (exit `5`, for example a board without a tldraw key), `LIVE_ARTIFACT_LOCKED` (exit `4`), `LIVE_EDIT_CONFLICT` (exit `5`, with committed progress), `LIVE_STATE_TOO_LARGE` (exit `5`).
+**New error codes:** `LIVE_TYPE_UNAVAILABLE` (exit `5`, for example a board without a tldraw key), `LIVE_ARTIFACT_LOCKED` (exit `5`), `LIVE_EDIT_CONFLICT` (exit `5`, with committed progress), `LIVE_STATE_TOO_LARGE` (exit `5`).
 
 ### Comments
 

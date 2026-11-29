@@ -28,6 +28,8 @@ Error envelope shape:
 
 `code`, `message`, `retryable`, and `requestId` are always present. `details` is optional and holds at most 32 entries; `field` inside a detail is optional. `requestId` is the literal string `cli` for failures the CLI raises locally, and the server request ID for failures that came from the API.
 
+For live edit failures, optional `error.committedProgress` gives the number of operations already committed.
+
 ## Exit codes
 
 | Code | Name | Meaning | Retry |
@@ -37,7 +39,7 @@ Error envelope shape:
 | 2 | usage | Bad flags, missing context, unconfigured profile, unreadable path. | No. Fix the command. |
 | 3 | authentication | `AUTHENTICATION_REQUIRED`. Token missing, expired, or rejected. | No. Fix the credential. |
 | 4 | authorization | `AUTHORIZATION_DENIED`. Token is valid but lacks authority here. | No. |
-| 5 | validation | `INVALID_REQUEST`, `IDEMPOTENCY_CONFLICT`, `ARTIFACT_NOT_FOUND`, `ARTIFACT_RECOVERY_EXPIRED`, `REVISION_NOT_FOUND`, `SHARE_NOT_FOUND`, `ACCESS_CREDENTIAL_NOT_FOUND`, `WORKSPACE_ALREADY_EXISTS`, `WORKSPACE_NOT_EMPTY`, `RANGE_NOT_SATISFIABLE`, `MULTI_RANGE_UNSUPPORTED`. | No. Change the request. |
+| 5 | validation | `INVALID_REQUEST`, `LIVE_TYPE_UNAVAILABLE`, `LIVE_EDIT_CONFLICT`, `LIVE_STATE_TOO_LARGE`, `LIVE_ARTIFACT_LOCKED`, `IDEMPOTENCY_CONFLICT`, `ARTIFACT_NOT_FOUND`, `ARTIFACT_RECOVERY_EXPIRED`, `REVISION_NOT_FOUND`, `SHARE_NOT_FOUND`, `ACCESS_CREDENTIAL_NOT_FOUND`, `WORKSPACE_ALREADY_EXISTS`, `WORKSPACE_NOT_EMPTY`, `RANGE_NOT_SATISFIABLE`, `MULTI_RANGE_UNSUPPORTED`. | No. Change the request. |
 | 6 | transient | `REQUEST_CANCELLED`, `CONTENT_UNAVAILABLE`, `SERVICE_UNAVAILABLE`. | Yes. Retry is safe. |
 
 Branch on the exit code first. Exit `6` means the same command can be re-run as-is. For every other non-zero code, read `error.code` and decide.

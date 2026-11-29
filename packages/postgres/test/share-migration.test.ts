@@ -89,6 +89,7 @@ describePostgres('shares migration', () => {
         { migrationName: '0019_live_artifacts', status: 'Success' },
         { migrationName: '0020_live_snapshots', status: 'Success' },
         { migrationName: '0021_live_restores', status: 'Success' },
+        { migrationName: '0022_live_cleanup', status: 'Success' },
       ]);
       await sql`
         insert into shelf_actors (
