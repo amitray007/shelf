@@ -266,7 +266,13 @@ export function registerLiveCommands(
         options: ArtifactOptions & { format: string; output: string; overwrite?: boolean },
       ) => {
         const { format, output, overwrite } = options;
-        if (!['markdown', 'docx', 'pptx', 'csv', 'xlsx'].includes(format))
+        if (
+          format !== 'markdown' &&
+          format !== 'docx' &&
+          format !== 'pptx' &&
+          format !== 'csv' &&
+          format !== 'xlsx'
+        )
           throw usageFailure('The export format must be markdown, docx, pptx, csv or xlsx.');
         finish(
           await downloadToPath(
