@@ -438,7 +438,7 @@ function RevisionViewerPage({ payload }: { payload: PublicSharePayload }) {
     payload.resolution.commentPolicy,
     handleRevisionMismatch,
   );
-  const discussionEnabled = review.enabled && (payload.kind !== 'live' || payload.sealed);
+  const discussionEnabled = review.enabled;
   const [discussionOpen, setDiscussionOpen] = useState(() =>
     discussionEnabled && new URLSearchParams(location.search).has('thread')
       ? true
@@ -510,6 +510,7 @@ function RevisionViewerPage({ payload }: { payload: PublicSharePayload }) {
   return (
     <ViewerControls
       key={payload.resolution.shareId}
+      board={payload.kind === 'live' && payload.liveType === 'board'}
       title={artifactTitle}
       metadata={payload.resolution.revision.publisherMetadata}
       revision={payload.resolution.revision}
@@ -519,7 +520,9 @@ function RevisionViewerPage({ payload }: { payload: PublicSharePayload }) {
           checkingUpdates={checkingUpdates}
           onCheckUpdates={() => void checkForUpdates(true)}
           onRevisionSelect={selectRevision}
-          {...(payload.kind === 'live' ? { liveWorking: !payload.sealed } : {})}
+          {...(payload.kind === 'live' && payload.resolution.target.mode === 'latest'
+            ? { liveWorking: !payload.sealed }
+            : {})}
           resolution={payload.resolution}
           {...(latestAvailable === undefined || hasNewUpdate ? {} : { latestAvailable })}
         />

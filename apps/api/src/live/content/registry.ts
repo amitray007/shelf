@@ -20,6 +20,7 @@ export interface LiveContentAdapter {
   read(
     settings: LiveSettings,
     format: NonNullable<LiveContentQuery['format']>,
+    signal: AbortSignal,
   ): Promise<LiveContentResult>;
   edit(context: LiveEditContext, request: LiveEditRequest): Promise<LiveEditResult>;
 }

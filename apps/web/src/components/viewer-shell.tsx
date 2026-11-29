@@ -189,7 +189,7 @@ export function ViewerRail({
           : 'History';
   return (
     <div className="rail-context">
-      {resolution.navigation === undefined ? (
+      {resolution.navigation === undefined && liveWorking === undefined ? (
         <fieldset aria-label="Revision navigation" className="viewer-revision-navigation">
           <span className="target-state">
             {targetLabel} · {revisionLabel(revision.revisionNumber)}
@@ -200,9 +200,9 @@ export function ViewerRail({
           currentRevisionId={revision.revisionId}
           latestRevisionId={latestRevision.revisionId}
           {...(liveWorking === undefined ? {} : { liveWorking })}
-          nextRevisionId={resolution.navigation.next?.revisionId ?? null}
-          previousRevisionId={resolution.navigation.previous?.revisionId ?? null}
-          revisions={resolution.navigation.revisions}
+          nextRevisionId={resolution.navigation?.next?.revisionId ?? null}
+          previousRevisionId={resolution.navigation?.previous?.revisionId ?? null}
+          revisions={resolution.navigation?.revisions ?? [latestRevision]}
           {...(onRevisionSelect === undefined ? {} : { onRevisionSelect })}
         />
       )}

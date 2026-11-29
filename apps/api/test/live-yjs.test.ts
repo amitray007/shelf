@@ -830,6 +830,33 @@ describePostgres('Yjs gateway with committed PostgreSQL state', () => {
     expect(server.events).toHaveLength(1);
   });
 
+  it('batches 800 logical steps for a public viewer within the pacing budget', async () => {
+    const artifactId = await artifact();
+    const server = await open();
+    const viewer = await connect(server, { artifactId, permission: 'view' });
+    const input = agentInput(server, artifactId);
+    const stepCount = 800;
+    const steps = Array.from({ length: stepCount }, (_, index) => ({
+      matches: (doc: Y.Doc) => (doc.getMap('doc').get('counter') ?? 0) === index,
+      apply: (doc: Y.Doc) => doc.getMap('doc').set('counter', index + 1),
+    }));
+    const observed: number[] = [];
+    viewer.document.getMap('doc').observe(() => {
+      observed.push(Number(viewer.document.getMap('doc').get('counter')));
+    });
+    await expect(
+      server.engine.runAgentSession({
+        ...input,
+        steps,
+        signal: AbortSignal.timeout(9_000),
+      }),
+    ).resolves.toMatchObject({ status: 'complete', committedProgress: stepCount });
+    await vi.waitFor(() => expect(observed.at(-1)).toBe(stepCount));
+    expect(observed[0]).toBeGreaterThan(1);
+    expect(observed[0]).toBeLessThan(stepCount);
+    expect(server.events.length).toBeLessThanOrEqual(63);
+  }, 12_000);
+
   it('reports a committed prefix on cancellation and resumes from that position', async () => {
     const artifactId = await artifact();
     const server = await open();

@@ -432,10 +432,12 @@ export function registerLiveArtifactRoutes(
 
     registerEngineRoutes(app, {
       async read(request, reply) {
-        const { current } = await getSettings(request, reply, READ_REVISION_OPERATION);
+        const { current, signal } = await getSettings(request, reply, READ_REVISION_OPERATION);
         if (options?.content === undefined) throw unavailable('Live content is unavailable.');
         void reply.header('Cache-Control', 'no-store');
-        return options.content.get(current.liveType).read(current, request.query.format ?? 'json');
+        return options.content
+          .get(current.liveType)
+          .read(current, request.query.format ?? 'json', signal);
       },
       async edit(request, reply) {
         const { current, actor, signal } = await getSettings(request, reply, LIVE_EDIT_OPERATION);

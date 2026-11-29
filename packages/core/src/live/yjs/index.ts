@@ -1,5 +1,3 @@
-import { setTimeout as delay } from 'node:timers/promises';
-
 import { LIVE_LIMITS } from '@shelf/contracts';
 import * as Y from 'yjs';
 
@@ -63,12 +61,4 @@ export function planYjsAgentUpdate(document: Y.Doc, steps: readonly YjsAgentStep
   } finally {
     candidate.destroy();
   }
-}
-
-export function waitForYjsAgentCursor(signal: AbortSignal): Promise<void> {
-  return delay(300, undefined, { signal });
-}
-
-export function waitForYjsAgentStep(signal: AbortSignal): Promise<void> {
-  return delay(75, undefined, { signal });
 }

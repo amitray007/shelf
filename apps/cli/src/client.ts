@@ -349,12 +349,12 @@ function installationOrigin(raw: string, allowInsecureLoopback: boolean): URL {
   );
 }
 
-async function responseJson(response: Response): Promise<unknown> {
+async function responseJson(response: Response, maxBytes = MAX_RESPONSE_BYTES): Promise<unknown> {
   try {
     const declaredLength = response.headers.get('content-length');
     if (declaredLength !== null) {
       const parsedLength = Number(declaredLength);
-      if (Number.isSafeInteger(parsedLength) && parsedLength > MAX_RESPONSE_BYTES) {
+      if (Number.isSafeInteger(parsedLength) && parsedLength > maxBytes) {
         await response.body?.cancel().catch(() => undefined);
         throw new Error('Response exceeds the supported size.');
       }
@@ -369,7 +369,7 @@ async function responseJson(response: Response): Promise<unknown> {
         const item = await reader.read();
         if (item.done) break;
         totalBytes += item.value.byteLength;
-        if (totalBytes > MAX_RESPONSE_BYTES) {
+        if (totalBytes > maxBytes) {
           await reader.cancel().catch(() => undefined);
           throw new Error('Response exceeds the supported size.');
         }
@@ -397,6 +397,7 @@ async function requestApiJson<T>(
     method?: 'DELETE' | 'GET' | 'PATCH' | 'POST' | 'PUT';
     body?: string;
     expectedStatus?: number;
+    maxResponseBytes?: number;
     idempotencyKey?: string;
     redactShareCapabilities?: boolean;
   },
@@ -436,8 +437,9 @@ async function requestApiJson<T>(
       url = redirected;
       continue;
     }
-    const payload = await responseJson(response);
-    if (response.status === (options.expectedStatus ?? 200)) {
+    const succeeded = response.status === (options.expectedStatus ?? 200);
+    const payload = await responseJson(response, succeeded ? options.maxResponseBytes : undefined);
+    if (succeeded) {
       if (!validate(payload)) throw failure('INTERNAL_ERROR', 'Shelf returned an invalid result.');
       return payload;
     }
@@ -477,6 +479,7 @@ export async function requestLiveArtifact<Schema extends TSchema>(
     method: 'GET' | 'POST' | 'PUT';
     body?: unknown;
     expectedStatus?: number;
+    maxResponseBytes?: number;
   },
   response: Schema,
   fetch: typeof globalThis.fetch = defaultDependencies.fetch,
@@ -492,6 +495,9 @@ export async function requestLiveArtifact<Schema extends TSchema>(
         method: request.method,
         ...(request.body === undefined ? {} : { body: JSON.stringify(request.body) }),
         ...(request.expectedStatus === undefined ? {} : { expectedStatus: request.expectedStatus }),
+        ...(request.maxResponseBytes === undefined
+          ? {}
+          : { maxResponseBytes: request.maxResponseBytes }),
       },
       { fetch },
       (value): value is Static<Schema> => Value.Check(response, value),

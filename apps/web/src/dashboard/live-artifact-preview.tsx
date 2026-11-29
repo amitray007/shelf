@@ -13,13 +13,13 @@ const DataPreview = lazy(() =>
 const SlidesPreview = lazy(() => import('./live-slides-preview.js'));
 const BoardPreview = lazy(() => import('./live-board-preview.js'));
 
-function TextPreview({
+function DocumentPreview({
   artifactId,
   liveType,
   revisionId,
 }: {
   artifactId: string;
-  liveType: 'doc' | 'slides';
+  liveType: 'doc' | 'slides' | 'sheet';
   revisionId: string;
 }) {
   const snapshot = useSealedJson<Readonly<Record<string, unknown>>>(revisionId, 'content.json');
@@ -31,11 +31,12 @@ function TextPreview({
   };
   if (liveType === 'slides')
     return <SlidesPreview artifactId={artifactId} snapshot={snapshot} source={source} />;
+  const Editor = liveEditors[liveType];
   return (
-    <liveEditors.doc
+    <Editor
       artifactId={artifactId}
       connection="offline"
-      liveType="doc"
+      liveType={liveType}
       permission="read-only"
       presence={[]}
       snapshot={snapshot}
@@ -67,10 +68,13 @@ export function LiveArtifactPreview({
           />
         ) : liveType === 'board' ? (
           <BoardPreview artifactId={artifactId} revisionId={revisionId} />
-        ) : liveType === 'sheet' ? (
-          <p>Open the live editor to view this sheet.</p>
         ) : (
-          <TextPreview artifactId={artifactId} liveType={liveType} revisionId={revisionId} />
+          <DocumentPreview
+            key={revisionId}
+            artifactId={artifactId}
+            liveType={liveType}
+            revisionId={revisionId}
+          />
         )}
       </Suspense>
     </section>

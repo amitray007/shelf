@@ -1,14 +1,11 @@
 import type { LiveAgentPacing } from '../../../server-config.js';
 import { type HocuspocusProvider, HocuspocusProviderWebsocket } from '@hocuspocus/provider';
 import { type LiveEditOperation, type LiveEditOperationKey, ShelfCoreError } from '@shelf/core';
-import {
-  waitForYjsAgentCursor,
-  waitForYjsAgentStep,
-  type YjsAgentStep,
-} from '@shelf/core/live/yjs';
+import type { YjsAgentStep } from '@shelf/core/live/yjs';
 import { WebSocket } from 'ws';
 import * as Y from 'yjs';
 
+import { agentBatchSize, waitForAgentCursor } from '../agent-pacing.js';
 import { withDeadline, YjsCommitTimeoutError } from './journal.js';
 import { AuthFirstYjsProvider } from './provider.js';
 import { EMPTY_YJS_UPDATE, writeYjsUpdate } from './wire.js';
@@ -110,29 +107,27 @@ async function edit(
   if (operation.status === 'conflict') throw operationConflict(operation);
   if (operation.status === 'complete') return operation;
 
+  const batchSize = agentBatchSize(input.steps.length - operation.committedProgress);
   let leading = true;
   while (operation.committedProgress < input.steps.length) {
     signal.throwIfAborted();
-    const remaining = input.steps.slice(operation.committedProgress);
-    const step = remaining[0];
-    if (step === undefined) break;
     const paced =
       dependencies.pacing === 'always' ||
       (dependencies.pacing === 'auto' && dependencies.viewerCount(input) > 0);
-    provider.awareness?.setLocalState({ cursor: step.cursor?.(provider.document) });
-    if (paced) {
-      await (leading ? waitForYjsAgentCursor(signal) : waitForYjsAgentStep(signal));
-    }
+    const from = operation.committedProgress;
+    const to = paced ? Math.min(from + batchSize, input.steps.length) : input.steps.length;
+    const steps = input.steps.slice(from, to);
+    provider.awareness?.setLocalState({ cursor: steps[0]?.cursor?.(provider.document) });
+    if (paced) await waitForAgentCursor(leading, signal);
 
     leading = false;
-    const steps = paced ? [step] : remaining;
     const saved = Promise.withResolvers<undefined>();
     const done = Promise.withResolvers<LiveEditOperation>();
     peer.write = {
       operation,
       steps,
-      final: steps.length === remaining.length,
-      progress: operation.committedProgress + steps.length,
+      final: to === input.steps.length,
+      progress: to,
       saved,
       done,
     };

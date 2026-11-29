@@ -70,7 +70,7 @@ export function validateOperations(operations: readonly LiveBoardOperation[]): v
     );
 }
 
-function shapeId(id: string): TLShapeId {
+export function shapeId(id: string): TLShapeId {
   return createShapeId(id.startsWith('shape:') ? id.slice(6) : id);
 }
 

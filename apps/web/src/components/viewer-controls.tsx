@@ -56,6 +56,7 @@ export function ViewerControls({
   metadata = {},
   revision,
   privatePreview = false,
+  board = false,
   className = '',
 }: {
   readonly children: ReactNode;
@@ -64,6 +65,7 @@ export function ViewerControls({
   readonly metadata?: Readonly<Record<string, string>> | undefined;
   readonly revision?: ViewerRevisionDetails | undefined;
   readonly privatePreview?: boolean;
+  readonly board?: boolean;
   readonly className?: string;
 }) {
   const [open, setOpen] = useState(false);
@@ -142,7 +144,7 @@ export function ViewerControls({
 
   return (
     <ViewerControlsContext value={value}>
-      <div className={`viewer viewer-controlled ${className}`}>
+      <div className={`viewer viewer-controlled ${className}`} data-board={board || undefined}>
         {children}
         <nav aria-label="Viewer sidebar" className="viewer-navigation-launchers">
           <div ref={setNavigationSlot} />

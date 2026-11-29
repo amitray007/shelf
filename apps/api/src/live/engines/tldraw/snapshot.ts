@@ -47,13 +47,13 @@ export function boardAssetUrl(artifactId: string, name: string): string {
   return `/api/v1/live/${artifactId}/assets/${name}`;
 }
 
-function assetPath(record: TLRecord, artifactId: string): string[] {
-  if (record.typeName !== 'asset' || !['image', 'video'].includes(record.type)) return [];
+export function boardAssetPath(record: TLRecord, artifactId: string): string | undefined {
+  if (record.typeName !== 'asset' || !['image', 'video'].includes(record.type)) return;
   const src = record.props.src;
   const prefix = boardAssetUrl(artifactId, '');
-  if (typeof src !== 'string' || !src.startsWith(prefix)) return [];
+  if (typeof src !== 'string' || !src.startsWith(prefix)) return;
   const name = src.slice(prefix.length);
-  return /^[a-f0-9]{64}$/u.test(name) ? [`assets/${name}`] : [];
+  if (/^[a-f0-9]{64}$/u.test(name)) return `assets/${name}`;
 }
 
 export function boardSnapshotAssets(snapshot: RoomSnapshot, artifactId: string): string[] {
@@ -64,10 +64,16 @@ export function boardSnapshotAssets(snapshot: RoomSnapshot, artifactId: string):
 }
 
 function assetPaths(records: readonly TLRecord[], artifactId: string): string[] {
-  return [...new Set(records.flatMap((record) => assetPath(record, artifactId)))].sort();
+  return [
+    ...new Set(
+      records
+        .map((record) => boardAssetPath(record, artifactId))
+        .filter((path): path is string => path !== undefined),
+    ),
+  ].sort();
 }
 
-function referencedAssetPaths(records: readonly TLRecord[], artifactId: string): string[] {
+export function referencedBoardAssetIds(records: readonly TLRecord[]): ReadonlySet<string> {
   const referenced = new Set<string>();
   for (const record of records) {
     if (
@@ -77,8 +83,13 @@ function referencedAssetPaths(records: readonly TLRecord[], artifactId: string):
     )
       referenced.add(record.props.assetId);
   }
+  return referenced;
+}
+
+function referencedAssetPaths(records: readonly TLRecord[], artifactId: string): string[] {
+  const ids = referencedBoardAssetIds(records);
   return assetPaths(
-    records.filter((record) => referenced.has(record.id)),
+    records.filter((record) => ids.has(record.id)),
     artifactId,
   );
 }
