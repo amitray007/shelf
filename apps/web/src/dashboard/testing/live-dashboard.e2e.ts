@@ -236,7 +236,12 @@ test('renders a sealed slide through the shared schema without deck controls', a
   const headers = await agentHeaders(page, workspaceId, 'Slides agent');
   const create = await page.request.post('/api/v1/live/artifacts', {
     headers: { origin },
-    data: { workspaceId, liveType: 'slides', title: 'Release deck' },
+    data: {
+      workspaceId,
+      liveType: 'slides',
+      title: 'Release deck',
+      description: 'Milestones for the next release.',
+    },
   });
   expect(create.status(), await create.text()).toBe(201);
   const { artifactId } = (await create.json()) as { artifactId: string };
