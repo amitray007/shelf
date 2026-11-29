@@ -306,6 +306,7 @@ export async function createShelfServer(
       },
     });
     const shelfApp = await createShelfApp({
+      postgresMaxConnections: config.persistence.postgres.maxConnections,
       ...(config.trustProxy === undefined ? {} : { trustProxy: config.trustProxy }),
       ...(board === undefined || config.tldrawLicenseKey === undefined
         ? {}

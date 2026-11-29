@@ -47,5 +47,15 @@ export function requestCancellationSignal(
   reply.raw.once('close', onResponseClose);
   reply.raw.once('finish', cleanup);
   frameworkSignal.addEventListener('abort', onFrameworkAbort, { once: true });
+  if (
+    request.raw.aborted ||
+    reply.raw.closed ||
+    reply.raw.destroyed ||
+    request.raw.socket?.destroyed
+  ) {
+    onRequestAborted();
+  } else if (frameworkSignal.aborted) {
+    onFrameworkAbort();
+  }
   return controller.signal;
 }

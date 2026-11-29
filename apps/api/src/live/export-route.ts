@@ -20,7 +20,8 @@ import { Type } from 'typebox';
 
 import type { ShelfAppDependencies } from '../app.js';
 import { readDocContent, withCommittedDocument } from './content/doc.js';
-import { invalidSlot, readSlotRows, slotPayloadBytes } from './slots.js';
+import { liveSlotCaptureLimiter } from './slot-captures.js';
+import { captureSlotRows, invalidSlot, parseSlotRows, slotPayloadBytes } from './slots.js';
 import type { SlideExportSlot } from './slides/chart-render.js';
 import { readSlidesContent } from './slides/content.js';
 
@@ -89,18 +90,30 @@ async function captureExport(
   format: LiveBinaryExportFormat,
   signal: AbortSignal,
 ) {
-  return repositories.withSlotRead(
+  const captured = await repositories.withSlotRead(
     (repository) => selectExport(repository, artifactId, format, signal),
     async ({ document, versions }) => {
-      const slots = new Map<string, SlideExportSlot>();
+      const slots = new Map<
+        string,
+        Omit<SlideExportSlot, 'rows'> & { rows: LiveSlotRow[] | Buffer }
+      >();
       for (const [name, { fields, version, byteCount }] of versions) {
         signal.throwIfAborted();
-        const rows = version === undefined ? [] : await readSlotRows(version, dependencies, signal);
+        const rows =
+          version === undefined
+            ? []
+            : await captureSlotRows(version, dependencies.contentReader, signal);
         slots.set(name, { fields, rows, byteCount });
       }
       return { document, slots };
     },
   );
+  const slots = new Map<string, SlideExportSlot>();
+  for (const [name, slot] of captured.slots) {
+    signal.throwIfAborted();
+    slots.set(name, { ...slot, rows: parseSlotRows(slot.rows) });
+  }
+  return { document: captured.document, slots };
 }
 
 async function renderExport(
@@ -134,6 +147,7 @@ export function registerLiveExportRoute(
     reply: FastifyReply,
   ) => Promise<{ signal: AbortSignal }>,
 ) {
+  const captureSlots = liveSlotCaptureLimiter(app);
   let activeExports = 0;
   function reserveExport(reply: FastifyReply) {
     if (activeExports >= MAX_CONCURRENT_EXPORTS) {
@@ -187,12 +201,8 @@ export function registerLiveExportRoute(
       const release = reserveExport(reply);
       try {
         const { format } = request.query;
-        const captured = await captureExport(
-          repositories(),
-          dependencies,
-          request.params.id,
-          format,
-          signal,
+        const captured = await captureSlots(() =>
+          captureExport(repositories(), dependencies, request.params.id, format, signal),
         );
         const body = await renderExport(format, captured, signal);
         const name = format === 'docx' ? 'document' : 'deck';

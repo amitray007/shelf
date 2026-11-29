@@ -269,12 +269,14 @@ export interface PostgresDatabaseOptions {
   ssl?: PoolConfig['ssl'];
 }
 
+export const DEFAULT_POSTGRES_MAX_CONNECTIONS = 10;
+
 export function createPostgresDatabase(options: PostgresDatabaseOptions): ShelfPostgresDatabase {
   if (options.connectionString.length === 0)
     throw new Error('PostgreSQL connectionString is required.');
   const pool = new Pool({
     connectionString: options.connectionString,
-    max: options.maxConnections ?? 10,
+    max: options.maxConnections ?? DEFAULT_POSTGRES_MAX_CONNECTIONS,
     connectionTimeoutMillis: options.connectionTimeoutMillis ?? 5_000,
     ...(options.idleTimeoutMillis === undefined
       ? {}

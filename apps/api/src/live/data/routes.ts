@@ -28,7 +28,8 @@ import { matchesEntityTag } from '../../content-delivery.js';
 import { requestCancellationSignal } from '../../request-cancellation.js';
 import { readViewerSessionCookie } from '../../routes/shares.js';
 import { readSealedSheet } from '../sheets/content.js';
-import { invalidSlot, MAX_SLOT_BYTES, readLiveJson } from '../slots.js';
+import { liveSlotCaptureLimiter } from '../slot-captures.js';
+import { invalidSlot, MAX_SLOT_BYTES, readLiveBytes, readLiveJson } from '../slots.js';
 import { committedSlotNames } from '../snapshot.js';
 import { liveVisitorReadLimiter, rejectLiveRateLimit } from '../visitor-limits.js';
 
@@ -144,16 +145,8 @@ async function captureWorkingSlot(
   if (payload === undefined || 'inlineRows' in payload)
     return { ...body, fields, rows: payload?.inlineRows ?? [] };
   if (payload.byteCount > MAX_SLOT_BYTES) throw invalidPayload();
-  const bytes = Buffer.alloc(payload.byteCount);
-  let offset = 0;
   // The slot can be pruned as soon as the read transaction ends.
-  for await (const chunk of await dependencies.contentReader.read(payload, { signal })) {
-    signal.throwIfAborted();
-    if (offset + chunk.byteLength > bytes.byteLength) throw invalidPayload();
-    bytes.set(chunk, offset);
-    offset += chunk.byteLength;
-  }
-  if (offset !== bytes.byteLength) throw invalidPayload();
+  const bytes = await readLiveBytes(dependencies.contentReader, payload, signal);
   return { ...body, fields, rows: bytes };
 }
 
@@ -171,6 +164,13 @@ function sendWorkingSlot(
     .send(addAbortSignal(signal, Readable.from([prefix, rows, '}'])));
 }
 
+async function waitForDownload(reply: FastifyReply) {
+  if (!reply.raw.writableFinished && !reply.raw.destroyed) {
+    // Fastify considers a reply sent once end() is called, before its socket drains.
+    await finished(reply.raw, { cleanup: true }).catch(() => undefined);
+  }
+}
+
 function slotDownloadLimiter() {
   let active = 0;
   return async (reply: FastifyReply, send: () => PromiseLike<unknown>) => {
@@ -179,10 +179,7 @@ function slotDownloadLimiter() {
     active += 1;
     try {
       await send();
-      if (!reply.raw.writableFinished && !reply.raw.destroyed) {
-        // Fastify considers a reply sent once end() is called, before its socket drains.
-        await finished(reply.raw, { cleanup: true }).catch(() => undefined);
-      }
+      await waitForDownload(reply);
       return reply;
     } finally {
       active -= 1;
@@ -223,9 +220,11 @@ async function sealedSlot(
   if (revalidate(reply, ['sealed', artifactId, revisionId, body, file.content.contentHash]))
     return reply.code(304).send();
   const rows = await dependencies.contentReader.read(file.content, { signal });
-  return reply
+  void reply
     .type('application/json')
     .send(addAbortSignal(signal, Readable.from(streamSealedRows(body, rows))));
+  await waitForDownload(reply);
+  return reply;
 }
 
 export function registerDataSlotRoutes(
@@ -243,6 +242,7 @@ export function registerDataSlotRoutes(
   });
   const clock = dependencies.shareClock ?? (() => new Date());
   const limitVisitor = liveVisitorReadLimiter(app, clock);
+  const captureSlots = liveSlotCaptureLimiter(app);
   const visitorDownload = slotDownloadLimiter();
   const memberDownload = slotDownloadLimiter();
 
@@ -294,32 +294,28 @@ export function registerDataSlotRoutes(
     const { artifactId } = share.artifact;
     // Share visitors may read the current payload, or the exact payload sealed into their pin.
     if (share.target.mode === 'pinned') {
+      const { revisionId } = share.target;
       if (!isChartLiveType((await repository.getSettings(artifactId))?.liveType))
         throw new ShareNotFoundError();
-      return sealedSlot(
-        repository,
-        dependencies,
-        artifactId,
-        share.target.revisionId,
-        slot,
-        query,
-        signal,
-        reply,
+      return captureSlots(() =>
+        sealedSlot(repository, dependencies, artifactId, revisionId, slot, query, signal, reply),
       );
     }
-    const captured = await repository.withSlotRead(
-      async (snapshot) => {
-        const settings = await snapshot.getSettings(artifactId);
-        if (!settings || !isChartLiveType(settings.liveType)) throw new ShareNotFoundError();
-        const slots = await committedSlotNames(snapshot, {
-          artifactId,
-          epoch: settings.epoch,
-          liveType: settings.liveType,
-        });
-        if (!slots?.has(slot)) throw new ShareNotFoundError();
-        return selectWorkingSlot(snapshot, artifactId, slot, query, settings.epoch);
-      },
-      (selection) => captureWorkingSlot(selection, dependencies, signal, reply),
+    const captured = await captureSlots(() =>
+      repository.withSlotRead(
+        async (snapshot) => {
+          const settings = await snapshot.getSettings(artifactId);
+          if (!settings || !isChartLiveType(settings.liveType)) throw new ShareNotFoundError();
+          const slots = await committedSlotNames(snapshot, {
+            artifactId,
+            epoch: settings.epoch,
+            liveType: settings.liveType,
+          });
+          if (!slots?.has(slot)) throw new ShareNotFoundError();
+          return selectWorkingSlot(snapshot, artifactId, slot, query, settings.epoch);
+        },
+        (selection) => captureWorkingSlot(selection, dependencies, signal, reply),
+      ),
     );
     return sendWorkingSlot(reply, captured, signal);
   }
@@ -341,13 +337,15 @@ export function registerDataSlotRoutes(
       const { id, slot } = request.params;
       const repository = repositories();
       return memberDownload(reply, async () => {
-        const captured = await repository.withSlotRead(
-          async (snapshot) => {
-            if (!isChartLiveType((await snapshot.getSettings(id))?.liveType))
-              throw new ArtifactNotFoundError();
-            return selectWorkingSlot(snapshot, id, slot, request.query);
-          },
-          (selection) => captureWorkingSlot(selection, dependencies, signal, reply),
+        const captured = await captureSlots(() =>
+          repository.withSlotRead(
+            async (snapshot) => {
+              if (!isChartLiveType((await snapshot.getSettings(id))?.liveType))
+                throw new ArtifactNotFoundError();
+              return selectWorkingSlot(snapshot, id, slot, request.query);
+            },
+            (selection) => captureWorkingSlot(selection, dependencies, signal, reply),
+          ),
         );
         return sendWorkingSlot(reply, captured, signal);
       });
@@ -508,11 +506,13 @@ export function registerDataSlotRoutes(
       )
         throw new ShareNotFoundError();
       return reply.send(
-        await readSealedSheet(repositories(), dependencies.contentReader, {
-          artifactId: share.artifact.artifactId,
-          revisionId: share.revision.revisionId,
-          signal,
-        }),
+        await captureSlots(() =>
+          readSealedSheet(repositories(), dependencies.contentReader, {
+            artifactId: share.artifact.artifactId,
+            revisionId: share.revision.revisionId,
+            signal,
+          }),
+        ),
       );
     });
   }

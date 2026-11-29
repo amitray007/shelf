@@ -3,6 +3,7 @@ import { mkdir, mkdtemp, rm, writeFile } from 'node:fs/promises';
 import { tmpdir } from 'node:os';
 import { join, resolve } from 'node:path';
 import { promisify } from 'node:util';
+import { setTimeout as delay } from 'node:timers/promises';
 import { expect, type Page, test } from '@playwright/test';
 import axe from 'axe-core';
 
@@ -59,6 +60,98 @@ function revenueRows(label: string, value: unknown) {
     { label, value },
   ];
 }
+
+test('loads every chart in a busy dashboard and retries throttled reads', async ({
+  page,
+  request,
+}) => {
+  const slots = Array.from({ length: 10 }, (_, index) => ({
+    ...revenue,
+    slotName: `counts-${index}`,
+  }));
+  const created = await request.post('/api/v1/live/artifacts', {
+    headers,
+    data: {
+      workspaceId: 'workspace-main',
+      liveType: 'data',
+      title: 'Dashboard with ten charts',
+      description: 'The chart count exceeds the simultaneous download limit',
+      slots,
+    },
+  });
+  expect(created.status(), await created.text()).toBe(201);
+  const { artifactId } = await created.json();
+  const live = `/api/v1/live/artifacts/${artifactId}`;
+  for (const { slotName } of slots) {
+    const pushed = await request.post(`${live}/slots/${slotName}/versions`, {
+      headers,
+      data: { idempotencyKey: slotName, rows: [{ label: slotName, value: 5 }] },
+    });
+    expect(pushed.ok(), await pushed.text()).toBe(true);
+  }
+  const edited = await request.post(`${live}/edits`, {
+    headers,
+    data: {
+      liveType: 'data',
+      idempotencyKey: 'busy-dashboard',
+      operations: slots.map(({ slotName }) => ({
+        op: 'upsertTile',
+        tileId: slotName,
+        tile: {
+          type: 'chart',
+          title: `Chart ${slotName}`,
+          slot: slotName,
+          spec: {
+            mark: 'bar',
+            encoding: {
+              x: { field: 'label', type: 'nominal' },
+              y: { field: 'value', type: 'quantitative' },
+            },
+          },
+        },
+      })),
+    },
+  });
+  expect(edited.ok(), await edited.text()).toBe(true);
+  const share = await request.post(
+    `/api/v1/workspaces/workspace-main/artifacts/${artifactId}/shares`,
+    {
+      headers: { ...headers, 'idempotency-key': `${artifactId}-busy-dashboard-share` },
+      data: { accessType: 'public', target: { mode: 'latest' } },
+    },
+  );
+  expect(share.ok(), await share.text()).toBe(true);
+  const { publicCode } = await share.json();
+
+  let active = 0;
+  let peak = 0;
+  let throttledAt: number | undefined;
+  let retriedAfter: number | undefined;
+  await page.route(`**/shares/by-selector/${publicCode}/live/slots/*`, async (route) => {
+    peak = Math.max(peak, ++active);
+    try {
+      if (route.request().url().endsWith('/counts-0')) {
+        if (throttledAt === undefined) {
+          throttledAt = Date.now();
+          await route.fulfill({ status: 429, headers: { 'Retry-After': '1' } });
+          return;
+        }
+        retriedAfter = Date.now() - throttledAt;
+      }
+      await delay(150);
+      await route.fulfill({ response: await route.fetch() });
+    } finally {
+      active--;
+    }
+  });
+  await page.goto(`/s/${publicCode}`);
+  await expect(page.locator('.data-chart svg')).toHaveCount(slots.length, { timeout: 15_000 });
+  for (const { slotName } of slots) {
+    await expect(page.locator('.data-chart svg text').filter({ hasText: slotName })).toHaveCount(1);
+  }
+  expect(retriedAfter).toBeGreaterThanOrEqual(1_000);
+  expect(peak).toBeLessThanOrEqual(4);
+});
 
 test('push redraws Latest, sealed pin survives eviction, invalid push keeps the last good data', async ({
   browser,

@@ -4,6 +4,74 @@ import { useEffect, useState } from 'react';
 
 import type { LiveSyncSource, SealedDataSource } from '../../editor-module.js';
 
+const MAX_SLOT_DOWNLOADS = 4;
+const pendingDownloads = new Set<() => void>();
+let activeDownloads = 0;
+
+async function withSlotDownload<T>(signal: AbortSignal, read: () => Promise<T>) {
+  signal.throwIfAborted();
+  if (activeDownloads < MAX_SLOT_DOWNLOADS) {
+    activeDownloads++;
+  } else {
+    const { promise, resolve, reject } = Promise.withResolvers<void>();
+    const abort = () => {
+      pendingDownloads.delete(resolve);
+      reject(signal.reason);
+    };
+    pendingDownloads.add(resolve);
+    signal.addEventListener('abort', abort, { once: true });
+    try {
+      await promise;
+    } finally {
+      signal.removeEventListener('abort', abort);
+    }
+  }
+  try {
+    signal.throwIfAborted();
+    return await read();
+  } finally {
+    const next = pendingDownloads.values().next().value;
+    if (next === undefined) {
+      activeDownloads--;
+    } else {
+      pendingDownloads.delete(next);
+      next();
+    }
+  }
+}
+
+function retryAfterMs(header: string | null) {
+  if (header === null) return 0;
+  if (/^\d+$/u.test(header)) return Number(header) * 1_000;
+  return Math.max(0, Date.parse(header) - Date.now()) || 0;
+}
+
+async function waitForRetry(delay: number, signal: AbortSignal) {
+  signal.throwIfAborted();
+  const { promise, resolve, reject } = Promise.withResolvers<void>();
+  const abort = () => reject(signal.reason);
+  const timer = setTimeout(resolve, delay);
+  signal.addEventListener('abort', abort, { once: true });
+  try {
+    await promise;
+  } finally {
+    clearTimeout(timer);
+    signal.removeEventListener('abort', abort);
+  }
+}
+
+export async function fetchLiveRead(path: string, signal: AbortSignal): Promise<Response> {
+  let backoff = 250;
+  for (;;) {
+    const response = await fetch(path, { credentials: 'same-origin', cache: 'no-store', signal });
+    if (response.status !== 429) return response;
+    const delay = Math.max(backoff, retryAfterMs(response.headers.get('Retry-After')));
+    await response.body?.cancel();
+    await waitForRetry(delay, signal);
+    backoff = Math.min(backoff * 2, 5_000);
+  }
+}
+
 export interface SlotData {
   version: number | null;
   createdAt: string | null;
@@ -85,17 +153,21 @@ function slotRequest(source: DataSlotSource, artifactId: string, name: string): 
   return slot ? { path: source.entryUrl(slot.path), sealed: slot } : null;
 }
 
-export async function readSealedSlotRows(path: string, signal: AbortSignal): Promise<LiveSlotRow[]> {
-  const response = await fetch(path, { credentials: 'same-origin', cache: 'no-store', signal });
+async function fetchSealedSlotRows(path: string, signal: AbortSignal): Promise<LiveSlotRow[]> {
+  const response = await fetchLiveRead(path, signal);
   if (!response.ok) throw new Error('The slot is missing or unavailable.');
   const rows = (await response.json()) as LiveSlotRow[];
   if (!Array.isArray(rows)) throw new Error('The slot data is invalid.');
   return rows;
 }
 
+export function readSealedSlotRows(path: string, signal: AbortSignal): Promise<LiveSlotRow[]> {
+  return withSlotDownload(signal, () => fetchSealedSlotRows(path, signal));
+}
+
 async function fetchSlot({ path, sealed }: SlotRequest, signal: AbortSignal): Promise<SlotState> {
   if (sealed !== undefined) {
-    const rows = await readSealedSlotRows(path, signal);
+    const rows = await fetchSealedSlotRows(path, signal);
     return {
       state: 'ready',
       data: {
@@ -106,7 +178,7 @@ async function fetchSlot({ path, sealed }: SlotRequest, signal: AbortSignal): Pr
       },
     };
   }
-  const response = await fetch(path, { credentials: 'same-origin', cache: 'no-store', signal });
+  const response = await fetchLiveRead(path, signal);
   if (!response.ok) return { state: 'error', message: 'The slot is missing or unavailable.' };
   const data = (await response.json()) as SlotData;
   if (!Array.isArray(data.rows) || !Array.isArray(data.fields)) {
@@ -137,7 +209,7 @@ export function useSlots(
         next =
           request === null
             ? { state: 'error', message: 'The slot is missing or unavailable.' }
-            : await fetchSlot(request, signal);
+            : await withSlotDownload(signal, () => fetchSlot(request, signal));
       } catch (error) {
         next = {
           state: 'error',

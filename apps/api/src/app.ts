@@ -69,6 +69,7 @@ import { createLiveEngineRegistry } from './live/engines.js';
 import type { BoardEngine } from './live/engines/tldraw/index.js';
 import { liveRevocationsFor } from './live/revocations.js';
 import { type LiveRoutesOptions, registerLiveRoutes } from './live/routes.js';
+import { liveSlotCaptureLimiter } from './live/slot-captures.js';
 import { registerErrorHandler } from './plugins/errors.js';
 import { registerArtifactRoutes } from './routes/artifacts.js';
 import { registerCommentRoutes } from './routes/comments.js';
@@ -171,6 +172,7 @@ export interface CreateShelfAppOptions {
   privacyKey?: string | Uint8Array;
   live?: LiveRoutesOptions & { yjs?: YjsEngine; board?: BoardEngine };
   liveArtifacts?: LiveArtifactHttpOptions;
+  postgresMaxConnections?: number | undefined;
   documentLiveRoutes?: boolean;
   trustProxy?: number | string[];
   multipartLimits?: Partial<ShelfMultipartLimits>;
@@ -316,6 +318,7 @@ export async function createShelfApp(options: CreateShelfAppOptions): Promise<Fa
         }
       : undefined);
   let mintLiveTicket: Awaited<ReturnType<typeof registerLiveRoutes>>['mint'] | undefined;
+  liveSlotCaptureLimiter(app, options.postgresMaxConnections);
   if (live !== undefined) {
     options.live?.yjs?.register(live.engines);
     const { mint, mintBoardAgentTicket } = await registerLiveRoutes(app, dependencies, live);

@@ -1,5 +1,6 @@
 import { execFile, spawn } from 'node:child_process';
 import { randomUUID } from 'node:crypto';
+import { channel } from 'node:diagnostics_channel';
 import { once } from 'node:events';
 import { mkdtemp, rm, writeFile } from 'node:fs/promises';
 import { get, type IncomingMessage } from 'node:http';
@@ -9,9 +10,10 @@ import { join, resolve } from 'node:path';
 import { promisify } from 'node:util';
 import { Client, Pool } from 'pg';
 import { LocalContentStorage } from '@shelf/storage';
+import { PostgresAuthRepository } from '@shelf/postgres';
 import { expect, it, vi } from 'vitest';
 
-import { createShelfServer } from '../src/server.js';
+import { createShelfServer, type ShelfServer } from '../src/server.js';
 import { loadShelfServerConfig } from '../src/server-config.js';
 import { evaluateSheet } from '../dist/live/sheets/evaluation.js';
 
@@ -36,7 +38,11 @@ async function availablePort() {
 
 async function withShelf(
   prove: (origin: string, token: string, databaseUrl: string) => Promise<void>,
-  options: { maxConnections?: number; retentionIntervalMs?: number } = {},
+  options: {
+    maxConnections?: number;
+    retentionIntervalMs?: number;
+    beforeStart?: (app: ShelfServer['app']) => void;
+  } = {},
 ) {
   const root = await mkdtemp(join(tmpdir(), 'shelf-sealed-views-'));
   const database = `shelf_fx9_${randomUUID().replaceAll('-', '')}`;
@@ -96,6 +102,7 @@ async function withShelf(
     if (options.retentionIntervalMs !== undefined)
       config.artifactRetentionCleanup = { intervalMs: options.retentionIntervalMs };
     server = await createShelfServer({ ...config, port }, { grouping: { idleMs: 120_000 } });
+    options.beforeStart?.(server.app);
     await server.start();
     await prove(origin, token, databaseUrl.href);
   } finally {
@@ -112,7 +119,13 @@ async function withShelf(
 
 function member(origin: string, token: string) {
   const auth = { authorization: `Bearer ${token}` };
-  const request = (path: string, method = 'GET', body?: unknown, headers = {}) =>
+  const request = (
+    path: string,
+    method = 'GET',
+    body?: unknown,
+    headers = {},
+    signal?: AbortSignal,
+  ) =>
     fetch(`${origin}/api/v1${path}`, {
       method,
       headers: {
@@ -121,6 +134,7 @@ function member(origin: string, token: string) {
         ...(body === undefined ? {} : { 'content-type': 'application/json' }),
       },
       ...(body === undefined ? {} : { body: JSON.stringify(body) }),
+      ...(signal === undefined ? {} : { signal }),
     });
   const send = async (path: string, body?: unknown, headers = {}) => {
     const response = await request(path, 'POST', body, headers);
@@ -508,14 +522,11 @@ it.skipIf(postgres === undefined)(
         const url = await visitorUrl();
         const controller = new AbortController();
         const signal = AbortSignal.any([controller.signal, AbortSignal.timeout(12_000)]);
-        const downloads = [pausedSlotDownload(url, signal), pausedSlotDownload(url, signal)];
         try {
-          const [first, second] = await Promise.all(downloads);
-          expect([first.statusCode, second.statusCode]).toEqual([200, 200]);
-          const remaining = Promise.all(
-            Array.from({ length: 6 }, () => pausedSlotDownload(url, signal)),
-          );
-          void remaining.catch(() => undefined);
+          const paused: IncomingMessage[] = [];
+          // Each capture releases its database connection before the paused stream drains.
+          for (let i = 0; i < 8; i++) paused.push(await pausedSlotDownload(url, signal));
+          expect(paused.every((response) => response.statusCode === 200)).toBe(true);
           let editSequence: number | undefined;
           const edit = bind('Updated counts').then((result) => {
             editSequence = result.committedSequence;
@@ -526,8 +537,6 @@ it.skipIf(postgres === undefined)(
             timeout: 4_000,
           });
           await edit;
-          const paused = [first, second, ...(await remaining)];
-          expect(paused.every((response) => response.statusCode === 200)).toBe(true);
           const busy = await fetch(url, { signal });
           expect(busy.status).toBe(429);
           await busy.body?.cancel();
@@ -582,6 +591,190 @@ function docFixture(origin: string, token: string) {
   };
   return { request, send, create, edit, insert, history };
 }
+
+async function boundSheet(origin: string, token: string, slotCount: number, bytesPerSlot: number) {
+  const { send } = member(origin, token);
+  const names = Array.from({ length: slotCount }, (_, index) => `counts-${index}`);
+  const { artifactId } = await send('/live/artifacts', {
+    liveType: 'sheet',
+    workspaceId: 'workspace-main',
+    title: 'Sheet with bound slots',
+    description: 'Bound cell values use only a small part of each slot payload',
+    slots: names.map((slotName) => ({ slotName, mode: 'replace', schema: { type: 'object' } })),
+  });
+  const live = `/live/artifacts/${artifactId}`;
+  for (const [index, slot] of names.entries()) {
+    await send(`${live}/slots/${slot}/versions`, {
+      idempotencyKey: randomUUID(),
+      rows: [{ count: index + 1, padding: 'x'.repeat(bytesPerSlot) }],
+    });
+  }
+  await send(`${live}/edits`, {
+    liveType: 'sheet',
+    idempotencyKey: randomUUID(),
+    operations: names.map((slot, index) => ({
+      op: 'bindRange',
+      slot,
+      start: `A${index + 1}`,
+      end: `A${index + 1}`,
+      fields: ['count'],
+    })),
+  });
+  const { revisionId } = await send(`${live}/checkpoint`);
+  const share = async (target: object) => {
+    const { publicCode } = await send(
+      `/workspaces/workspace-main/artifacts/${artifactId}/shares`,
+      { accessType: 'public', target },
+      { 'idempotency-key': randomUUID() },
+    );
+    return `${origin}/api/v1/public/shares/by-selector/${publicCode}/live`;
+  };
+  return {
+    live,
+    working: `${await share({ mode: 'latest' })}/sheet-bindings`,
+    sealed: `${await share({ mode: 'pinned', revisionId })}/sheet`,
+  };
+}
+
+it.skipIf(postgres === undefined)(
+  'keeps Yjs and board writes moving while sheet captures share the slot admission limit',
+  async () => {
+    await withShelf(async (origin, token) => {
+      const { request, send, create } = docFixture(origin, token);
+      const { artifactId: doc } = await create();
+      const { artifactId: board } = await send('/live/artifacts', {
+        liveType: 'board',
+        workspaceId: 'workspace-main',
+        title: 'Board under load',
+        description: 'The board edit must commit while the storage reads are blocked',
+      });
+      const chart = await slotFixture(origin, token, 'data', 1);
+      const sheet = await boundSheet(origin, token, 2, 2 * 1024 * 1024);
+      const resume = Promise.withResolvers<undefined>();
+      let blocked = 0;
+      let rejected = 0;
+      const read = LocalContentStorage.prototype.read;
+      const hook = vi
+        .spyOn(LocalContentStorage.prototype, 'read')
+        .mockImplementation(async function (this: LocalContentStorage, content, options) {
+          if (content.byteCount >= 2 * 1024 * 1024) {
+            blocked++;
+            await resume.promise;
+          }
+          return read.call(this, content, options);
+        });
+      const viewers = Array.from({ length: 12 }, async () => {
+        const response = await fetch(sheet.working, { signal: AbortSignal.timeout(12_000) });
+        if (response.status === 429) rejected++;
+        return {
+          status: response.status,
+          retry: response.headers.get('retry-after'),
+          body: await response.json(),
+        };
+      });
+      const viewing = Promise.all(viewers);
+      void viewing.catch(() => undefined);
+      try {
+        await vi.waitFor(() => expect(blocked === 10 || rejected + blocked === 12).toBe(true), {
+          timeout: 4_000,
+        });
+        expect(blocked).toBeGreaterThan(0);
+        const edit = (id: string, liveType: string, operation: object, deadline: number) =>
+          request(
+            `/live/artifacts/${id}/edits`,
+            'POST',
+            {
+              liveType,
+              operations: [operation],
+              idempotencyKey: randomUUID(),
+            },
+            {},
+            AbortSignal.timeout(deadline),
+          );
+        const [yjsCommit, boardCommit] = await Promise.all([
+          edit(
+            doc,
+            'doc',
+            {
+              op: 'insertBlock',
+              blockId: 'under-load',
+              afterBlockId: null,
+              block: { type: 'paragraph', content: [{ type: 'text', text: 'Saved under load' }] },
+            },
+            3_000,
+          ),
+          edit(
+            board,
+            'board',
+            {
+              op: 'createShapes',
+              shapes: [{ shapeId: 'under-load', shape: { type: 'group', props: {} } }],
+            },
+            2_000,
+          ),
+        ]);
+        for (const response of [yjsCommit, boardCommit]) {
+          expect(response.status).toBe(200);
+          expect(await response.json()).toMatchObject({
+            committedProgress: 1,
+            committedSequence: 1,
+          });
+        }
+        for (const response of await Promise.all([
+          request(`/live/artifacts/${chart.artifactId}/slots/counts`),
+          request(`/live/artifacts/${doc}/export?format=docx`),
+          request(`${sheet.live}/content?format=csv`),
+          fetch(sheet.sealed),
+        ])) {
+          expect(response.status).toBe(429);
+          expect(response.headers.get('retry-after')).toBe('1');
+          expect(await response.json()).toMatchObject({ error: { retryable: true } });
+        }
+      } finally {
+        resume.resolve(undefined);
+        await viewing.catch(() => undefined);
+        hook.mockRestore();
+      }
+      const results = await viewing;
+      expect(results.map(({ status }) => status).sort()).toEqual([
+        ...Array.from({ length: 5 }, () => 200),
+        ...Array.from({ length: 7 }, () => 429),
+      ]);
+      for (const { status, retry, body } of results) {
+        if (status === 200)
+          expect(
+            body.cells.map(([, cell]: [string, { input: string }]) => cell.input).sort(),
+          ).toEqual(['1', '2']);
+        else {
+          expect(retry).toBe('1');
+          expect(body).toMatchObject({ error: { retryable: true } });
+        }
+      }
+    });
+  },
+  45_000,
+);
+
+it.skipIf(postgres === undefined)(
+  'caps aggregate working and sealed sheet inputs even when the bound values are small',
+  async () => {
+    await withShelf(async (origin, token) => {
+      const sheet = await boundSheet(origin, token, 4, 9 * 1024 * 1024);
+      const { request } = member(origin, token);
+      for (const response of await Promise.all([
+        fetch(sheet.working),
+        fetch(sheet.sealed),
+        request(`${sheet.live}/content?format=xlsx`),
+      ])) {
+        expect(response.status).toBe(413);
+        expect(await response.json()).toMatchObject({
+          error: { code: 'LIVE_STATE_TOO_LARGE', message: 'The sheet input exceeds 32 MiB.' },
+        });
+      }
+    });
+  },
+  45_000,
+);
 
 it.skipIf(postgres === undefined)(
   'deduplicates a Yjs insert and delete with unchanged visible content',
@@ -679,6 +872,143 @@ it.skipIf(postgres === undefined)(
           idempotencyKey: randomUUID(),
         }),
       ).toMatchObject({ epoch: 2 });
+    });
+  },
+  45_000,
+);
+
+it.skipIf(postgres === undefined).each(['live', 'workspace'] as const)(
+  'keeps the %s restore route from changing the epoch after a disconnect during authentication',
+  async (route) => {
+    const closed = Promise.withResolvers<undefined>();
+    await withShelf(
+      async (origin, token) => {
+        const { create, request, send, history } = docFixture(origin, token);
+        const { artifactId } = await create();
+        const initial = await history(artifactId);
+        const sourceRevisionId = initial[0]?.revisionId;
+        const live = `/live/artifacts/${artifactId}`;
+        const path =
+          route === 'live'
+            ? `${live}/restore`
+            : `/workspaces/workspace-main/artifacts/${artifactId}/restores`;
+        const body =
+          route === 'live'
+            ? { revisionId: sourceRevisionId, idempotencyKey: randomUUID() }
+            : { sourceRevisionId };
+        const paused = Promise.withResolvers<undefined>();
+        const resume = Promise.withResolvers<undefined>();
+        const authenticate = PostgresAuthRepository.prototype.authenticateCredential;
+        const hook = vi
+          .spyOn(PostgresAuthRepository.prototype, 'authenticateCredential')
+          .mockImplementationOnce(async function (this: PostgresAuthRepository, input) {
+            paused.resolve(undefined);
+            await resume.promise;
+            return authenticate.call(this, input);
+          });
+        const controller = new AbortController();
+        const handlerEnded = Promise.withResolvers<undefined>();
+        const completion = channel('tracing:fastify.request.handler:asyncEnd');
+        const observeRestore = (message: unknown) => {
+          const { request: tracedRequest } = message as {
+            request: { headers: IncomingMessage['headers'] };
+          };
+          if (tracedRequest.headers['x-test-disconnect'] === 'true')
+            handlerEnded.resolve(undefined);
+        };
+        completion.subscribe(observeRestore);
+        const response = request(
+          path,
+          'POST',
+          body,
+          {
+            'idempotency-key': randomUUID(),
+            'x-test-disconnect': 'true',
+          },
+          controller.signal,
+        );
+        void response.catch(() => undefined);
+        try {
+          await paused.promise;
+          controller.abort();
+          await expect(response).rejects.toMatchObject({ name: 'AbortError' });
+          await closed.promise;
+          resume.resolve(undefined);
+          await handlerEnded.promise;
+          expect(await (await request(`${live}/settings`)).json()).toMatchObject({ epoch: 1 });
+          expect(await history(artifactId)).toEqual(initial);
+        } finally {
+          resume.resolve(undefined);
+          controller.abort();
+          completion.unsubscribe(observeRestore);
+          hook.mockRestore();
+        }
+        await send(path, body, { 'idempotency-key': randomUUID() });
+        expect(await (await request(`${live}/settings`)).json()).toMatchObject({ epoch: 2 });
+      },
+      {
+        beforeStart(app) {
+          app.server.prependListener('request', (request, response) => {
+            if (request.headers['x-test-disconnect'] !== 'true') return;
+            response.once('close', () => closed.resolve(undefined));
+          });
+        },
+      },
+    );
+  },
+  45_000,
+);
+
+it.skipIf(postgres === undefined)(
+  'rejects new writes over the global row cap and leaves oversized legacy versions readable',
+  async () => {
+    await withShelf(async (origin, token, databaseUrl) => {
+      const { request, send } = member(origin, token);
+      const { artifactId } = await send('/live/artifacts', {
+        workspaceId: 'workspace-main',
+        liveType: 'data',
+        title: 'Legacy row caps',
+        description: 'Existing declarations predate the new row cap',
+        slots: ['append', 'replace'].map((mode) => ({
+          slotName: mode,
+          mode,
+          schema: { type: 'object' },
+        })),
+      });
+      const db = new Pool({ connectionString: databaseUrl });
+      try {
+        await db.query('update shelf_live_slots set row_cap = 200000 where artifact_id = $1', [
+          artifactId,
+        ]);
+        await db.query(
+          `
+          insert into shelf_live_slot_versions
+            (artifact_id, slot_name, version, actor_id, idempotency_key, request_hash, row_count, inline_rows)
+          select $1, 'append', 1, 'legacy-actor', 'legacy-push', 'legacy-hash', 100001, jsonb_agg('{}'::jsonb)
+          from generate_series(1, 100001)
+        `,
+          [artifactId],
+        );
+      } finally {
+        await db.end();
+      }
+      const slots = `/live/artifacts/${artifactId}/slots`;
+      const existing = await request(`${slots}/append?version=1`);
+      expect(existing.status).toBe(200);
+      expect((await existing.json()).rows).toHaveLength(100_001);
+      for (const [mode, rows] of [
+        ['append', [{}]],
+        ['replace', Array.from({ length: 100_001 }, () => ({}))],
+      ] as const) {
+        const response = await request(`${slots}/${mode}/versions`, 'POST', {
+          rows,
+          idempotencyKey: randomUUID(),
+        });
+        expect(response.status).toBe(400);
+        expect(await response.json()).toMatchObject({ error: { code: 'INVALID_REQUEST' } });
+      }
+      const stillCurrent = await request(`${slots}/append`);
+      expect(await stillCurrent.json()).toMatchObject({ version: 1 });
     });
   },
   45_000,

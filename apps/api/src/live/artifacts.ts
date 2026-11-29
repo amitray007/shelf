@@ -54,6 +54,7 @@ import { importSheet } from './sheets/import.js';
 import type { registerLiveRoutes } from './routes.js';
 import { registerDataSlotRoutes } from './data/routes.js';
 import { registerLiveExportRoute } from './export-route.js';
+import { liveSlotCaptureLimiter } from './slot-captures.js';
 import { liveRevocationsFor } from './revocations.js';
 import { invalidSlot, MAX_SLOT_BYTES, pushLiveSlot, validateSlotSettings } from './slots.js';
 
@@ -96,6 +97,7 @@ export function registerLiveArtifactRoutes(
 ): void {
   const version = (artifactId: string) => ({ apiVersion: 'v1' as const, artifactId });
   const identities = new WeakMap<FastifyRequest, AuthenticationContext>();
+  const captureSlots = liveSlotCaptureLimiter(app);
 
   async function authenticateBeforeBody(request: FastifyRequest): Promise<void> {
     identities.set(request, await authenticate(request, dependencies.authenticator));
@@ -415,9 +417,9 @@ export function registerLiveArtifactRoutes(
         const { current, signal } = await getSettings(request, reply, READ_REVISION_OPERATION);
         if (options?.content === undefined) throw unavailable('Live content is unavailable.');
         void reply.header('Cache-Control', 'no-store');
-        return options.content
-          .get(current.liveType)
-          .read(current, request.query.format ?? 'json', signal);
+        const adapter = options.content.get(current.liveType);
+        const read = () => adapter.read(current, request.query.format ?? 'json', signal);
+        return current.liveType === 'sheet' ? captureSlots(read) : read();
       },
       async edit(request, reply) {
         const { current, actor, signal } = await getSettings(request, reply, LIVE_EDIT_OPERATION);
