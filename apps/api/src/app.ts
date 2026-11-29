@@ -66,6 +66,7 @@ import type { DashboardHtmlPreviewSettings } from './html-preview-settings.js';
 import type { YjsEngine } from './live/engines/yjs/index.js';
 import { type LiveArtifactHttpOptions, registerLiveArtifactRoutes } from './live/artifacts.js';
 import { createLiveEngineRegistry } from './live/engines.js';
+import type { BoardEngine } from './live/engines/tldraw/index.js';
 import { liveRevocationsFor } from './live/revocations.js';
 import { type LiveRoutesOptions, registerLiveRoutes } from './live/routes.js';
 import { registerErrorHandler } from './plugins/errors.js';
@@ -168,7 +169,7 @@ export interface CreateShelfAppOptions {
   generatePublicCode?: PublicShareCodeGenerator;
   commentRepository?: CommentRepository;
   privacyKey?: string | Uint8Array;
-  live?: LiveRoutesOptions & { yjs?: YjsEngine };
+  live?: LiveRoutesOptions & { yjs?: YjsEngine; board?: BoardEngine };
   liveArtifacts?: LiveArtifactHttpOptions;
   documentLiveRoutes?: boolean;
   trustProxy?: number | string[];
@@ -305,7 +306,8 @@ export async function createShelfApp(options: CreateShelfAppOptions): Promise<Fa
       : undefined);
   if (live !== undefined) {
     options.live?.yjs?.register(live.engines);
-    await registerLiveRoutes(app, dependencies, live);
+    const agentTicket = await registerLiveRoutes(app, dependencies, live);
+    options.live?.board?.register(app, dependencies, live, agentTicket);
   }
   if (options.liveArtifacts !== undefined || options.documentLiveRoutes === true) {
     registerLiveArtifactRoutes(

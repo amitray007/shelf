@@ -21,6 +21,7 @@ type CreateInput = Pick<
 export function createPostgresLiveArtifacts(
   database: ShelfPostgresDatabase,
   initialSeal?: (transaction: ShelfPostgresDatabase) => LiveInitialSeal,
+  initialState: (liveType: CreateInput['liveType']) => Uint8Array = () => new Uint8Array(),
 ) {
   return {
     repositories: createPostgresLiveRepositories(database),
@@ -59,7 +60,7 @@ export function createPostgresLiveArtifacts(
           liveType,
           editMode: 'open',
           engineVersion: 'v1',
-          state: new Uint8Array(),
+          state: initialState(liveType),
         });
         for (const slot of slots) await repositories.declareSlot({ ...slot, artifactId });
         const { revisionId } = await initialSeal(transaction).sealInitial({

@@ -2,6 +2,8 @@ import type { LiveSnapshotSource } from '@shelf/core';
 import { replayYjsState } from '@shelf/core/live/yjs';
 import * as Y from 'yjs';
 
+import { boardSnapshotSource } from './engines/tldraw/snapshot.js';
+
 function prosemirror(node: Y.XmlElement | Y.XmlText): unknown[] {
   if (node instanceof Y.XmlText) {
     return node
@@ -79,5 +81,12 @@ export const yjsSnapshotSource: LiveSnapshotSource = {
     } finally {
       doc.destroy();
     }
+  },
+};
+
+export const liveSnapshotSource: LiveSnapshotSource = {
+  snapshot(input) {
+    const source = input.settings.liveType === 'board' ? boardSnapshotSource : yjsSnapshotSource;
+    return source.snapshot(input);
   },
 };

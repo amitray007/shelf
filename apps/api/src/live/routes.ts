@@ -14,6 +14,7 @@ import {
   AuthorizationDeniedError,
   createLiveTicketService,
   type LiveArtifactAccessReader,
+  type LiveMemberAuthority,
   type LiveAuthority,
   liveTicketAuthorityKey,
   ShareNotFoundError,
@@ -41,6 +42,13 @@ export interface LiveRoutesOptions {
   preAuthConnectionLimit?: number;
   visitorTicketsPerMinute?: number;
 }
+
+export type MintBoardAgentTicket = (
+  artifactId: string,
+  epoch: number,
+  authority: LiveMemberAuthority,
+  name: string,
+) => Promise<string | undefined>;
 
 const MEMBER_TICKETS_PER_MINUTE = 60;
 const TICKET_WINDOW_MS = 60_000;
@@ -81,7 +89,7 @@ export async function registerLiveRoutes(
   app: FastifyInstance,
   dependencies: ShelfAppDependencies,
   options: LiveRoutesOptions,
-): Promise<void> {
+): Promise<MintBoardAgentTicket> {
   const origin = new URL(options.origin);
   const preAuthConnectionLimit = options.preAuthConnectionLimit ?? 128;
   const visitorTicketsPerMinute = options.visitorTicketsPerMinute ?? 30;
@@ -130,7 +138,8 @@ export async function registerLiveRoutes(
       if ('shareId' in authority) throw new ShareNotFoundError();
       throw new AuthorizationDeniedError();
     }
-    const result = tickets.mint({ ...input, ...access, authority });
+    const { artifactId, engine, permission } = input;
+    const result = tickets.mint({ artifactId, engine, permission, ...access, authority });
     if (result === undefined) {
       throw new ShelfCoreError(
         'SERVICE_UNAVAILABLE',
@@ -254,4 +263,16 @@ export async function registerLiveRoutes(
       );
     },
   );
+  return async (artifactId, epoch, authority, name) => {
+    const input = { artifactId, engine: 'tldraw', permission: 'edit' } as const;
+    if (authority.kind !== 'access-credential') return undefined;
+    const access = await policy.authorize(input, authority);
+    if (access?.epoch !== epoch) return undefined;
+    return tickets.mint({
+      ...input,
+      ...access,
+      authority,
+      agent: { actorId: authority.actorId, name: name.slice(0, 128) },
+    })?.ticket;
+  };
 }

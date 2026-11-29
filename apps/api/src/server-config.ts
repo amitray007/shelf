@@ -22,6 +22,7 @@ export interface ShelfServerConfig {
   maxFileBytes: number;
   trustProxy?: number | string[];
   boardEnabled?: boolean;
+  tldrawLicenseKey?: string;
   sheetsEnabled?: boolean;
   installationId: string;
   auth: { baseUrl: string; secret: string };
@@ -215,6 +216,9 @@ export async function loadShelfServerConfig(
   return {
     ...(trustProxy === undefined ? {} : { trustProxy }),
     boardEnabled: Boolean(environment.SHELF_TLDRAW_LICENSE_KEY?.trim()),
+    ...(environment.SHELF_TLDRAW_LICENSE_KEY?.trim()
+      ? { tldrawLicenseKey: environment.SHELF_TLDRAW_LICENSE_KEY }
+      : {}),
     sheetsEnabled: environment.SHELF_LIVE_SHEETS === 'true',
     host,
     port,

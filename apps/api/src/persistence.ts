@@ -23,7 +23,8 @@ import {
   createContentStorage,
 } from '@shelf/storage';
 
-import { yjsSnapshotSource } from './live/snapshot.js';
+import { emptyBoardSnapshot } from './live/engines/tldraw/snapshot.js';
+import { liveSnapshotSource } from './live/snapshot.js';
 
 export interface ShelfPersistenceConfig {
   postgres: PostgresDatabaseOptions;
@@ -73,10 +74,11 @@ export function createShelfPersistence(
       database,
       initialSeal ??
         createPostgresLiveInitialSeal({
-          source: yjsSnapshotSource,
+          source: liveSnapshotSource,
           contentStore: contentStorage,
           contentReader: contentStorage,
         }),
+      (liveType) => (liveType === 'board' ? emptyBoardSnapshot() : new Uint8Array()),
     ),
     contentStore: contentStorage,
     contentReader: contentStorage,

@@ -38,6 +38,11 @@
     "@shelf/renderer": "workspace:*",
     "@shelf/storage": "workspace:*",
     "ajv": "8.20.0",
+    "@tldraw/state": "5.6.2",
+    "@tldraw/store": "5.6.2",
+    "@tldraw/sync-core": "5.6.2",
+    "@tldraw/tlschema": "5.6.2",
+    "@tldraw/utils": "5.6.2",
     "commander": "15.0.0",
     "fastify": "5.12.5",
     "ipaddr.js": "2.5.0",
@@ -48,6 +53,8 @@
     "yjs": "13.6.33"
   },
   "devDependencies": {
+    "@playwright/test": "1.62.1",
+    "@types/pg": "8.21.0",
     "@types/ws": "8.18.2",
     "pg": "8.23.0"
   }

@@ -21,8 +21,9 @@ import { createReadinessState, type ReadinessState } from './health.js';
 import { createDashboardHtmlPreviewSettings } from './html-preview-settings.js';
 import { createLiveArtifactAccessReader } from './live/access.js';
 import { createLiveEngineRegistry } from './live/engines.js';
+import { createBoardEngine } from './live/engines/tldraw/index.js';
 import { createYjsEngine } from './live/engines/yjs/index.js';
-import { yjsSnapshotSource } from './live/snapshot.js';
+import { liveSnapshotSource } from './live/snapshot.js';
 import { liveRevocationsFor } from './live/revocations.js';
 import type { LiveRoutesOptions } from './live/routes.js';
 import { createShelfPersistence, type ShelfPersistence } from './persistence.js';
@@ -213,7 +214,7 @@ export async function createShelfServer(
     const engines = live?.engines ?? createLiveEngineRegistry();
     const repositories = persistence.liveRepositories;
     const now = () => new Date();
-    const sealer = createLiveSealer({ ...persistence, source: yjsSnapshotSource });
+    const sealer = createLiveSealer({ ...persistence, source: liveSnapshotSource });
     const reportError = (error: unknown) =>
       app?.log.error({ err: error }, 'Shelf live commit follow-up failed.');
     const grouping = createLiveGroupingService({
@@ -231,24 +232,37 @@ export async function createShelfServer(
       repositories,
       updates: grouping,
       recordUpdate: grouping.recordUpdate,
+      async lastEditorDisconnected(key) {
+        return admissions.accepting ? grouping.lastEditorDisconnected(key) : null;
+      },
       reportError,
     });
     if (live?.engines === undefined) yjs.register(engines);
+    const board = createBoardEngine(
+      { repositories, grouping, now, onError: reportError },
+      config.tldrawLicenseKey ?? '',
+    );
     const restore = createLiveRestoreService({
       repositories,
       sealer,
       contentReader: persistence.contentReader,
       now,
-      onEpochChanged: yjs.epochChanged,
+      onEpochChanged(key) {
+        yjs.epochChanged(key);
+        board?.invalidateEpoch(key.artifactId, key.epoch);
+      },
     });
     const shelfApp = await createShelfApp({
       ...(config.trustProxy === undefined ? {} : { trustProxy: config.trustProxy }),
       live: {
         ...live,
         admissions,
-        drain: yjs.drain,
+        async drain() {
+          await Promise.all([yjs.drain(), board?.close()]);
+        },
         origin: new URL(config.auth.baseUrl).origin,
         engines,
+        ...(board === undefined ? {} : { board }),
         artifacts:
           live?.artifacts ??
           createLiveArtifactAccessReader(
@@ -262,7 +276,7 @@ export async function createShelfServer(
         restore,
         onEditModeChanged: yjs.lockChanged,
         checkpoint: grouping.checkpoint,
-        boardEnabled: config.boardEnabled ?? false,
+        boardEnabled: board !== undefined,
         sheetsEnabled: config.sheetsEnabled ?? false,
       },
       authenticator: createHybridAuthenticator({

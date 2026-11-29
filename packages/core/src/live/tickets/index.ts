@@ -53,8 +53,10 @@ export interface LiveArtifactAccessReader {
   ): Promise<boolean>;
 }
 
+export type LiveAgentClaim = Readonly<{ actorId: string; name: string }>;
+
 export type LiveTicketClaims = Readonly<
-  LiveTicketRequest & LiveAccess & { authority: LiveAuthority }
+  LiveTicketRequest & LiveAccess & { authority: LiveAuthority; agent?: LiveAgentClaim }
 >;
 
 export interface LiveTicketService {
@@ -115,7 +117,11 @@ export function createLiveTicketService(options: {
       if (!/^[A-Za-z0-9_-]{43}$/u.test(ticket) || tickets.has(ticket)) return undefined;
       const expiresAt = options.now() + TICKET_TTL_MS;
       tickets.set(ticket, {
-        claims: Object.freeze({ ...claims, authority: Object.freeze({ ...claims.authority }) }),
+        claims: Object.freeze({
+          ...claims,
+          authority: Object.freeze({ ...claims.authority }),
+          ...(claims.agent === undefined ? {} : { agent: Object.freeze({ ...claims.agent }) }),
+        }),
         expiresAt,
         authorityKey,
       });

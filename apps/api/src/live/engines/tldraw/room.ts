@@ -1,0 +1,493 @@
+import { createHash, randomUUID } from 'node:crypto';
+import { setTimeout as delay } from 'node:timers/promises';
+import type { LiveBoardOperation } from '@shelf/contracts';
+import {
+  AuthorizationDeniedError,
+  type CommittedLiveUpdate,
+  type LiveEditOperation,
+  type LiveGroupingService,
+  type LiveMemberAuthority,
+  type LiveRepositories,
+  type LiveState,
+  ShelfCoreError,
+} from '@shelf/core';
+import { InMemorySyncStorage, JsonChunkAssembler, TLSocketRoom } from '@tldraw/sync-core';
+import type { TLRecord } from '@tldraw/tlschema';
+import type { WebSocket } from 'ws';
+
+import type { LiveFirstMessage } from '../../engines.js';
+import type { BoardAgentCursor } from './agent-presence.js';
+import { boardConflict, stageOperations } from './operations.js';
+import {
+  authorizeBoardUser,
+  type BoardPeer,
+  type BoardPush,
+  sanitizePresence,
+} from './presence.js';
+import {
+  boardSchema,
+  canonicalJson,
+  decodeBoardSnapshot,
+  encodeBoardSnapshot,
+} from './snapshot.js';
+
+const FLUSH_MS = 150;
+const PAUSE_MS = 1_000;
+const FAIL_MS = 5_000;
+const IDLE_MS = 60_000;
+const MAX_PENDING_SNAPSHOTS = 8;
+
+export interface ApplyBoardOperationsInput {
+  artifactId: string;
+  actorId: string;
+  operations: readonly LiveBoardOperation[];
+  idempotencyKey: string;
+  status?: string;
+  name?: string;
+  authority: LiveMemberAuthority;
+}
+
+export interface BoardEditResult {
+  epoch: number;
+  committedSequence: number;
+  committedProgress: number;
+}
+
+export interface BoardRoomDependencies {
+  repositories: LiveRepositories;
+  grouping: LiveGroupingService;
+  now(): Date;
+  onError(error: unknown): void;
+}
+
+type OpenAgentCursor = () => Promise<BoardAgentCursor>;
+
+interface DirtySnapshot {
+  actorId: string;
+  since: number;
+  at: Date;
+  state: Uint8Array;
+  clock: number;
+}
+
+export class BoardRoom {
+  readonly epoch: number;
+  readonly #artifactId: string;
+  readonly #storage: InMemorySyncStorage<TLRecord>;
+  readonly #room: TLSocketRoom<TLRecord, BoardPeer>;
+  readonly #dependencies: BoardRoomDependencies;
+  readonly #evict: () => void;
+  readonly #peers = new Map<string, { socket: WebSocket; peer: BoardPeer }>();
+  readonly #pending: DirtySnapshot[] = [];
+  #inFlight: DirtySnapshot | undefined;
+  #writer: Promise<void> | undefined;
+  #agents = Promise.resolve();
+  #agentActive = false;
+  #agentDeadline: number | undefined;
+  #agentPresence: object | undefined;
+  #agentCursor: BoardAgentCursor | undefined;
+  #saveTimer: NodeJS.Timeout | undefined;
+  #dirtyTimer: NodeJS.Timeout | undefined;
+  #idleTimer: NodeJS.Timeout | undefined;
+  #sequence: number;
+  #closed = false;
+  #draining = false;
+
+  constructor(state: LiveState, dependencies: BoardRoomDependencies, evict: () => void) {
+    this.epoch = state.epoch;
+    this.#artifactId = state.artifactId;
+    this.#sequence = state.committedSequence;
+    this.#dependencies = dependencies;
+    this.#evict = evict;
+    this.#storage = new InMemorySyncStorage<TLRecord>({
+      snapshot: decodeBoardSnapshot(state.state),
+    });
+    this.#room = new TLSocketRoom({
+      storage: this.#storage,
+      schema: boardSchema,
+      authorizeRecord: { user: authorizeBoardUser },
+    });
+    this.#scheduleIdle();
+  }
+
+  get closed(): boolean {
+    return this.#closed;
+  }
+
+  #writesPaused(): boolean {
+    const oldest = this.#inFlight ?? this.#pending[0];
+    return (
+      this.#closed ||
+      this.#draining ||
+      this.#agentActive ||
+      this.#pending.length >= MAX_PENDING_SNAPSHOTS ||
+      (oldest !== undefined && performance.now() - oldest.since >= PAUSE_MS)
+    );
+  }
+
+  attach(socket: WebSocket, peer: BoardPeer, signal: AbortSignal, first: LiveFirstMessage): void {
+    if (signal.aborted || this.#closed) {
+      socket.terminate();
+      return;
+    }
+    clearTimeout(this.#idleTimer);
+    this.#idleTimer = undefined;
+    const sessionId = randomUUID();
+    const transport = {
+      get readyState() {
+        return socket.readyState;
+      },
+      send: socket.send.bind(socket),
+      close: socket.close.bind(socket),
+    };
+    this.#peers.set(sessionId, { socket, peer });
+    this.#room.handleSocketConnect({
+      sessionId,
+      socket: transport,
+      meta: peer,
+      isReadonly: !peer.writable,
+      objectAccess: peer.writable ? 'write' : 'read',
+    });
+    const assembler = new JsonChunkAssembler();
+    const receive = (data: LiveFirstMessage['data'], binary: boolean) => {
+      if (binary || signal.aborted || this.#closed) {
+        socket.terminate();
+        return;
+      }
+      let assembled: ReturnType<JsonChunkAssembler['handleMessage']>;
+      try {
+        assembled = assembler.handleMessage(data.toString());
+      } catch {
+        socket.terminate();
+        return;
+      }
+      if (assembled === null) return;
+      if ('error' in assembled || assembled.data === null || typeof assembled.data !== 'object') {
+        socket.terminate();
+        return;
+      }
+      const message = assembled.data as Record<string, unknown>;
+      if (message.type === 'connect') delete message.ticket;
+      if (message.type === 'push') {
+        const push = message as unknown as BoardPush;
+        sanitizePresence(push, peer);
+        if (push.diff !== undefined && peer.writable && this.#writesPaused()) {
+          socket.terminate();
+          return;
+        }
+      }
+      const previous = this.#storage.getClock();
+      this.#room.handleSocketMessage(sessionId, JSON.stringify(assembled.data), transport);
+      if (peer.actorId !== undefined && this.#storage.getClock() !== previous) {
+        try {
+          this.#queueSnapshot(peer.actorId);
+        } catch (error) {
+          this.#fail(error);
+        }
+      }
+    };
+    const disconnect = () => {
+      signal.removeEventListener('abort', disconnect);
+      socket.off('message', receive);
+      this.#peers.delete(sessionId);
+      // Remove presence immediately when the gateway revokes this peer.
+      this.#room.closeSession(sessionId);
+      this.#scheduleIdle();
+      if (peer.writable && ![...this.#peers.values()].some(({ peer: member }) => member.writable)) {
+        void this.#sealAfterDisconnect();
+      }
+    };
+    signal.addEventListener('abort', disconnect, { once: true });
+    socket.on('message', receive);
+    receive(first.data, first.binary);
+    if (this.#agentPresence !== undefined)
+      this.#room.sendCustomMessage(sessionId, this.#agentPresence);
+  }
+
+  async #sealAfterDisconnect(): Promise<void> {
+    try {
+      await this.#flush();
+      if (
+        !this.#closed &&
+        !this.#draining &&
+        !this.#agentActive &&
+        ![...this.#peers.values()].some(({ peer }) => peer.writable)
+      ) {
+        await this.#dependencies.grouping.lastEditorDisconnected(this.#epoch());
+      }
+    } catch (error) {
+      this.#dependencies.onError(error);
+    }
+  }
+
+  #epoch() {
+    return { artifactId: this.#artifactId, epoch: this.epoch };
+  }
+
+  #queueSnapshot(actorId: string): void {
+    const last = this.#pending.at(-1);
+    const snapshot = {
+      actorId,
+      since: last?.actorId === actorId ? last.since : performance.now(),
+      at: this.#dependencies.now(),
+      state: encodeBoardSnapshot(this.#storage.getSnapshot()),
+      clock: this.#storage.getClock(),
+    };
+    if (last?.actorId === actorId) this.#pending[this.#pending.length - 1] = snapshot;
+    else this.#pending.push(snapshot);
+    this.#armDeadline();
+    this.#saveTimer ??= setTimeout(() => {
+      this.#saveTimer = undefined;
+      void this.#flush().catch(() => undefined);
+    }, FLUSH_MS).unref();
+  }
+
+  #armDeadline(): void {
+    clearTimeout(this.#dirtyTimer);
+    const since = this.#inFlight?.since ?? this.#pending[0]?.since ?? this.#agentDeadline;
+    if (this.#closed || since === undefined) return;
+    this.#dirtyTimer = setTimeout(
+      () => this.#fail(new Error('Board snapshot remained unsaved for five seconds.')),
+      Math.max(0, FAIL_MS - (performance.now() - since)),
+    ).unref();
+  }
+
+  #scheduleIdle(): void {
+    if (this.#closed || this.#peers.size > 0 || this.#idleTimer !== undefined) return;
+    this.#idleTimer = setTimeout(() => {
+      this.#idleTimer = undefined;
+      if (this.#peers.size === 0 && this.#writer === undefined && !this.#agentActive) this.close();
+      else this.#scheduleIdle();
+    }, IDLE_MS).unref();
+  }
+
+  #fail(error: unknown): void {
+    this.close();
+    this.#dependencies.onError(error);
+  }
+
+  async #commit(
+    repositories: LiveRepositories,
+    snapshot: DirtySnapshot,
+  ): Promise<CommittedLiveUpdate> {
+    const update = { ...this.#epoch(), actorId: snapshot.actorId, at: snapshot.at };
+    await this.#dependencies.grouping.prepareUpdate(repositories, update);
+    if (this.#closed) throw boardConflict('The board room closed before saving.');
+    const sequence = await repositories.commitSnapshot({
+      ...this.#epoch(),
+      state: snapshot.state,
+      expectedSequence: this.#sequence,
+    });
+    const committed = { ...update, sequence };
+    await this.#dependencies.grouping.recordUpdate(repositories, committed);
+    if (this.#closed) throw boardConflict('The board room closed before saving.');
+    return committed;
+  }
+
+  #saved(update: CommittedLiveUpdate, clock: number): void {
+    this.#sequence = update.sequence;
+    this.#broadcast({
+      type: 'saved',
+      epoch: this.epoch,
+      sequence: update.sequence,
+      documentClock: clock,
+    });
+    void this.#dependencies.grouping.onCommittedUpdate(update).catch(this.#dependencies.onError);
+  }
+
+  #broadcast(data: object): void {
+    if (this.#closed) return;
+    for (const { sessionId, isConnected } of this.#room.getSessions()) {
+      if (isConnected) this.#room.sendCustomMessage(sessionId, data);
+    }
+  }
+
+  #flush(): Promise<void> {
+    this.#writer ??= this.#drain().finally(() => {
+      this.#writer = undefined;
+    });
+    return this.#writer;
+  }
+
+  async #drain(): Promise<void> {
+    try {
+      while (!this.#closed && this.#pending.length > 0) {
+        const snapshot = this.#pending.shift() as DirtySnapshot;
+        this.#inFlight = snapshot;
+        const update = await this.#dependencies.repositories.transaction(
+          this.#artifactId,
+          (repositories) => this.#commit(repositories, snapshot),
+        );
+        this.#saved(update, snapshot.clock);
+        this.#inFlight = undefined;
+        this.#armDeadline();
+      }
+    } catch (error) {
+      this.#fail(error);
+      throw error;
+    }
+  }
+
+  apply(input: ApplyBoardOperationsInput, openCursor: OpenAgentCursor): Promise<BoardEditResult> {
+    const result = this.#agents.then(() => this.#apply(input, openCursor));
+    this.#agents = result.then(() => undefined).catch(() => undefined);
+    return result;
+  }
+
+  async #apply(
+    input: ApplyBoardOperationsInput,
+    openCursor: OpenAgentCursor,
+  ): Promise<BoardEditResult> {
+    if (this.#closed || this.#draining) throw boardConflict('The board room is closed.');
+    this.#agentActive = true;
+    let cursorMovedAt: number | undefined;
+    try {
+      await this.#flush();
+      if (this.#closed) throw boardConflict('The board room is closed.');
+      this.#agentDeadline = performance.now();
+      this.#armDeadline();
+      try {
+        this.#agentCursor = await openCursor();
+      } catch (error) {
+        if (error instanceof ShelfCoreError) throw error;
+        this.#dependencies.onError(error);
+      }
+      if (this.#closed) throw boardConflict('The board room is closed.');
+      this.#agentPresence = {
+        type: 'agentPresence',
+        kind: 'agent',
+        actorId: input.actorId,
+        name: input.name ?? input.actorId,
+        status: input.status ?? 'Editing the board',
+        active: true,
+      };
+      this.#broadcast(this.#agentPresence);
+      return await this.#commitOperations(input, (position) => {
+        if (this.#agentCursor === undefined) return;
+        this.#agentCursor.move(position);
+        cursorMovedAt = performance.now();
+      });
+    } catch (error) {
+      if (
+        !(error instanceof ShelfCoreError) ||
+        ![
+          'AUTHORIZATION_DENIED',
+          'INVALID_REQUEST',
+          'LIVE_EDIT_CONFLICT',
+          'IDEMPOTENCY_CONFLICT',
+          'LIVE_STATE_TOO_LARGE',
+        ].includes(error.code)
+      ) {
+        this.#fail(error);
+      }
+      throw error;
+    } finally {
+      // Leave time for the sync room to broadcast presence on a fast commit.
+      if (!this.#closed && cursorMovedAt !== undefined) {
+        await delay(Math.max(0, 150 - (performance.now() - cursorMovedAt)));
+      }
+      this.#agentCursor?.close();
+      this.#agentCursor = undefined;
+      if (this.#agentPresence !== undefined) {
+        this.#agentPresence = undefined;
+        this.#broadcast({ type: 'agentPresence', actorId: input.actorId, active: false });
+      }
+      this.#agentActive = false;
+      this.#agentDeadline = undefined;
+      this.#armDeadline();
+      await this.#sealAfterDisconnect();
+    }
+  }
+
+  async #commitOperations(
+    input: ApplyBoardOperationsInput,
+    move: BoardAgentCursor['move'],
+  ): Promise<BoardEditResult> {
+    const { operations, actorId, idempotencyKey } = input;
+    const digest = createHash('sha256')
+      .update(JSON.stringify(canonicalJson(operations)))
+      .digest('hex');
+    const requestHash = `sha256:${digest}`;
+    const result = await this.#dependencies.repositories.transaction(
+      this.#artifactId,
+      async (repositories) => {
+        if (!(await input.authority.isActive())) throw new AuthorizationDeniedError();
+        const operation = await repositories.beginOperation({
+          ...this.#epoch(),
+          actorId,
+          idempotencyKey,
+          requestHash,
+        });
+        if (operation.status === 'complete') return { operation };
+        if (operation.status !== 'pending') throw boardConflict('The board operation conflicted.');
+        const staging = new InMemorySyncStorage<TLRecord>({
+          snapshot: this.#storage.getSnapshot(),
+        });
+        const {
+          didChange,
+          documentClock,
+          result: replay,
+        } = staging.transaction((tx) => stageOperations(tx, operations, move));
+        let update: CommittedLiveUpdate | undefined;
+        if (didChange) {
+          const state = encodeBoardSnapshot(staging.getSnapshot());
+          try {
+            update = await this.#commit(repositories, {
+              actorId,
+              at: this.#dependencies.now(),
+              state,
+              clock: documentClock,
+              since: performance.now(),
+            });
+          } catch (error) {
+            this.#fail(error);
+            throw error;
+          }
+        }
+        const completed = await repositories.recordProgress({
+          ...operation,
+          status: 'complete',
+          committedProgress: operations.length,
+        });
+        if (this.#closed) throw boardConflict('The board room closed before saving.');
+        return { operation: completed, replay, update };
+      },
+    );
+
+    if (!this.#closed && result.update !== undefined && result.replay !== undefined) {
+      const { documentClock } = this.#room.storage.transaction(result.replay);
+      this.#saved(result.update, documentClock);
+    }
+    return this.#result(result.operation, result.update?.sequence);
+  }
+
+  #result(operation: LiveEditOperation, sequence = this.#sequence): BoardEditResult {
+    return {
+      epoch: operation.epoch,
+      committedSequence: sequence,
+      committedProgress: operation.committedProgress,
+    };
+  }
+
+  async shutdown(): Promise<void> {
+    this.#draining = true;
+    await this.#agents;
+    try {
+      await this.#flush();
+    } finally {
+      this.close();
+    }
+  }
+
+  close(): void {
+    if (this.#closed) return;
+    this.#closed = true;
+    clearTimeout(this.#saveTimer);
+    clearTimeout(this.#idleTimer);
+    clearTimeout(this.#dirtyTimer);
+    this.#agentCursor?.close();
+    this.#room.close();
+    for (const { socket } of this.#peers.values()) socket.terminate();
+    this.#evict();
+  }
+}
