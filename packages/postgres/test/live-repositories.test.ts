@@ -97,15 +97,23 @@ describePostgres('live repositories', () => {
     }
   }
 
-  async function insertArtifact(artifactId: string, kind: 'live' | 'file' = 'live') {
+  async function insertArtifact(
+    artifactId: string,
+    kind: 'live' | 'file' = 'live',
+    installationId = 'installation',
+  ) {
     await sql`
       insert into shelf_artifacts (artifact_id, kind, name, workspace_id, installation_id)
-      values (${artifactId}, ${kind}, 'Example', 'workspace', 'installation')
+      values (${artifactId}, ${kind}, 'Example', 'workspace', ${installationId})
     `.execute(database);
   }
 
-  async function initialize(artifactId: string, liveType: 'doc' | 'board' = 'doc') {
-    await insertArtifact(artifactId);
+  async function initialize(
+    artifactId: string,
+    liveType: 'doc' | 'board' = 'doc',
+    installationId?: string,
+  ) {
+    await insertArtifact(artifactId, 'live', installationId);
     await repos.initialize({
       artifactId,
       liveType,
@@ -337,8 +345,9 @@ describePostgres('live repositories', () => {
   });
 
   it('holds only the artifact with a failed startup orphan seal until its retry', async () => {
-    const key = await initialize('failed-startup-orphan');
-    const other = await initialize('healthy-startup-artifact');
+    const installationId = 'startup-recovery-installation';
+    const key = await initialize('failed-startup-orphan', 'doc', installationId);
+    const other = await initialize('healthy-startup-artifact', 'doc', installationId);
     const prior = lifecycle();
     await prior.append(key, 0, 'before-restart', 'orphan');
     prior.grouping.close();
@@ -350,7 +359,7 @@ describePostgres('live repositories', () => {
         if (fail) throw new Error('Storage unavailable during startup.');
       },
     });
-    await expect(live.grouping.sweepOrphans('installation')).resolves.toEqual([]);
+    await expect(live.grouping.sweepOrphans(installationId)).resolves.toEqual([]);
     expect(errors).toHaveLength(1);
     await expect(live.append(key, 0, 'after-restart', 'new')).rejects.toMatchObject({
       code: 'SERVICE_UNAVAILABLE',

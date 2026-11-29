@@ -238,7 +238,7 @@ describePostgres('Yjs gateway with committed PostgreSQL state', () => {
     'missing field',
     'valid range',
     'reversed range',
-  ] as const)('rejects a sheet binding with an %s before committing it', async (kind) => {
+  ] as const)('rejects a raw sheet binding (%s) before committing it', async (kind) => {
     const artifactId = await artifact('sheet');
     await repos.declareSlot({
       artifactId,

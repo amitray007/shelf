@@ -49,10 +49,9 @@ describe('sheet state', () => {
       expect(projected.cells[3]?.input.slice(0, 4)).toBe("'=A1");
       expect(readSlotVersion).toHaveBeenCalledOnce();
       bind(4);
-      await expect(projectSheet(doc, 'sheet', options)).rejects.toMatchObject({
-        code: 'LIVE_STATE_TOO_LARGE',
-        message: expect.stringContaining('32 MiB'),
-      });
+      await expect(projectSheet(doc, 'sheet', options).then(() => undefined)).rejects.toMatchObject(
+        { code: 'LIVE_STATE_TOO_LARGE', message: expect.stringContaining('32 MiB') },
+      );
       const snapshot = await createSheetSnapshotSource(options).snapshot({
         settings: {
           artifactId: 'sheet',
