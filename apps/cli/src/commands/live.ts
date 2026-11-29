@@ -133,6 +133,8 @@ export function readLive(
   );
 }
 
+const MAX_LIVE_EXPORT_BYTES = 64 * 1024 * 1024;
+
 export function exportLive(
   context: RemoteContext,
   options: { artifactId: string; format: ExportFormat; output: string; overwrite?: boolean },
@@ -145,6 +147,7 @@ export function exportLive(
       outputPath: output,
       ...(overwrite === undefined ? {} : { overwrite }),
       failureMessage: 'Could not write the live export.',
+      maxBytes: MAX_LIVE_EXPORT_BYTES,
     },
     async () => {
       if (format === 'pptx' || format === 'html')

@@ -186,12 +186,14 @@ export interface DownloadFolderEntryContentOptions extends DownloadRevisionConte
   path: string;
 }
 
-export interface RevisionContentDownload {
+export interface ContentDownload<ByteCount extends number | null = number | null> {
   body: ReadableStream<Uint8Array>;
-  byteCount: number;
+  byteCount: ByteCount;
   mediaType: string;
   entityTag: string | null;
 }
+
+export type RevisionContentDownload = ContentDownload<number>;
 
 export interface CreateShareOptions {
   installationUrl: string;
@@ -793,11 +795,26 @@ export async function compareRevisions(
   );
 }
 
+interface ContentStreamOptions {
+  token: string;
+  allowInsecureLoopback: boolean;
+}
+
+function requestContentStream(
+  initial: URL,
+  options: ContentStreamOptions & { allowUnknownLength: true },
+  dependencies: Pick<ShelfClientDependencies, 'fetch'>,
+): Promise<ContentDownload>;
+function requestContentStream(
+  initial: URL,
+  options: ContentStreamOptions,
+  dependencies: Pick<ShelfClientDependencies, 'fetch'>,
+): Promise<RevisionContentDownload>;
 async function requestContentStream(
   initial: URL,
-  options: { token: string; allowInsecureLoopback: boolean },
+  options: ContentStreamOptions & { allowUnknownLength?: true },
   dependencies: Pick<ShelfClientDependencies, 'fetch'>,
-): Promise<RevisionContentDownload> {
+): Promise<ContentDownload> {
   const allowInsecureLoopback = options.allowInsecureLoopback;
   let url = initial;
   for (let redirects = 0; redirects <= 5; redirects += 1) {
@@ -835,12 +852,13 @@ async function requestContentStream(
       throw failure('INTERNAL_ERROR', 'Shelf returned an invalid error response.');
     }
     const declaredLength = response.headers.get('content-length');
-    const byteCount = declaredLength === null ? Number.NaN : Number(declaredLength);
+    const byteCount = declaredLength === null ? null : Number(declaredLength);
     const mediaType = response.headers.get('content-type');
     if (
       response.body === null ||
-      !Number.isSafeInteger(byteCount) ||
-      byteCount < 0 ||
+      (byteCount === null
+        ? options.allowUnknownLength !== true
+        : !Number.isSafeInteger(byteCount) || byteCount < 0) ||
       mediaType === null ||
       mediaType.length === 0
     ) {
@@ -862,14 +880,18 @@ export async function downloadLiveExport(
   artifactId: string,
   format: 'pptx' | 'html',
   fetch: typeof globalThis.fetch = defaultDependencies.fetch,
-): Promise<RevisionContentDownload> {
+): Promise<ContentDownload> {
   const allowInsecureLoopback = context.allowInsecureLoopback ?? false;
   const origin = installationOrigin(context.installationUrl, allowInsecureLoopback);
   const url = new URL(
     `/api/v1/live/artifacts/${encodeURIComponent(artifactId)}/export?format=${format}`,
     origin,
   );
-  return requestContentStream(url, { token: context.token, allowInsecureLoopback }, { fetch });
+  return requestContentStream(
+    url,
+    { token: context.token, allowInsecureLoopback, allowUnknownLength: true },
+    { fetch },
+  );
 }
 
 export async function downloadRevisionContent(

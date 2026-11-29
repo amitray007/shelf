@@ -1,4 +1,4 @@
-import { mkdtemp, readFile, rm, writeFile } from 'node:fs/promises';
+import { mkdtemp, readFile, readdir, rm, writeFile } from 'node:fs/promises';
 import { createServer, type IncomingMessage } from 'node:http';
 import { tmpdir } from 'node:os';
 import { join } from 'node:path';
@@ -241,14 +241,21 @@ describe('live imports and exports', () => {
       expect(String(url)).toBe(`${base}/${artifactId}/content?format=tldr`);
   });
 
-  it('streams slides HTML to the requested output path', async () => {
-    const output = join(await temporaryDir(), 'slides.html');
-    const html = '<!doctype html><title>Opening</title><section>One</section>';
-    const fetch = vi.fn<typeof globalThis.fetch>().mockResolvedValue(
-      new Response(html, {
-        headers: { 'content-type': 'text/html', 'content-length': String(Buffer.byteLength(html)) },
-      }),
-    );
+  it('cancels oversized streaming exports and preserves an existing destination', async () => {
+    const directory = await temporaryDir();
+    const output = join(directory, 'slides.html');
+    await writeFile(output, 'previous export');
+    const cancel = vi.fn();
+    const chunk = new Uint8Array(1024 * 1024);
+    const body = new ReadableStream({
+      pull(controller) {
+        controller.enqueue(chunk);
+      },
+      cancel,
+    });
+    const fetch = vi
+      .fn<typeof globalThis.fetch>()
+      .mockResolvedValue(new Response(body, { headers: { 'content-type': 'text/html' } }));
     const result = await run(fetch, [
       'export',
       '--artifact',
@@ -257,11 +264,13 @@ describe('live imports and exports', () => {
       'html',
       '--output',
       output,
+      '--overwrite',
     ]);
-    expect(result.code).toBe(0);
-    expect(JSON.parse(result.stdout)).toMatchObject({ output, mediaType: 'text/html' });
-    expect(await readFile(output, 'utf8')).toBe(html);
-    expect(String(fetch.mock.calls[0]?.[0])).toBe(`${base}/${artifactId}/export?format=html`);
+    expect(result.code).toBe(1);
+    expect(JSON.parse(result.stderr).error.message).toContain('download size limit');
+    expect(cancel).toHaveBeenCalledOnce();
+    expect(await readFile(output, 'utf8')).toBe('previous export');
+    expect(await readdir(directory)).toEqual(['slides.html']);
   });
 });
 

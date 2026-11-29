@@ -94,6 +94,8 @@ it.skipIf(adminUrl === undefined)(
       SHELF_LIVE_IDLE_SECONDS: '4',
       SHELF_LIVE_AGENT_PACING: 'always',
       SHELF_STORAGE_LOCAL_ROOT: join(root, 'content'),
+      SHELF_CONFIG_DIR: join(root, 'cli-config'),
+      SHELF_DATA_DIR: join(root, 'cli-data'),
       SHELF_INSTALLATION_ID: 'installation-main',
       SHELF_AUTH_BASE_URL: origin,
       SHELF_AUTH_SECRET: 'runtime-live-auth-secret-at-least-32-characters',
@@ -158,6 +160,23 @@ it.skipIf(adminUrl === undefined)(
           },
         );
         return JSON.parse(stdout) as Record<string, unknown>;
+      };
+      const exportFile = async (artifactId: string, format: string) => {
+        const output = join(root, `${artifactId}.${format}`);
+        const result = await cli([
+          'live',
+          'export',
+          '--artifact',
+          artifactId,
+          '--format',
+          format,
+          '--output',
+          output,
+        ]);
+        const bytes = await readFile(output);
+        expect(result).toMatchObject({ output, byteCount: bytes.length });
+        expect(bytes.length).toBeGreaterThan(0);
+        return bytes;
       };
       const create = (type: string, ...args: string[]) =>
         cli([
@@ -266,11 +285,37 @@ it.skipIf(adminUrl === undefined)(
       expect(htmlExport.status).toBe(200);
       expect(htmlExport.headers.get('content-disposition')).toContain('shelf-deck.html');
       expect(htmlExport.headers.get('content-type')).toContain('text/html');
+      expect(htmlExport.headers.get('content-length')).toBeNull();
       const html = await htmlExport.text();
       expect(html).toContain('<h1>First</h1>');
       expect(html).toContain('&lt;h1&gt;');
       expect(html).toContain('<h1>Second</h1>');
       expect(html).toContain('href="#slide-2"');
+
+      expect((await exportFile(deck, 'html')).toString()).toBe(html);
+      expect((await exportFile(deck, 'pptx')).subarray(0, 2).toString()).toBe('PK');
+      expect((await exportFile(deck, 'markdown')).toString()).toContain('# First');
+      expect((await exportFile(artifact, 'docx')).subarray(0, 2).toString()).toBe('PK');
+      await cli([
+        'profiles',
+        'set',
+        'default',
+        '--workspace',
+        'workspace-main',
+        '--credential-env',
+        'SHELF_TOKEN',
+      ]);
+      const mcpOutput = join(root, 'mcp-deck.html');
+      const { stdout: mcpResult } = await exec(
+        process.execPath,
+        ['apps/cli/test/live-export-mcp.mjs', deck, mcpOutput],
+        { cwd, env: { ...environment, SHELF_TOKEN: String(credential.token) } },
+      );
+      expect(JSON.parse(mcpResult)).toMatchObject({
+        output: mcpOutput,
+        byteCount: Buffer.byteLength(html),
+      });
+      expect(await readFile(mcpOutput, 'utf8')).toBe(html);
 
       const initial = (await history())[0];
       expect(initial?.kind).toBe('live');
@@ -358,6 +403,9 @@ it.skipIf(adminUrl === undefined)(
       ).toMatchObject({ version: 1, rowCount: 1 });
 
       const boardId = String((await create('board')).artifactId);
+      expect(JSON.parse((await exportFile(boardId, 'tldr')).toString())).toMatchObject({
+        tldrawFileFormatVersion: 1,
+      });
       const initialBoard = (await history(boardId))[0];
       expect(initialBoard?.kind).toBe('live');
       const openBoard = async () => {
@@ -621,6 +669,8 @@ it.skipIf(adminUrl === undefined)(
       const model = sheetModel(sheet.document);
       // A second projection lets the identical final content seal as a new revision.
       await vi.waitFor(() => expect(model.bindings.size).toBe(1));
+      expect((await exportFile(sheetId, 'csv')).toString()).toContain('123');
+      expect((await exportFile(sheetId, 'xlsx')).subarray(0, 2).toString()).toBe('PK');
       await cli(['live', 'checkpoint', '--artifact', sheetId]);
       const online = (await history(sheetId))[0]?.revisionId;
       const cell = sheetCellId(model.rows.get(0), model.columns.get(1));
