@@ -13,6 +13,7 @@ import {
   createPostgresLiveRepositories,
   migratePostgresToLatest,
 } from '@shelf/postgres';
+import { LocalContentStorage } from '@shelf/storage';
 import {
   createUserId,
   InstancePresenceRecordType,
@@ -23,7 +24,6 @@ import { Pool } from 'pg';
 import { describe, expect, it, vi } from 'vitest';
 import { WebSocket } from 'ws';
 
-import { TemporaryContentStore } from '../src/adapters/temporary-content-store.js';
 import { createShelfApp } from '../src/app.js';
 import { createLiveEngineRegistry } from '../src/live/engines.js';
 import {
@@ -76,7 +76,7 @@ describePostgres('tldraw board gateway on PostgreSQL', () => {
     const pg = new Pool({ connectionString: url.toString() });
     const repositories = createPostgresLiveRepositories(database);
     const root = await mkdtemp(join(tmpdir(), 'shelf-board-'));
-    const store = new TemporaryContentStore(root);
+    const store = new LocalContentStorage({ root });
     const errors: unknown[] = [];
     const now = () => new Date();
     const sealer = createLiveSealer({
@@ -84,12 +84,19 @@ describePostgres('tldraw board gateway on PostgreSQL', () => {
       contentReader: store,
       source: boardSnapshotSource,
     });
+    const scheduled = new Set<Promise<void>>();
     const grouping = createLiveGroupingService({
       repositories,
       sealer,
       now,
       schedule(delay, run) {
-        const timer = setTimeout(() => void run(), delay);
+        const timer = setTimeout(() => {
+          const pending = run().catch((error: unknown) => {
+            errors.push(error);
+          });
+          scheduled.add(pending);
+          void pending.then(() => scheduled.delete(pending));
+        }, delay);
         return () => clearTimeout(timer);
       },
       onError: (error) => errors.push(error),
@@ -481,8 +488,12 @@ describePostgres('tldraw board gateway on PostgreSQL', () => {
           payload,
         });
       expect((await upload('viewer')).statusCode).toBe(403);
-      const uploaded = await upload('owner');
+      const beforeUpload = (await store.inventory()).sealed.length;
+      const [uploaded, duplicate] = await Promise.all([upload('owner'), upload('owner')]);
       expect(uploaded.statusCode, uploaded.body).toBe(201);
+      expect(duplicate.statusCode, duplicate.body).toBe(201);
+      expect(duplicate.json()).toEqual(uploaded.json());
+      expect((await store.inventory()).sealed).toHaveLength(beforeUpload + 1);
       const assetUrl = uploaded.json<{ src: string }>().src;
       expect((await api.inject({ url: assetUrl })).statusCode).toBe(401);
       expect(
@@ -577,11 +588,12 @@ describePostgres('tldraw board gateway on PostgreSQL', () => {
       for (const socket of connections) socket.terminate();
       await app?.close();
       grouping.close();
-      await rm(root, { recursive: true, force: true });
+      await Promise.all(scheduled);
       await pg.end();
       await database.destroy();
       await admin.query(`drop database ${name} with (force)`);
       await admin.end();
+      await rm(root, { recursive: true, force: true });
     }
   }, 35_000);
 });

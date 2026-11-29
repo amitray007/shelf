@@ -44,7 +44,7 @@ interface LiveGroupingDependencies {
   options?: Partial<LiveGroupingOptions>;
 }
 
-const defaults: LiveGroupingOptions = {
+export const defaultLiveGroupingOptions: Readonly<LiveGroupingOptions> = {
   idleMs: 120_000,
   maxWindowMs: 1_800_000,
   handoffMs: 15_000,
@@ -58,7 +58,7 @@ export function createLiveGroupingService(
   dependencies: LiveGroupingDependencies,
 ): LiveGroupingService {
   const { repositories, sealer, now, schedule, onError } = dependencies;
-  const options = { ...defaults, ...dependencies.options };
+  const options = { ...defaultLiveGroupingOptions, ...dependencies.options };
   if (
     Object.values(options).some(
       (duration) => !Number.isSafeInteger(duration) || duration <= 0 || duration > 2_147_483_647,

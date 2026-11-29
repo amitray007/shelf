@@ -58,6 +58,6 @@ export interface LiveSnapshotRepository {
   ): Promise<void>;
   registerLiveAsset(
     input: LiveEpoch & { path: string; mediaType: string; content: SealedContent },
-  ): Promise<void>;
+  ): Promise<SealedContent>;
   readLiveAsset(artifactId: string, path: string): Promise<StoredFolderFileEntry | undefined>;
 }

@@ -1,7 +1,7 @@
 import { createLiveGroupingService, createLiveSealer } from '@shelf/core';
 import { createPostgresDatabase, createPostgresLiveRepositories } from '@shelf/postgres';
 
-import { TemporaryContentStore } from '../../dist/adapters/temporary-content-store.js';
+import { LocalContentStorage } from '@shelf/storage';
 import { createShelfApp } from '../../dist/app.js';
 import { createLiveEngineRegistry } from '../../dist/live/engines.js';
 import { boardSnapshotSource, createBoardEngine } from '../../dist/live/engines/tldraw/index.js';
@@ -11,7 +11,7 @@ const connectionString = process.env.SHELF_BOARD_TEST_DATABASE_URL;
 const origin = `http://127.0.0.1:${port}`;
 const db = createPostgresDatabase({ connectionString });
 const repositories = createPostgresLiveRepositories(db);
-const store = new TemporaryContentStore(root);
+const store = new LocalContentStorage({ root });
 const now = () => new Date();
 const onError = (error) => process.send?.({ error: String(error) });
 const grouping = createLiveGroupingService({

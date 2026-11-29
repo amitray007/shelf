@@ -1,6 +1,10 @@
 import { readFile } from 'node:fs/promises';
 import { isIP } from 'node:net';
-import { validatedTrustedResourceOrigins } from '@shelf/core';
+import {
+  defaultLiveGroupingOptions,
+  type LiveGroupingOptions,
+  validatedTrustedResourceOrigins,
+} from '@shelf/core';
 import ipaddr from 'ipaddr.js';
 import { validatedAppOrigin } from '@shelf/renderer';
 import {
@@ -24,6 +28,8 @@ export interface ShelfServerConfig {
   boardEnabled?: boolean;
   tldrawLicenseKey?: string;
   sheetsEnabled?: boolean;
+  liveGrouping?: LiveGroupingOptions;
+  liveAgentPacing?: LiveAgentPacing;
   installationId: string;
   auth: { baseUrl: string; secret: string };
   share: { signingKey: string };
@@ -149,6 +155,22 @@ export function loadPrivacyKey(environment: ShelfServerEnvironment): Promise<str
   });
 }
 
+export type LiveAgentPacing = 'auto' | 'always' | 'off';
+
+function liveDuration(
+  environment: ShelfServerEnvironment,
+  name: string,
+  unitMs: number,
+  fallback: number,
+): number {
+  const value = environment[name];
+  if (value === undefined) return fallback;
+  const ms = Number(value) * unitMs;
+  if (!/^\d+$/u.test(value) || ms <= 0 || ms > 2_147_483_647)
+    throw new Error(`${name} must be a positive integer within the timer limit.`);
+  return ms;
+}
+
 export async function loadShelfServerConfig(
   environment: ShelfServerEnvironment = process.env,
 ): Promise<ShelfServerConfig> {
@@ -213,12 +235,26 @@ export async function loadShelfServerConfig(
   const allowedFrameOrigins = parseAllowedFrameOrigins(environment.SHELF_ALLOWED_FRAME_ORIGINS);
 
   const trustProxy = parseTrustProxy(environment.SHELF_TRUST_PROXY);
+  const tldrawLicenseKey = environment.SHELF_TLDRAW_LICENSE_KEY?.trim();
+  const liveAgentPacing = environment.SHELF_LIVE_AGENT_PACING ?? 'auto';
+  if (liveAgentPacing !== 'auto' && liveAgentPacing !== 'always' && liveAgentPacing !== 'off')
+    throw new Error('SHELF_LIVE_AGENT_PACING must be auto, always, or off.');
+  const defaults = defaultLiveGroupingOptions;
   return {
     ...(trustProxy === undefined ? {} : { trustProxy }),
-    boardEnabled: Boolean(environment.SHELF_TLDRAW_LICENSE_KEY?.trim()),
-    ...(environment.SHELF_TLDRAW_LICENSE_KEY?.trim()
-      ? { tldrawLicenseKey: environment.SHELF_TLDRAW_LICENSE_KEY }
-      : {}),
+    boardEnabled: Boolean(tldrawLicenseKey),
+    ...(tldrawLicenseKey ? { tldrawLicenseKey } : {}),
+    liveGrouping: {
+      idleMs: liveDuration(environment, 'SHELF_LIVE_IDLE_SECONDS', 1_000, defaults.idleMs),
+      maxWindowMs: liveDuration(
+        environment,
+        'SHELF_LIVE_MAX_GROUP_MINUTES',
+        60_000,
+        defaults.maxWindowMs,
+      ),
+      handoffMs: liveDuration(environment, 'SHELF_LIVE_HANDOFF_SECONDS', 1_000, defaults.handoffMs),
+    },
+    liveAgentPacing,
     sheetsEnabled: environment.SHELF_LIVE_SHEETS === 'true',
     host,
     port,

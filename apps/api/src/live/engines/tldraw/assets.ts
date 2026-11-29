@@ -93,6 +93,7 @@ export function registerBoardAssets(
         throw new ShelfCoreError('INVALID_REQUEST', 'An image file is required.', {
           retryable: false,
         });
+      const store = dependencies.contentStore;
       const bytes = await file.toBuffer();
       const mediaType = imageType(bytes);
       const name = createHash('sha256').update(bytes).digest('hex');
@@ -111,14 +112,23 @@ export function registerBoardAssets(
         { artifactId, engine: 'tldraw', permission: 'edit' },
         authority,
       );
-      if (current?.epoch !== access.epoch) throw new AuthorizationDeniedError();
-      await repositories.registerLiveAsset({
+      if (current?.epoch !== access.epoch) {
+        if ('deleteSealed' in store && typeof store.deleteSealed === 'function')
+          await store.deleteSealed(content.contentId);
+        throw new AuthorizationDeniedError();
+      }
+      const registered = await repositories.registerLiveAsset({
         artifactId,
         epoch: access.epoch,
         mediaType,
         path: `assets/${name}`,
         content,
       });
+      if (registered.contentId !== content.contentId) {
+        if (!('deleteSealed' in store) || typeof store.deleteSealed !== 'function')
+          throw new Error('Board asset storage must deduplicate or support sealed-object cleanup.');
+        await store.deleteSealed(content.contentId);
+      }
       return reply
         .code(201)
         .header('Cache-Control', 'no-store')

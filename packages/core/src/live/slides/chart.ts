@@ -1,4 +1,4 @@
-const marks = new Set(['area', 'bar', 'line', 'point', 'rect', 'tick', 'circle', 'square']);
+const marks = new Set(['arc', 'area', 'bar', 'line', 'point', 'rect', 'tick', 'circle', 'square']);
 const channels = new Set([
   'x',
   'y',
@@ -6,6 +6,7 @@ const channels = new Set([
   'size',
   'shape',
   'opacity',
+  'theta',
   'row',
   'column',
   'tooltip',
@@ -33,7 +34,7 @@ function fieldEncoding(value: unknown, fields: ReadonlySet<string>): boolean {
 }
 
 /** Embed a single view whose data comes only from the referenced Shelf slot. */
-export function validateSlideChart(spec: unknown, fields: ReadonlySet<string>): boolean {
+export function validateSlotChart(spec: unknown, fields: ReadonlySet<string>): boolean {
   const view = slideRecord(spec);
   const encoding = slideRecord(view?.encoding);
   return (
@@ -53,6 +54,8 @@ export function validateSlideChart(spec: unknown, fields: ReadonlySet<string>): 
     )
   );
 }
+
+export { validateSlotChart as validateSlideChart };
 
 export function slideChartSlots(blocks: readonly unknown[]): string[] {
   return blocks.flatMap((block) => {

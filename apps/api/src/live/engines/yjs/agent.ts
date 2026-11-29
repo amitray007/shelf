@@ -1,3 +1,4 @@
+import type { LiveAgentPacing } from '../../../server-config.js';
 import { type HocuspocusProvider, HocuspocusProviderWebsocket } from '@hocuspocus/provider';
 import { type LiveEditOperation, type LiveEditOperationKey, ShelfCoreError } from '@shelf/core';
 import {
@@ -43,6 +44,7 @@ export interface AgentSessionDependencies {
   peers: Map<string, AgentPeer>;
   beginOperation(input: LiveEditOperationKey & { requestHash: string }): Promise<LiveEditOperation>;
   commitTimeoutMs: number;
+  pacing: LiveAgentPacing;
   viewerCount(input: LiveEditOperationKey): number;
 }
 
@@ -114,7 +116,9 @@ async function edit(
     const remaining = input.steps.slice(operation.committedProgress);
     const step = remaining[0];
     if (step === undefined) break;
-    const paced = dependencies.viewerCount(input) > 0;
+    const paced =
+      dependencies.pacing === 'always' ||
+      (dependencies.pacing === 'auto' && dependencies.viewerCount(input) > 0);
     provider.awareness?.setLocalState({ cursor: step.cursor?.(provider.document) });
     if (paced) {
       await (leading ? waitForYjsAgentCursor(signal) : waitForYjsAgentStep(signal));

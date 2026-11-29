@@ -376,7 +376,7 @@ When the anchored content is deleted or the anchor belongs to an earlier documen
 | Setting | Purpose |
 |---|---|
 | `SHELF_TLDRAW_LICENSE_KEY` | Enables the `board` type. The API serves it to the web app for the tldraw editor. It is not a secret, because tldraw validates it in the browser, but it is bound to the operator's domain. |
-| `SHELF_LIVE_IDLE_SECONDS`, `SHELF_LIVE_MAX_GROUP_MINUTES`, `SHELF_LIVE_HANDOFF_SECONDS` | Grouping defaults (LR6). |
+| `SHELF_LIVE_IDLE_SECONDS`, `SHELF_LIVE_MAX_GROUP_MINUTES`, `SHELF_LIVE_HANDOFF_SECONDS` | Positive whole numbers within the Node timer limit. Defaults are 120 seconds idle, 30 minutes maximum, and 15 seconds for handoff (LR6). |
 | `SHELF_LIVE_AGENT_PACING` | `auto` (default: pace only with viewers), `always`, or `off`. |
 
 ### System-Wide Impact
@@ -397,7 +397,7 @@ When the anchored content is deleted or the anchor belongs to an earlier documen
 | Yjs working state grows | Compact the journal at seal, keep GC on, store dashboard specs separately from pushed data, and enforce `LIVE_STATE_TOO_LARGE`. |
 | Sealed revisions grow storage use | Skip unchanged content hashes. Enforce size limits on edits and uploads before seal. Measure storage growth during dogfooding. |
 | A single process limits scale | Accept for v1 under T5a. A later multi-instance design needs per-document routing or PostgreSQL `LISTEN/NOTIFY`, not `y-redis`. |
-| Agent pacing slows automations | Pacing applies only with viewers present, and `SHELF_LIVE_AGENT_PACING=off` disables it. |
+| Agent pacing slows automations | The default paces Yjs edits with viewers present. Set `SHELF_LIVE_AGENT_PACING=off` to batch edits regardless of viewers. |
 
 ### Spike results
 

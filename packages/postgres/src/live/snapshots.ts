@@ -249,18 +249,20 @@ export function liveSnapshots(
         });
       }
       return writeLive(database, input, async (transaction) => {
-        const result = await sql`
+        const {
+          rows: [row],
+        } = await sql<ObjectRow>`
           insert into shelf_live_assets (artifact_id, path, media_type, content_id, content_hash, byte_count)
           values (${artifactId}, ${path}, ${mediaType}, ${content.contentId}, ${content.contentHash}, ${content.byteCount})
           on conflict (artifact_id, path) do update set path = excluded.path
           where shelf_live_assets.media_type = excluded.media_type
-            and shelf_live_assets.content_id = excluded.content_id
             and shelf_live_assets.content_hash = excluded.content_hash
             and shelf_live_assets.byte_count = excluded.byte_count
-          returning path
+          returning content_id, content_hash, byte_count
         `.execute(transaction);
-        if (result.rows.length === 0)
+        if (row === undefined)
           throw liveConflict('A different board asset already uses this path.');
+        return descriptor(row);
       });
     },
     async readLiveAsset(artifactId, path) {

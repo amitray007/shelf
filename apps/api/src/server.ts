@@ -236,11 +236,12 @@ export async function createShelfServer(
         return () => clearTimeout(timer);
       },
       onError: reportError,
-      ...(live?.grouping === undefined ? {} : { options: live.grouping }),
+      options: { ...config.liveGrouping, ...live?.grouping },
     });
     const yjs = createYjsEngine({
       repositories,
       updates: grouping,
+      pacing: config.liveAgentPacing ?? 'auto',
       recordUpdate: grouping.recordUpdate,
       async lastEditorDisconnected(key) {
         return admissions.accepting ? grouping.lastEditorDisconnected(key) : null;
@@ -273,7 +274,11 @@ export async function createShelfServer(
       createSheetAdapter({ ...yjsContent, contentReader: persistence.contentReader }),
     );
     content.register('slides', createSlidesAdapter(yjsContent));
-    if (board !== undefined) content.register('board', createBoardContentAdapter(repositories));
+    if (board !== undefined)
+      content.register(
+        'board',
+        createBoardContentAdapter(repositories, board.applyBoardOperations),
+      );
     const restore = createLiveRestoreService({
       repositories,
       sealer,

@@ -1,3 +1,4 @@
+import { validateSlotChart } from '../slides/chart.js';
 import type { LiveDataOperation } from '@shelf/contracts';
 import type { Doc } from 'yjs';
 
@@ -48,53 +49,6 @@ export function validTileId(id: string): boolean {
   return id.length > 0 && id.length <= 128 && !reservedIds.has(id);
 }
 
-const unsafeSpecKeys = new Set([
-  '__proto__',
-  'constructor',
-  'prototype',
-  'data',
-  'datasets',
-  'url',
-  'href',
-  'expr',
-  'calculate',
-  'transform',
-  'lookup',
-  'signal',
-  'params',
-  'repeat',
-  'image',
-  'usermeta',
-]);
-
-function chartProblem(
-  value: unknown,
-  fields: ReadonlySet<string>,
-  depth: number,
-): string | undefined {
-  if (depth > 32) return 'The chart specification is nested too deeply.';
-  if (Array.isArray(value)) {
-    for (const child of value) {
-      const error = chartProblem(child, fields, depth + 1);
-      if (error !== undefined) return error;
-    }
-  } else if (record(value)) {
-    for (const [key, child] of Object.entries(value)) {
-      if (unsafeSpecKeys.has(key)) return `Chart specifications cannot use ${key}.`;
-      if (
-        key === 'field' &&
-        (typeof child !== 'string' || !fields.has(child) || /[.[\]\\]/u.test(child))
-      ) {
-        return 'Chart fields must match declared top-level slot fields.';
-      }
-      if (key === 'type' && child === 'image') return 'Image marks are unavailable.';
-      if (key === 'mark' && child === 'image') return 'Image marks are unavailable.';
-      const error = chartProblem(child, fields, depth + 1);
-      if (error !== undefined) return error;
-    }
-  }
-}
-
 export function dataTileProblem(tile: unknown, fields: ReadonlySet<string>): string | undefined {
   if (
     !record(tile) ||
@@ -111,7 +65,9 @@ export function dataTileProblem(tile: unknown, fields: ReadonlySet<string>): str
   switch (tile.type) {
     case 'chart':
       if (!only('spec') || !record(tile.spec)) return 'Enter a Vega-Lite specification.';
-      return chartProblem(tile.spec, fields, 0);
+      if (!validateSlotChart(tile.spec, fields))
+        return 'Use a supported chart mark and encode declared top-level slot fields.';
+      return;
     case 'kpi':
       if (
         only('field', 'aggregate') &&
