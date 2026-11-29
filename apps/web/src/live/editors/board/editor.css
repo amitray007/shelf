@@ -51,3 +51,19 @@
   display: block;
   color: var(--text-muted);
 }
+
+.live-sealed-whiteboard {
+  display: flex;
+  flex-direction: column;
+  min-height: 180px;
+  height: 100%;
+}
+
+.live-sealed-whiteboard-pages {
+  padding: 0.5rem 1rem;
+}
+
+.live-sealed-whiteboard-image {
+  flex: 1;
+  min-height: 0;
+}

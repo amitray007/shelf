@@ -329,15 +329,10 @@ function FolderArtifact({
 
 export function ViewerPage() {
   const payload = useLoaderData() as PublicSharePayload;
-  if (payload.kind === 'live') return <LazyLiveShareView payload={payload} />;
   return <RevisionViewerPage payload={payload} />;
 }
 
-function RevisionViewerPage({
-  payload,
-}: {
-  payload: Exclude<PublicSharePayload, { kind: 'live' }>;
-}) {
+function RevisionViewerPage({ payload }: { payload: PublicSharePayload }) {
   const artifactTitle =
     payload.resolution.revision.publisherMetadata?.title?.trim() ||
     payload.resolution.revision.title?.trim() ||
@@ -443,8 +438,9 @@ function RevisionViewerPage({
     payload.resolution.commentPolicy,
     handleRevisionMismatch,
   );
+  const discussionEnabled = review.enabled && (payload.kind !== 'live' || payload.sealed);
   const [discussionOpen, setDiscussionOpen] = useState(() =>
-    review.enabled && new URLSearchParams(location.search).has('thread')
+    discussionEnabled && new URLSearchParams(location.search).has('thread')
       ? true
       : readViewerSidebarOpen(payload.resolution),
   );
@@ -459,7 +455,7 @@ function RevisionViewerPage({
 
   useEffect(() => {
     const threadId = new URLSearchParams(window.location.search).get('thread');
-    if (threadId !== null && review.enabled) {
+    if (threadId !== null && discussionEnabled) {
       // oxlint-disable-next-line react/exhaustive-effect-dependencies -- The effect tracks the thread route and review operations without depending on a fresh review object.
       review.selectThread(threadId);
       // oxlint-disable-next-line react/set-state-in-effect -- Open the discussion panel when navigation requests a thread.
@@ -467,7 +463,7 @@ function RevisionViewerPage({
       if (payload.kind === 'folder') setFolderMode('discussion');
     }
     // oxlint-disable-next-line react/exhaustive-deps -- Depend on stable review members so the effect does not rerun on every render.
-  }, [payload.kind, review.enabled, review.selectThread]);
+  }, [payload.kind, discussionEnabled, review.selectThread]);
 
   const setDiscussionVisibility = (open: boolean) => {
     setDiscussionOpen(open);
@@ -490,7 +486,7 @@ function RevisionViewerPage({
         ),
       );
     }
-    if (payload.kind === 'file') setDiscussionVisibility(true);
+    if (payload.kind !== 'folder') setDiscussionVisibility(true);
     else if (threadId !== '') setMode('discussion');
   };
   const clearReviewNavigation = () => selectReviewThread('');
@@ -523,6 +519,7 @@ function RevisionViewerPage({
           checkingUpdates={checkingUpdates}
           onCheckUpdates={() => void checkForUpdates(true)}
           onRevisionSelect={selectRevision}
+          {...(payload.kind === 'live' ? { liveWorking: !payload.sealed } : {})}
           resolution={payload.resolution}
           {...(latestAvailable === undefined || hasNewUpdate ? {} : { latestAvailable })}
         />
@@ -534,7 +531,7 @@ function RevisionViewerPage({
           onRefresh={() => selectRevision(null)}
         />
       ) : null}
-      {payload.kind === 'file' && review.enabled ? (
+      {payload.kind !== 'folder' && discussionEnabled ? (
         <ViewerSidebarLauncher
           controlsId="viewer-discussion-sidebar"
           discussion
@@ -544,29 +541,33 @@ function RevisionViewerPage({
       ) : null}
       <main aria-busy={revisionLoading} className="viewer-main">
         {revisionLoading ? <ViewerRevisionLoadingState /> : null}
-        {payload.kind === 'file' ? (
-          review.enabled ? (
+        {payload.kind !== 'folder' ? (
+          discussionEnabled ? (
             <ViewerSidebarSplit
               content={
-                <FileArtifact
-                  key={payload.resolution.revision.revisionId}
-                  payload={payload}
-                  onOpenSidebar={() => setDiscussionVisibility(!discussionOpen)}
-                  review={{
-                    canCreateThread: review.writable,
-                    revisionId: payload.resolution.revision.revisionId,
-                    threads: review.threads,
-                    activeThreadId: review.activeThreadId,
-                    onCreateThread: review.createThread,
-                    onDeletePost: review.deletePost,
-                    onEditPost: review.editPost,
-                    focusLine: focusedLine,
-                    focusRequestId,
-                    onSelectThread: selectReviewThread,
-                    saving: review.saving,
-                  }}
-                  sidebarOpen={discussionOpen}
-                />
+                payload.kind === 'live' ? (
+                  <LazyLiveShareView payload={payload} />
+                ) : (
+                  <FileArtifact
+                    key={payload.resolution.revision.revisionId}
+                    payload={payload}
+                    onOpenSidebar={() => setDiscussionVisibility(!discussionOpen)}
+                    review={{
+                      canCreateThread: review.writable,
+                      revisionId: payload.resolution.revision.revisionId,
+                      threads: review.threads,
+                      activeThreadId: review.activeThreadId,
+                      onCreateThread: review.createThread,
+                      onDeletePost: review.deletePost,
+                      onEditPost: review.editPost,
+                      focusLine: focusedLine,
+                      focusRequestId,
+                      onSelectThread: selectReviewThread,
+                      saving: review.saving,
+                    }}
+                    sidebarOpen={discussionOpen}
+                  />
+                )
               }
               sidebarOpen={discussionOpen}
               sidebar={
@@ -599,6 +600,8 @@ function RevisionViewerPage({
                 />
               }
             />
+          ) : payload.kind === 'live' ? (
+            <LazyLiveShareView payload={payload} />
           ) : (
             <FileArtifact key={payload.resolution.revision.revisionId} payload={payload} />
           )

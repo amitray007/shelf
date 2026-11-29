@@ -176,3 +176,20 @@
 .doc-selection-agent {
   background: color-mix(in srgb, var(--proof) 20%, transparent);
 }
+
+.shelf-doc-chart {
+  position: relative;
+  block-size: clamp(12rem, 45vw, 22rem);
+  margin-inline: 0;
+  overflow: hidden;
+}
+
+.shelf-doc-chart .data-chart {
+  position: absolute;
+  inset: 0;
+}
+
+.shelf-doc-chart .data-chart-stage {
+  width: 100%;
+  height: 100%;
+}

@@ -2,6 +2,9 @@ import { getSchema, type JSONContent, Node, mergeAttributes } from '@tiptap/core
 import type { UniqueID } from '@tiptap/extension-unique-id';
 
 import { liveDocExtensions, MarkdownManager } from '../doc/schema.js';
+import { SlotChartNode } from '../doc/chart-node.js';
+
+export { SlotChartNode as SlideChartNode } from '../doc/chart-node.js';
 
 export const liveSlidesField = 'default';
 
@@ -45,41 +48,18 @@ const Slide = Node.create({
   },
 });
 
-export const SlideChartNode = Node.create({
-  name: 'chart',
-  group: 'block',
-  atom: true,
-  addAttributes() {
-    return {
-      slot: { default: null, rendered: false },
-      spec: { default: null, rendered: false },
-    };
-  },
-  renderHTML({ node }) {
-    return [
-      'figure',
-      { class: 'shelf-slide-chart' },
-      ['figcaption', {}, `Chart · ${String(node.attrs.slot)}`],
-    ];
-  },
-  renderMarkdown(node) {
-    return `[Chart: ${String(node.attrs?.slot)}]`;
-  },
-});
-
 export function liveSlidesExtensions(
   ids: Partial<typeof UniqueID.options> = {},
-  chart = SlideChartNode,
+  chart = SlotChartNode,
 ) {
   return [
-    ...liveDocExtensions(ids).map((extension) =>
+    ...liveDocExtensions(ids, chart).map((extension) =>
       extension.name === 'starterKit'
         ? extension.configure({ document: false, undoRedo: false })
         : extension,
     ),
     Node.create({ name: 'doc', topNode: true, content: 'slide*' }),
     Slide,
-    chart,
   ];
 }
 
@@ -88,7 +68,7 @@ export function liveSlidesSchema() {
 }
 
 function markdownManager() {
-  return new MarkdownManager({ extensions: [...liveDocExtensions(), SlideChartNode] });
+  return new MarkdownManager({ extensions: liveDocExtensions() });
 }
 
 export function parseSlideMarkdown(markdown: string): JSONContent[] {

@@ -3,6 +3,7 @@ import { DropdownMenu } from '@cloudflare/kumo/components/dropdown';
 import { Input } from '@cloudflare/kumo/components/input';
 import { Toolbar } from '@cloudflare/kumo/components/toolbar';
 import { Tooltip, TooltipProvider } from '@cloudflare/kumo/components/tooltip';
+import { ChartBarIcon } from '@phosphor-icons/react/ChartBar';
 import { CodeBlockIcon } from '@phosphor-icons/react/CodeBlock';
 import { ImageIcon } from '@phosphor-icons/react/Image';
 import { LinkIcon } from '@phosphor-icons/react/Link';
@@ -102,6 +103,60 @@ function InsertDialog({
   );
 }
 
+function InsertChartDialog({ editor, close }: { editor: Editor; close: () => void }) {
+  const input = useRef<HTMLInputElement>(null);
+
+  function insert(event: FormEvent<HTMLFormElement>) {
+    event.preventDefault();
+    const data = new FormData(event.currentTarget);
+    editor
+      .chain()
+      .focus()
+      .insertContent({
+        type: 'chart',
+        attrs: {
+          slot: String(data.get('slot')),
+          spec: {
+            mark: 'bar',
+            encoding: {
+              x: { field: String(data.get('category')), type: 'nominal' },
+              y: { field: String(data.get('value')), type: 'quantitative' },
+            },
+          },
+        },
+      })
+      .run();
+    close();
+  }
+
+  return (
+    <Modal
+      open
+      title="Insert chart"
+      description="Use fields from an existing data slot."
+      onOpenChange={close}
+      initialFocus={input}
+      size="sm"
+    >
+      <form className="doc-insert-form" onSubmit={insert}>
+        <label htmlFor="doc-chart-slot">Slot name</label>
+        <Input
+          id="doc-chart-slot"
+          name="slot"
+          pattern="[A-Za-z0-9][A-Za-z0-9_\-]{0,127}"
+          ref={input}
+          required
+        />
+        <label htmlFor="doc-chart-category">Category field</label>
+        <Input id="doc-chart-category" name="category" required />
+        <label htmlFor="doc-chart-value">Value field</label>
+        <Input id="doc-chart-value" name="value" required />
+        <Button type="submit">Insert chart</Button>
+      </form>
+    </Modal>
+  );
+}
+
 const blocks = [
   { label: 'Heading 1', icon: TextHOneIcon, node: 'heading', level: 1 },
   { label: 'Heading 2', icon: TextHTwoIcon, node: 'heading', level: 2 },
@@ -150,7 +205,7 @@ export function DocToolbar({
   editor: Editor;
   measure: (height: number) => void;
 }) {
-  const [insert, setInsert] = useState<Insert>();
+  const [insert, setInsert] = useState<Insert | 'chart'>();
   const modifier = /Mac|iPhone|iPad/u.test(navigator.platform) ? '⌘' : 'Ctrl';
   const marks = useEditorState({
     editor,
@@ -267,9 +322,18 @@ export function DocToolbar({
             }
           />
           <FormatButton label="Insert image" icon={ImageIcon} onClick={() => setInsert('image')} />
+          <FormatButton
+            label="Insert chart"
+            icon={ChartBarIcon}
+            onClick={() => setInsert('chart')}
+          />
         </Toolbar>
       </TooltipProvider>
-      {insert && <InsertDialog close={() => setInsert(undefined)} editor={editor} item={insert} />}
+      {insert === 'chart' ? (
+        <InsertChartDialog close={() => setInsert(undefined)} editor={editor} />
+      ) : (
+        insert && <InsertDialog close={() => setInsert(undefined)} editor={editor} item={insert} />
+      )}
     </>
   );
 }

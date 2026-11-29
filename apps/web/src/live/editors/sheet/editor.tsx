@@ -15,6 +15,7 @@ import {
   sheetModel,
   type EngineCell,
   type SheetAxes,
+  type SheetBinding,
   type SheetInput,
 } from '@shelf/core/live/sheets';
 import {
@@ -205,16 +206,23 @@ function remoteCursors(provider: HocuspocusProvider) {
   return cursors;
 }
 
+function columnOffsets(
+  columns: readonly string[],
+  widths: { get(id: string): number | undefined },
+) {
+  const offsets = [rowHeader];
+  for (const id of columns)
+    offsets.push((offsets.at(-1) ?? rowHeader) + (widths.get(id) ?? columnWidth));
+  return offsets;
+}
+
 function projectGrid(model: ReturnType<typeof sheetModel>) {
   const rows = model.rows.toArray();
   const columns = model.columns.toArray();
-  const offsets = [rowHeader];
-  for (const id of columns)
-    offsets.push((offsets.at(-1) ?? rowHeader) + (model.widths.get(id) ?? columnWidth));
   return {
     rows,
     columns,
-    offsets,
+    offsets: columnOffsets(columns, model.widths),
     bound: boundCells(model),
     bindingKey: JSON.stringify([...model.bindings]),
     inputs: sheetInputs(rows, columns, model.cells, model.inserted),
@@ -223,19 +231,20 @@ function projectGrid(model: ReturnType<typeof sheetModel>) {
 
 function Grid({
   artifactId,
+  projection,
   document,
   editable,
   provider,
   sync,
 }: {
   artifactId: string;
-  document: Y.Doc;
+  projection: ReturnType<typeof projectGrid>;
+  document?: Y.Doc;
   editable: boolean;
-  provider?: HocuspocusProvider | undefined;
-  sync: LiveSyncSource | undefined;
+  provider?: HocuspocusProvider;
+  sync?: LiveSyncSource | undefined;
 }) {
-  const model = useMemo(() => sheetModel(document), [document]);
-  const [projection, setProjection] = useState(() => projectGrid(model));
+  const model = document === undefined ? undefined : sheetModel(document);
   const [presence, setPresence] = useState(() =>
     provider ? remoteCursors(provider) : new Map<string, Cursor[]>(),
   );
@@ -250,12 +259,7 @@ function Grid({
   const [view, setView] = useState({ top: 0, left: 0, height: 500, width: 900 });
 
   useEffect(() => {
-    const update = () => setProjection(projectGrid(model));
-    document.on('update', update);
-    return () => document.off('update', update);
-  }, [document, model]);
-  useEffect(() => {
-    if (!provider) return;
+    if (!provider || !document) return;
     const update = () => setPresence(remoteCursors(provider));
     provider.on('awarenessUpdate', update);
     document.on('update', update);
@@ -286,7 +290,8 @@ function Grid({
   const resizeColumn = resized ? columns.indexOf(resized.id) : -1;
   const resizeDelta =
     resized && resizeColumn >= 0
-      ? resized.width - (model.widths.get(resized.id) ?? columnWidth)
+      ? resized.width -
+        ((projection.offsets[resizeColumn + 1] ?? 0) - (projection.offsets[resizeColumn] ?? 0))
       : 0;
   const offsets = projection.offsets.map((offset, index) =>
     index > resizeColumn ? offset + resizeDelta : offset,
@@ -331,7 +336,7 @@ function Grid({
     setActive(next);
     if (!extend) setAnchor(next);
     setDraft(null);
-    if (editable)
+    if (editable && model)
       provider?.awareness?.setLocalStateField('cursor', {
         anchor: Y.createRelativePositionFromTypeIndex(model.rows, next.row),
         head: Y.createRelativePositionFromTypeIndex(model.columns, next.column),
@@ -339,6 +344,7 @@ function Grid({
   }
 
   function apply(changes: ReadonlyMap<string, SheetInput>, axes?: SheetAxes) {
+    if (!document || !model) return;
     try {
       setSheetCells(document, model, changes, axes);
       setIssue('');
@@ -349,7 +355,7 @@ function Grid({
 
   function commit() {
     if (draft !== null && editable && !bound.has(draft.id)) {
-      const format = model.cells.get(draft.id)?.format;
+      const format = model?.cells.get(draft.id)?.format;
       apply(
         new Map([[draft.id, { input: draft.input, ...(format === undefined ? {} : { format }) }]]),
         draft.axes,
@@ -455,6 +461,7 @@ function Grid({
   }
 
   function add(axis: 'rows' | 'columns') {
+    if (!model) return;
     try {
       insertSheetAxis(model, axis, model[axis].length, [crypto.randomUUID()]);
       setIssue('');
@@ -573,7 +580,7 @@ function Grid({
                   { '--sheet-left': `${left}px`, '--sheet-width': `${width}px` } as CSSProperties
                 }
               >
-                {editable ? (
+                {editable && model ? (
                   <>
                     <DropdownMenu>
                       <DropdownMenu.Trigger
@@ -717,6 +724,60 @@ function Grid({
   );
 }
 
+function ConnectedGrid({
+  provider,
+  ...props
+}: { provider: HocuspocusProvider } & Pick<LiveEditorProps, 'artifactId'> & {
+    editable: boolean;
+    sync: LiveSyncSource | undefined;
+  }) {
+  const { document } = provider;
+  const [projection, setProjection] = useState(() => projectGrid(sheetModel(document)));
+  useEffect(() => {
+    const update = () => setProjection(projectGrid(sheetModel(document)));
+    document.on('update', update);
+    return () => document.off('update', update);
+  }, [document]);
+  return <Grid {...props} document={document} provider={provider} projection={projection} />;
+}
+
+interface SheetSnapshot {
+  rows: string[];
+  columns: string[];
+  widths: [string, number][];
+  bindings: [string, SheetBinding][];
+  cells: EngineCell[];
+}
+
+function SealedSheet({
+  artifactId,
+  snapshot,
+}: {
+  artifactId: string;
+  snapshot: Readonly<Record<string, unknown>>;
+}) {
+  const { rows, columns, widths, bindings, cells } = snapshot as unknown as SheetSnapshot;
+  const projection = useMemo(
+    () => ({
+      rows,
+      columns,
+      offsets: columnOffsets(columns, new Map(widths)),
+      bound: new Map(
+        bindings.flatMap(([, { rows: boundRows, columns: boundColumns, slot }]) =>
+          boundRows.flatMap((row) =>
+            boundColumns.map((column) => [sheetCellId(row, column), slot] as const),
+          ),
+        ),
+      ),
+      bindingKey: '[]',
+      inputs: cells,
+    }),
+    [rows, columns, widths, bindings, cells],
+  );
+
+  return <Grid artifactId={artifactId} projection={projection} editable={false} />;
+}
+
 function SheetEditor(props: LiveEditorProps) {
   const [session, setSession] = useState<{ provider: HocuspocusProvider; generation: number }>();
   const [state, setState] = useState<LiveSyncState>();
@@ -748,10 +809,9 @@ function SheetEditor(props: LiveEditorProps) {
       </output>
     );
   return (
-    <Grid
+    <ConnectedGrid
       key={session.generation}
       artifactId={props.artifactId}
-      document={session.provider.document}
       provider={session.provider}
       sync={sync}
       editable={state?.permission === 'edit' && state.connection === 'connected'}
@@ -762,7 +822,14 @@ function SheetEditor(props: LiveEditorProps) {
 export const editor: LiveEditorModule = {
   mount(container, initial) {
     const root = createRoot(container);
-    const update = (props: LiveEditorProps) => root.render(<SheetEditor {...props} />);
+    const update = (props: LiveEditorProps) =>
+      root.render(
+        props.snapshot === undefined ? (
+          <SheetEditor {...props} />
+        ) : (
+          <SealedSheet artifactId={props.artifactId} snapshot={props.snapshot} />
+        ),
+      );
     update(initial);
     return { update, dispose: () => queueMicrotask(() => root.unmount()) };
   },

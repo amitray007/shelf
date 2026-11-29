@@ -51,7 +51,14 @@ async function runSuite(name) {
   const [config, fixture, prefix] = suites[name];
   const args = ['exec', 'playwright', 'test', '--config', config];
   const env = { ...process.env, SHELF_BROWSER_PREBUILT: '1' };
-  if (!fixture) return run(args, env);
+  if (!fixture) {
+    const shell = run(args, env);
+    const sealed = run(['-w', 'test', 'apps/api/test/live-sealed-views.integration.test.ts'], {
+      ...env,
+      SHELF_LIVE_BROWSER: '1',
+    });
+    return shell && sealed;
+  }
 
   const database = prefix + randomBytes(8).toString('hex');
   const pool = new Pool({ connectionString: postgres });

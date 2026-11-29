@@ -1,4 +1,5 @@
 import { getAssetUrlsByImport } from '@tldraw/assets/imports.vite.js';
+import type { RoomSnapshot } from '@tldraw/sync-core';
 import { useSync } from '@tldraw/sync';
 import { useCallback, useEffect, useMemo, useState, type CSSProperties } from 'react';
 import { createRoot } from 'react-dom/client';
@@ -15,6 +16,7 @@ import type {
 } from '../../editor-module.js';
 import { boardAssets } from './assets.js';
 import { BoardCursor } from './cursor.js';
+import { SealedBoard } from './preview.js';
 import 'tldraw/tldraw.css';
 import './editor.css';
 
@@ -144,7 +146,17 @@ function Board(props: LiveEditorProps) {
   const onRestore = useCallback((lost: boolean) => {
     setSession(({ generation }) => ({ generation: generation + 1, lost }));
   }, []);
-  if (props.sync === undefined || props.boardLicenseKey === undefined) return null;
+  if (props.boardLicenseKey === undefined) return null;
+  if (props.snapshot !== undefined && props.sealedSource !== undefined)
+    return (
+      <SealedBoard
+        artifactId={props.artifactId}
+        room={props.snapshot as unknown as RoomSnapshot}
+        licenseKey={props.boardLicenseKey}
+        entryUrl={props.sealedSource.entryUrl}
+      />
+    );
+  if (props.sync === undefined) return null;
   return (
     <>
       {session.lost && <output>Whiteboard restored before some edits were confirmed.</output>}

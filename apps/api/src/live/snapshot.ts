@@ -72,11 +72,11 @@ export const yjsSnapshotSource: LiveSnapshotSource = {
               ? readDataDashboard(doc)
               : doc.toJSON();
       const slots: { slotName: string; version: number }[] = [];
-      if ((type === 'data' || type === 'slides') && slotReader !== undefined) {
+      if ((type === 'data' || type === 'slides' || type === 'doc') && slotReader !== undefined) {
         const names = new Set(
           type === 'data'
             ? [...dataMaps(doc).tiles.values()].map((tile) => tile.slot)
-            : slideChartSlots((content as { content: unknown[] }).content),
+            : slideChartSlots((content as { content?: unknown[] }).content ?? []),
         );
         for (const slotName of names) {
           const version = await slotReader.readSlotVersion({

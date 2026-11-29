@@ -29,9 +29,14 @@ export interface LiveSyncState {
   readonly lostEdits: boolean;
 }
 
+export interface SealedDataSource {
+  readonly kind: 'sealed';
+  entryUrl(path: string): string;
+}
+
 export interface LiveEditorProps {
   readonly sync?: LiveSyncSource;
-  readonly pinnedDataSource?: Exclude<LiveSyncSource, { kind: 'member' }>;
+  readonly sealedSource?: SealedDataSource;
   readonly snapshot?: Readonly<Record<string, unknown>>;
   readonly boardLicenseKey?: string;
   readonly onSync?: (state: LiveSyncState) => void;

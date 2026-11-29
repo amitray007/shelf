@@ -824,8 +824,3 @@
 .live-revision-group time {
   flex: none;
 }
-
-.live-sealed-whiteboard {
-  min-height: 180px;
-  height: 100%;
-}

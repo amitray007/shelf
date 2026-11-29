@@ -28,13 +28,8 @@ import { CaretLeftIcon } from '@phosphor-icons/react/CaretLeft';
 import { CaretRightIcon } from '@phosphor-icons/react/CaretRight';
 import { XIcon } from '@phosphor-icons/react/X';
 import { Modal } from '../../../dashboard/dialogs.js';
-import {
-  ActiveChartSlide,
-  PinnedDeck,
-  SlideChartExtension,
-  SlideSlots,
-  useSlideSlots,
-} from './chart.js';
+import { ActiveChartSlide, SlideChartExtension, SlideSlots, useSlideSlots } from './chart.js';
+import { type DataSlotSource, useSealedSlotSource } from '../data/slot-data.js';
 import { downloadDeck, downloadPptx, SlideFrame, SlidePreview } from './preview.js';
 import { DeckToolbar } from './toolbar.js';
 import './editor.css';
@@ -211,7 +206,7 @@ function Deck({
   artifactId,
   provider = null,
 }: {
-  source: LiveEditorProps['sync'];
+  source: DataSlotSource | undefined;
   artifactId: string;
   provider?: HocuspocusProvider | null;
   editor: Editor;
@@ -534,8 +529,9 @@ function SnapshotDeck({
 }: {
   snapshot: JSONContent;
   artifactId: string;
-  source: LiveEditorProps['pinnedDataSource'];
+  source: LiveEditorProps['sealedSource'];
 }) {
+  const slots = useSealedSlotSource(source);
   const editor = useEditor({
     immediatelyRender: false,
     injectCSS: false,
@@ -560,7 +556,7 @@ function SnapshotDeck({
         editable={false}
         author={false}
         artifactId={artifactId}
-        source={source}
+        source={slots}
       />
     )
   );
@@ -580,36 +576,27 @@ function validSnapshot(value: unknown): JSONContent | undefined {
 
 export const editor: LiveEditorModule = {
   mount(container, props) {
-    const snapshot = 'snapshot' in props ? validSnapshot(props.snapshot) : undefined;
-    if (props.sync === undefined && !snapshot && !props.pinnedDataSource)
+    if (props.sync === undefined && props.snapshot === undefined)
       return placeholder.mount(container, props);
     const stage = container.appendChild(document.createElement('div'));
     stage.className = 'slides-editor';
     const root = createRoot(stage);
-    const update = (next: LiveEditorProps) =>
+    const update = (next: LiveEditorProps) => {
+      const snapshot = validSnapshot(next.snapshot);
       root.render(
-        snapshot ? (
+        next.snapshot === undefined ? (
+          <ConnectedDeck {...next} />
+        ) : snapshot === undefined ? (
+          <output>The sealed deck is unavailable.</output>
+        ) : (
           <SnapshotDeck
             snapshot={snapshot}
             artifactId={next.artifactId}
-            source={next.pinnedDataSource}
+            source={next.sealedSource}
           />
-        ) : next.pinnedDataSource ? (
-          <PinnedDeck
-            source={next.pinnedDataSource}
-            validate={validSnapshot}
-            render={(deck) => (
-              <SnapshotDeck
-                snapshot={deck}
-                artifactId={next.artifactId}
-                source={next.pinnedDataSource}
-              />
-            )}
-          />
-        ) : (
-          <ConnectedDeck {...next} />
         ),
       );
+    };
     update(props);
     return {
       update,

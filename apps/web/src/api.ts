@@ -79,6 +79,7 @@ export interface PublicLivePayload {
   readonly resolution: FolderShareResolution;
   readonly authority: ViewerAuthority;
   readonly liveType: NonNullable<FolderShareResolution['artifact']['liveType']>;
+  readonly sealed: boolean;
   readonly snapshot?: Readonly<Record<string, unknown>>;
 }
 
@@ -425,6 +426,8 @@ export function viewerSharePreviewUrl(
   if (revisionId !== undefined) url.searchParams.set('revisionId', revisionId);
   if (resolution.action.type === 'content') return `${url.pathname}${url.search}`;
   if (path === undefined || path.length === 0) throw new PublicShareUnavailableError();
+  if (resolution.artifact.kind === 'folder' && resolution.artifact.liveType !== undefined)
+    url.searchParams.set('revisionId', resolution.revision.revisionId);
   url.searchParams.set('path', path);
   return `${url.pathname}${url.search}`;
 }
