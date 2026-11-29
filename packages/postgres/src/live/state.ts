@@ -18,6 +18,9 @@ import {
   writeLive,
 } from './transaction.js';
 
+// A stalled sealer can retain at most 16 additional 10 MiB board snapshots per artifact.
+const MAX_FROZEN_BOARD_SNAPSHOTS = 16;
+
 const settingsColumns = sql`
   artifact_id as "artifactId", live_type as "liveType", edit_mode as "editMode",
   engine_version as "engineVersion", epoch
@@ -165,13 +168,28 @@ export function liveState(database: ShelfPostgresDatabase): LiveStateRepository 
       const { artifactId, epoch, expectedSequence, state } = input;
       return writeLive(database, input, async (transaction) => {
         // Preserve the old board bytes only when an edit would overwrite a frozen boundary.
-        await sql`
+        const frozen = await sql`
           update shelf_live_groups g set frozen_board_state = s.state
           from shelf_live_state s where s.artifact_id = ${artifactId} and s.epoch = ${epoch}
             and s.committed_sequence = ${expectedSequence} and g.artifact_id = s.artifact_id
             and g.epoch = s.epoch and g.through_sequence = s.committed_sequence
             and g.frozen and g.sealed_at is null and g.frozen_board_state is null
+          returning g.group_id
         `.execute(transaction);
+        if (frozen.rows.length > 0) {
+          const backlog = await sql<{ count: number }>`
+            select count(*)::integer as count from shelf_live_groups
+            where artifact_id = ${artifactId} and sealed_at is null and frozen
+              and frozen_board_state is not null
+          `.execute(transaction);
+          if ((backlog.rows[0]?.count ?? 0) > MAX_FROZEN_BOARD_SNAPSHOTS) {
+            throw new ShelfCoreError(
+              'SERVICE_UNAVAILABLE',
+              'The board has too many snapshots waiting to seal. Retry after sealing resumes.',
+              { retryable: true },
+            );
+          }
+        }
         const {
           rows: [row],
         } = await sql<{ sequence: string }>`

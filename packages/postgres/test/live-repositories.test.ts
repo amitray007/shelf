@@ -1004,6 +1004,33 @@ describePostgres('live repositories', () => {
     });
   });
 
+  it('bounds frozen board snapshots and resumes when the oldest seal completes', async () => {
+    const key = await initialize('frozen-board-limit', 'board');
+    const live = lifecycle({
+      async beforeSnapshot() {
+        throw new Error('Seal storage unavailable.');
+      },
+      onError() {},
+    });
+    for (let index = 0; index <= 16; index++) {
+      await live.append(key, index * 15, `actor-${index}`, `state-${index}`, true);
+    }
+
+    await expect(live.append(key, 255, 'next', 'next', true)).rejects.toMatchObject({
+      code: 'SERVICE_UNAVAILABLE',
+      retryable: true,
+    });
+    expect((await repos.readState(key.artifactId))?.state.committedSequence).toBe(17);
+    const oldest = await repos.getFrozenGroup(key.artifactId);
+    if (oldest === undefined) throw new Error('Expected a frozen group.');
+    expect(Buffer.from((await repos.readFrozenBoardState(oldest)) ?? []).toString()).toBe(
+      'state-0',
+    );
+
+    await repos.sealGroup({ ...oldest, sealedAt: live.now(), revisionId: null });
+    await expect(live.append(key, 255, 'next', 'next', true)).resolves.toBe(18);
+  });
+
   it('rejects invalid slot pushes and preserves versions when a declaration is updated', async () => {
     const { artifactId } = await initialize('invalid-slots');
     const slot = { artifactId, slotName: 'metrics' };

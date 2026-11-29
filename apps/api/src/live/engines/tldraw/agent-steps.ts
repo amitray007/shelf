@@ -5,9 +5,9 @@ import {
   type RoomSnapshot,
   type TLSyncStorageTransaction,
 } from '@tldraw/sync-core';
-import { isShape, type TLRecord } from '@tldraw/tlschema';
+import { isShape, type TLRecord, type TLShape } from '@tldraw/tlschema';
 
-import { boardConflict, shapeId, stageOperations } from './operations.js';
+import { boardConflict, createShapeOrder, shapeId, stageOperations } from './operations.js';
 import { canonicalJson } from './snapshot.js';
 
 type Transaction = TLSyncStorageTransaction<TLRecord>;
@@ -52,13 +52,35 @@ export function boardStepOperation(
     : [{ op: 'deleteShapes', shapeIds: [step.deleteShape] }];
 }
 
-function stageBoardAgentStep(tx: Transaction, step: BoardAgentStep) {
+function stageBoardAgentStep(
+  tx: Transaction,
+  step: BoardAgentStep,
+  order: ReturnType<typeof createShapeOrder>,
+  plannedIndex?: TLShape['index'],
+) {
+  const operation = 'operation' in step ? step.operation : undefined;
+  const shape = operation?.op === 'updateShapes' ? operation.shapes[0] : undefined;
+  const reordered =
+    shape !== undefined && ('index' in shape.shape || 'parentId' in shape.shape)
+      ? shapeId(shape.shapeId)
+      : undefined;
+  const created = operation?.op === 'createShapes' ? operation.shapes[0] : undefined;
+  const autoIndexed =
+    operation?.op === 'connect'
+      ? shapeId(operation.connectorId)
+      : created !== undefined && created.shape.index === undefined
+        ? shapeId(created.shapeId)
+        : undefined;
+  let allocatedIndex: TLShape['index'] | undefined;
   const targets = new Map<string, unknown>();
   function observe(id: string): TLRecord | undefined {
     const record = tx.get(id);
     if (id.startsWith('shape:') && !targets.has(id)) {
       // Appending a new sibling changes the chosen index of an agent-created shape.
-      targets.set(id, isShape(record) ? { ...record, index: undefined } : null);
+      targets.set(
+        id,
+        isShape(record) ? (id === reordered ? record : { ...record, index: undefined }) : null,
+      );
     }
     return record;
   }
@@ -68,6 +90,7 @@ function stageBoardAgentStep(tx: Transaction, step: BoardAgentStep) {
       set(id, record) {
         observe(id);
         tx.set(id, record);
+        if (id === autoIndexed && isShape(record)) allocatedIndex = record.index;
       },
       delete(id) {
         observe(id);
@@ -76,18 +99,25 @@ function stageBoardAgentStep(tx: Transaction, step: BoardAgentStep) {
       values: tx.values.bind(tx),
     },
     boardStepOperation(tx, step),
+    { order, ...(plannedIndex === undefined ? {} : { plannedIndex }) },
   );
   if ('deleteShape' in step) observe(shapeId(step.deleteShape));
   const hash = createHash('sha256')
     .update(JSON.stringify(canonicalJson(Object.fromEntries(targets))))
     .digest('hex');
-  return { hash, replay };
+  return { hash, allocatedIndex, replay };
 }
 
 export function planBoardAgentSteps(snapshot: RoomSnapshot, steps: readonly BoardAgentStep[]) {
   const staging = new InMemorySyncStorage<TLRecord>({ snapshot });
-  return staging.transaction((tx) => steps.map((step) => stageBoardAgentStep(tx, step).hash))
-    .result;
+  return staging.transaction((tx) => {
+    const order = createShapeOrder(tx);
+    return steps.map((step) => {
+      const { hash, allocatedIndex } = stageBoardAgentStep(tx, step, order);
+      // Preserve the planned allocation when still free so a later reorder can compare it.
+      return allocatedIndex === undefined ? hash : `${hash}:${allocatedIndex}`;
+    });
+  }).result;
 }
 
 export function stageBoardAgentBatch(
@@ -96,9 +126,16 @@ export function stageBoardAgentBatch(
   plan: readonly string[] | undefined,
 ) {
   return storage.transaction((tx) => {
+    const order = createShapeOrder(tx);
     const replays = steps.map((step, index) => {
-      const { hash, replay } = stageBoardAgentStep(tx, step);
-      if (hash !== plan?.[index]) throw boardConflict('The board target changed during the edit.');
+      const [expected, indexHint] = plan?.[index]?.split(':') ?? [];
+      const { hash, replay } = stageBoardAgentStep(
+        tx,
+        step,
+        order,
+        indexHint as TLShape['index'] | undefined,
+      );
+      if (hash !== expected) throw boardConflict('The board target changed during the edit.');
       return replay;
     });
     return (target: Parameters<ReturnType<typeof stageOperations>>[0]) => {

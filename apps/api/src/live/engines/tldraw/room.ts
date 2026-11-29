@@ -513,7 +513,9 @@ export class BoardRoom {
     const staging = new InMemorySyncStorage<TLRecord>({ snapshot: this.#storage.getSnapshot() });
     try {
       staging.transaction((tx) =>
-        stageOperations(tx, boardStepOperation(tx, step), (position) => cursor.move(position)),
+        stageOperations(tx, boardStepOperation(tx, step), {
+          move: (position) => cursor.move(position),
+        }),
       );
     } catch (error) {
       // The commit path checks and records conflicts against the original plan.

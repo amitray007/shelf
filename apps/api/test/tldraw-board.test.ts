@@ -19,6 +19,7 @@ import {
   migratePostgresToLatest,
 } from '@shelf/postgres';
 import { LocalContentStorage } from '@shelf/storage';
+import { InMemorySyncStorage } from '@tldraw/sync-core';
 import {
   createUserId,
   InstancePresenceRecordType,
@@ -40,8 +41,13 @@ import {
   createBoardEngine,
   emptyBoardSnapshot,
 } from '../src/live/engines/tldraw/index.js';
+import {
+  boardAgentSteps,
+  planBoardAgentSteps,
+  stageBoardAgentBatch,
+} from '../src/live/engines/tldraw/agent-steps.js';
 import { boardSchema, decodeBoardSnapshot } from '../src/live/engines/tldraw/snapshot.js';
-import { stageOperations, validateOperations } from '../src/live/engines/tldraw/operations.js';
+import { validateOperations } from '../src/live/engines/tldraw/operations.js';
 import { checkBoardCrashRecovery } from './fixtures/board-crash-check.js';
 import { connectHeadlessBoardPeer } from './fixtures/board-headless-peer.js';
 
@@ -65,20 +71,12 @@ const page = PageRecordType.create({
   index: 'a2' as never,
 });
 
-it('allocates sibling indexes for 500 shapes with one record scan', () => {
-  const records = new Map<string, TLRecord>([[page.id, page]]);
-  const values = vi.fn(() => records.values());
-  const transaction = {
-    get: (id: string) => records.get(id),
-    set: (id: string, record: TLRecord) => {
-      records.set(id, record);
-    },
-    delete: (id: string) => {
-      records.delete(id);
-    },
-    values,
-  };
-  stageOperations(transaction, [
+it('scans siblings once when planning and staging a 500-shape agent edit', () => {
+  const snapshot = decodeBoardSnapshot(emptyBoardSnapshot());
+  const storage = new InMemorySyncStorage<TLRecord>({ snapshot });
+  const transactionPrototype = storage.transaction((tx) => Object.getPrototypeOf(tx)).result;
+  const scans = vi.spyOn(transactionPrototype, 'values');
+  const steps = boardAgentSteps([
     {
       op: 'createShapes',
       shapes: Array.from({ length: 500 }, (_, index) => ({
@@ -87,13 +85,54 @@ it('allocates sibling indexes for 500 shapes with one record scan', () => {
       })),
     },
   ]);
-  expect(values).toHaveBeenCalledTimes(1);
-  const shapes = [...records.values()].filter((record) => record.typeName === 'shape');
+  try {
+    const plan = planBoardAgentSteps(snapshot, steps);
+    expect(scans).toHaveBeenCalledTimes(1);
+    stageBoardAgentBatch(storage, steps, plan);
+    expect(scans).toHaveBeenCalledTimes(2);
+  } finally {
+    scans.mockRestore();
+  }
+  const shapes = storage
+    .getSnapshot()
+    .documents.map(({ state }) => state)
+    .filter(
+      (record): record is Extract<TLRecord, { typeName: 'shape' }> => record.typeName === 'shape',
+    );
   expect(shapes).toHaveLength(500);
-  expect(shapes.every((shape) => shape.parentId === page.id)).toBe(true);
-  const indexes = shapes.map((shape) => shape.index);
+  const indexById = new Map(shapes.map((shape) => [shape.id, shape.index]));
+  const indexes = Array.from({ length: 500 }, (_, index) => indexById.get(`shape:shape-${index}`));
   expect(indexes).toEqual(indexes.toSorted());
   expect(new Set(indexes).size).toBe(500);
+});
+
+it('rejects a planned layer reorder after the owner changes the same index', () => {
+  const snapshot = decodeBoardSnapshot(emptyBoardSnapshot());
+  const storage = new InMemorySyncStorage<TLRecord>({ snapshot });
+  const create = boardAgentSteps([
+    {
+      op: 'createShapes',
+      shapes: [{ shapeId: 'group', shape: { type: 'group', props: {}, index: 'a1' } }],
+    },
+  ]);
+  stageBoardAgentBatch(storage, create, planBoardAgentSteps(snapshot, create));
+  const reorder = boardAgentSteps([
+    {
+      op: 'updateShapes',
+      shapes: [{ shapeId: 'group', shape: { index: 'a2' } }],
+    },
+  ]);
+  const plan = planBoardAgentSteps(storage.getSnapshot(), reorder);
+  storage.transaction((tx) => {
+    const shape = tx.get('shape:group');
+    if (shape?.typeName !== 'shape') throw new Error('Expected a board shape.');
+    tx.set(shape.id, { ...shape, index: 'a3' as typeof shape.index });
+  });
+
+  expect(() => stageBoardAgentBatch(storage, reorder, plan)).toThrow(
+    expect.objectContaining({ code: 'LIVE_EDIT_CONFLICT' }),
+  );
+  expect(storage.transaction((tx) => tx.get('shape:group')).result).toMatchObject({ index: 'a3' });
 });
 
 it('caps board operation count and shape changes across operations', () => {
