@@ -382,6 +382,7 @@ shelf --version
 `--help` and `--version` write to stdout and exit `0`, but they are **not** JSON. Do not feed them to a JSON parser.
 
 ## Running from this repository
+Run `pnpm check` before you commit.
 
 The published binary is `shelf`, installed with `brew install amitray007/tap/shelf`. Inside this repo, run the built CLI through the workspace script:
 
