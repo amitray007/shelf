@@ -1,3 +1,5 @@
+import { createHash } from 'node:crypto';
+
 import { type LiveDataOperation, LiveDataOperationSchema } from '@shelf/contracts';
 import type { LiveSlotRepository } from '@shelf/core';
 import {
@@ -49,7 +51,7 @@ export async function validateDataTile(
   }
 }
 
-export function planDataOperations(operations: readonly unknown[]): YjsAgentStep[] {
+export function parseDataOperations(operations: readonly unknown[]): LiveDataOperation[] {
   return operations.map((operation) => {
     if (!Check(LiveDataOperationSchema, operation))
       reject('operations', 'contains an unknown data operation');
@@ -59,11 +61,66 @@ export function planDataOperations(operations: readonly unknown[]): YjsAgentStep
     if (edit.op === 'setLayout' && !Object.values(edit.layout).every(validDataPosition)) {
       reject('layout', 'must contain valid grid positions');
     }
-    return {
-      matches: (doc) => edit.op !== 'setLayout' || ids.every((id) => dataMaps(doc).tiles.has(id)),
-      apply: (doc) => applyDataOperation(doc, edit),
-    };
+    return edit;
   });
+}
+
+export function hashDataValue(value: unknown): string {
+  const json = JSON.stringify(value, (_key, item: unknown) => {
+    if (item === null || typeof item !== 'object' || Array.isArray(item)) return item;
+    return Object.fromEntries(
+      Object.entries(item).sort(([a], [b]) => (a < b ? -1 : Number(a > b))),
+    );
+  });
+  return createHash('sha256').update(json).digest('hex');
+}
+
+function expectedTarget(document: Y.Doc, edit: LiveDataOperation): string {
+  const { tiles, layout } = dataMaps(document);
+  switch (edit.op) {
+    case 'upsertTile':
+      return hashDataValue([tiles.get(edit.tileId)]);
+    case 'deleteTile':
+      return hashDataValue([tiles.get(edit.tileId), layout.get(edit.tileId)]);
+    case 'setLayout':
+      return hashDataValue(
+        Object.keys(edit.layout)
+          .sort()
+          .map((id) => [tiles.has(id), layout.get(id)]),
+      );
+    default:
+      throw new TypeError('Unknown dashboard operation.');
+  }
+}
+
+export async function prepareDataPlan(
+  document: Y.Doc,
+  operations: readonly LiveDataOperation[],
+  artifactId: string,
+  repository: SlotReader,
+): Promise<string[]> {
+  const plan: string[] = [];
+  for (const edit of operations) {
+    if (edit.op === 'upsertTile') await validateDataTile(edit.tile, artifactId, repository);
+    if (
+      edit.op === 'setLayout' &&
+      !Object.keys(edit.layout).every((id) => dataMaps(document).tiles.has(id))
+    )
+      reject('layout', 'must reference existing tiles');
+    plan.push(expectedTarget(document, edit));
+    applyDataOperation(document, edit);
+  }
+  return plan;
+}
+
+export function dataEditSteps(
+  operations: readonly LiveDataOperation[],
+  plan: readonly string[],
+): YjsAgentStep[] {
+  return operations.map((edit, index) => ({
+    matches: (document) => expectedTarget(document, edit) === plan[index],
+    apply: (document) => applyDataOperation(document, edit),
+  }));
 }
 
 type RunAgentSession = (
@@ -73,9 +130,10 @@ type RunAgentSession = (
 export function runDataOperations(
   runAgentSession: RunAgentSession,
   input: Omit<YjsAgentSessionInput, 'steps'>,
-  operations: readonly unknown[],
+  operations: readonly LiveDataOperation[],
+  plan: readonly string[],
 ) {
-  return runAgentSession({ ...input, steps: planDataOperations(operations) });
+  return runAgentSession({ ...input, steps: dataEditSteps(operations, plan) });
 }
 
 export async function validateDataUpdate(

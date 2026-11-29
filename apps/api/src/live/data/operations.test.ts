@@ -2,7 +2,13 @@ import { describe, expect, it } from 'vitest';
 import * as Y from 'yjs';
 import { dataMaps, applyDataOperation } from '@shelf/core/live/data';
 
-import { planDataOperations, validateDataTile, validateDataUpdate } from './operations.js';
+import {
+  dataEditSteps,
+  parseDataOperations,
+  prepareDataPlan,
+  validateDataTile,
+  validateDataUpdate,
+} from './operations.js';
 
 const schema = { properties: { quarter: { type: 'string' }, total: { type: 'number' } } };
 const repository = {
@@ -68,9 +74,7 @@ describe('live dashboard model', () => {
     const first = new Y.Doc();
     const second = new Y.Doc();
     for (const tileId of ['profit', 'sales']) {
-      const [step] = planDataOperations([{ op: 'upsertTile', tileId, tile: chart }]);
-      expect(step?.matches(first)).toBe(true);
-      step?.apply(first);
+      applyDataOperation(first, { op: 'upsertTile', tileId, tile: chart });
     }
     Y.applyUpdate(second, Y.encodeStateAsUpdate(first));
     const profit = { x: 6, y: 1, w: 3, h: 6 };
@@ -81,5 +85,34 @@ describe('live dashboard model', () => {
     expect(dataMaps(first).layout.toJSON()).toEqual({ profit, sales });
     first.destroy();
     second.destroy();
+  });
+
+  it('rejects a changed target after planning while accepting unrelated tile edits', async () => {
+    const planned = new Y.Doc();
+    const current = new Y.Doc();
+    const edits = parseDataOperations([
+      { op: 'upsertTile', tileId: 'profit', tile: chart },
+      { op: 'deleteTile', tileId: 'profit' },
+    ]);
+    try {
+      const steps = dataEditSteps(
+        edits,
+        await prepareDataPlan(planned, edits, 'artifact', repository),
+      );
+      const [upsert, remove] = steps;
+      applyDataOperation(current, { op: 'upsertTile', tileId: 'sales', tile: chart });
+      expect(upsert?.matches(current)).toBe(true);
+      upsert?.apply(current);
+      expect(remove?.matches(current)).toBe(true);
+      applyDataOperation(current, {
+        op: 'upsertTile',
+        tileId: 'profit',
+        tile: { ...chart, title: 'Updated by collaborator' },
+      });
+      expect(remove?.matches(current)).toBe(false);
+    } finally {
+      planned.destroy();
+      current.destroy();
+    }
   });
 });

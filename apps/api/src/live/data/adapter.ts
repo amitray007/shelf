@@ -1,22 +1,30 @@
-import { createHash } from 'node:crypto';
-
 import type {
   LiveContentQuery,
   LiveContentResult,
   LiveEditRequest,
   LiveEditResult,
 } from '@shelf/contracts';
-import { type LiveRepositories, type LiveSettings, ShelfCoreError } from '@shelf/core';
+import {
+  type LiveEditOperation,
+  type LiveRepositories,
+  type LiveSettings,
+  ShelfCoreError,
+} from '@shelf/core';
 import { readDataDashboard } from '@shelf/core/live/data';
 import { replayYjsState } from '@shelf/core/live/yjs';
 import { Doc } from 'yjs';
 
 import type { YjsAgentSessionInput } from '../engines/yjs/agent.js';
-import { runDataOperations } from './operations.js';
+import {
+  hashDataValue,
+  parseDataOperations,
+  prepareDataPlan,
+  runDataOperations,
+} from './operations.js';
 import { invalidSlot } from '../slots.js';
 
 interface DataAdapterOptions {
-  repositories: Pick<LiveRepositories, 'readState'>;
+  repositories: Pick<LiveRepositories, 'readState' | 'transaction'>;
   runAgentSession: Parameters<typeof runDataOperations>[0];
   origin: string;
   loopbackUrl(): string;
@@ -30,32 +38,53 @@ interface DataEditContext {
   mintTicket(): Promise<string>;
 }
 
-function sortedKeys(_key: string, value: unknown): unknown {
-  if (value === null || typeof value !== 'object' || Array.isArray(value)) return value;
-  return Object.fromEntries(Object.entries(value).sort(([a], [b]) => (a < b ? -1 : Number(a > b))));
+async function withDataDocument<T>(
+  repository: Pick<LiveRepositories, 'readState'>,
+  { artifactId, epoch }: LiveSettings,
+  read: (document: Doc) => T | Promise<T>,
+): Promise<T> {
+  const stored = await repository.readState(artifactId);
+  if (stored === undefined || stored.state.epoch !== epoch) {
+    throw new ShelfCoreError('LIVE_EDIT_CONFLICT', 'The dashboard epoch changed.', {
+      retryable: false,
+    });
+  }
+  const document = new Doc();
+  try {
+    replayYjsState(document, stored);
+    return await read(document);
+  } finally {
+    document.destroy();
+  }
+}
+
+function dataEditResult(
+  artifactId: string,
+  epoch: number,
+  result: LiveEditOperation,
+): LiveEditResult {
+  return {
+    apiVersion: 'v1',
+    artifactId,
+    epoch,
+    committedSequence:
+      'committedSequence' in result && typeof result.committedSequence === 'number'
+        ? result.committedSequence
+        : 0,
+    committedProgress: result.committedProgress,
+  };
 }
 
 export function createDataAdapter(options: DataAdapterOptions) {
   return {
     async read(
-      { artifactId, epoch }: LiveSettings,
+      settings: LiveSettings,
       format: NonNullable<LiveContentQuery['format']>,
     ): Promise<LiveContentResult> {
       if (format !== 'json')
         throw invalidSlot('Dashboards support JSON content.', 'format', 'must be json');
-      const stored = await options.repositories.readState(artifactId);
-      if (stored === undefined || stored.state.epoch !== epoch) {
-        throw new ShelfCoreError('LIVE_EDIT_CONFLICT', 'The dashboard epoch changed.', {
-          retryable: false,
-        });
-      }
-      const document = new Doc();
-      try {
-        replayYjsState(document, stored);
-        return { apiVersion: 'v1', artifactId, format, content: readDataDashboard(document) };
-      } finally {
-        document.destroy();
-      }
+      const content = await withDataDocument(options.repositories, settings, readDataDashboard);
+      return { apiVersion: 'v1', artifactId: settings.artifactId, format, content };
     },
     async edit(context: DataEditContext, request: LiveEditRequest): Promise<LiveEditResult> {
       if (request.liveType !== 'data' || request.idempotencyKey === undefined) {
@@ -66,16 +95,37 @@ export function createDataAdapter(options: DataAdapterOptions) {
         );
       }
       const { artifactId, epoch } = context.settings;
-      const { operations, idempotencyKey, status = '' } = request;
-      const requestHash = createHash('sha256')
-        .update(JSON.stringify({ operations, status }, sortedKeys))
-        .digest('hex');
+      const { idempotencyKey, status = '' } = request;
+      const operations = parseDataOperations(request.operations);
+      const requestHash = hashDataValue({ operations, status });
+      const key = { artifactId, epoch, actorId: context.actorId, idempotencyKey, requestHash };
+      const previous = await options.repositories.transaction(artifactId, (repository) => {
+        const preparation = {
+          ...key,
+          preparePlan: () =>
+            withDataDocument(repository, context.settings, (document) =>
+              prepareDataPlan(document, operations, artifactId, repository),
+            ),
+        };
+        return repository.beginOperation(preparation);
+      });
+      if (previous.status === 'complete') return dataEditResult(artifactId, epoch, previous);
+      if (
+        previous.status === 'conflict' ||
+        !('plan' in previous) ||
+        !Array.isArray(previous.plan)
+      ) {
+        throw new ShelfCoreError(
+          'LIVE_EDIT_CONFLICT',
+          'A dashboard tile changed during the edit.',
+          {
+            retryable: false,
+            committedProgress: previous.committedProgress,
+          },
+        );
+      }
       const input: Omit<YjsAgentSessionInput, 'steps'> = {
-        artifactId,
-        epoch,
-        actorId: context.actorId,
-        idempotencyKey,
-        requestHash,
+        ...key,
         name: await context.actorName(),
         status,
         signal: context.signal,
@@ -83,17 +133,13 @@ export function createDataAdapter(options: DataAdapterOptions) {
         loopbackUrl: options.loopbackUrl(),
         mintTicket: context.mintTicket,
       };
-      const result = await runDataOperations(options.runAgentSession, input, operations);
-      return {
-        apiVersion: 'v1',
-        artifactId,
-        epoch,
-        committedSequence:
-          'committedSequence' in result && typeof result.committedSequence === 'number'
-            ? result.committedSequence
-            : 0,
-        committedProgress: result.committedProgress,
-      };
+      const result = await runDataOperations(
+        options.runAgentSession,
+        input,
+        operations,
+        previous.plan,
+      );
+      return dataEditResult(artifactId, epoch, result);
     },
   };
 }
