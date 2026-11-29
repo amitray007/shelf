@@ -94,7 +94,10 @@ async function fetchStreamingRows(url: string, rows: object[]) {
       })();
     });
   try {
-    const response = await fetch(url, { signal: AbortSignal.timeout(3_000) });
+    const response = await fetch(url, {
+      headers: { 'accept-encoding': 'identity' },
+      signal: AbortSignal.timeout(3_000),
+    });
     await vi.waitFor(() => expect(paused).toBe(true));
     return response;
   } finally {
