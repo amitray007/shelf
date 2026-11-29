@@ -210,6 +210,19 @@ describePostgres('Yjs gateway with committed PostgreSQL state', () => {
     },
   );
 
+  it('rejects an undefined dashboard tile value in a raw Yjs update', async () => {
+    const artifactId = await artifact('data');
+    const client = await connect(await open(), { artifactId });
+    const doc = new Y.Doc();
+    try {
+      doc.getMap('tiles').set('missing', undefined);
+      expect(await sendRawWrite(client, messageYjsUpdate, Y.encodeStateAsUpdate(doc))).toBe(-1);
+      expect((await repos.readState(artifactId))?.state.committedSequence).toBe(0);
+    } finally {
+      doc.destroy();
+    }
+  });
+
   it.each(['doc', 'slides'] as const)(
     'rejects a disallowed raw Yjs chart in a %s',
     async (type) => {
