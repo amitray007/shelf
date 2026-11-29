@@ -85,8 +85,23 @@ export function vegaLiteConfig({ colors, typography }: ShelfDesignTokens) {
       titleFont: typography.primaryFont,
       titleFontSize: typography.bodySize,
     },
-    legend: { labelColor: colors.muted, titleColor: colors.text },
-    title: { color: colors.text, fontSize: typography.titleSize },
+    axisX: { labelAngle: 0, labelOverlap: 'greedy' as const },
+    legend: {
+      labelColor: colors.muted,
+      labelFont: typography.primaryFont,
+      labelFontSize: typography.metaSize,
+      titleColor: colors.text,
+      titleFont: typography.primaryFont,
+      titleFontSize: typography.bodySize,
+    },
+    title: {
+      color: colors.text,
+      font: typography.primaryFont,
+      fontSize: typography.titleSize,
+      subtitleColor: colors.muted,
+      subtitleFont: typography.primaryFont,
+      subtitleFontSize: typography.metaSize,
+    },
   };
 }
 

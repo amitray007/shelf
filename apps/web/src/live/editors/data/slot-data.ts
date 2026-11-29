@@ -27,7 +27,20 @@ export function slotPath(source: LiveSyncSource, artifactId: string, slot: strin
   return `${base}/slots/${encodeURIComponent(slot)}`;
 }
 
-export type SlotState = { state: 'ready'; data: SlotData } | { state: 'error'; message: string };
+export type SlotState =
+  | { state: 'ready'; data: SlotData; previous?: SlotData }
+  | { state: 'error'; message: string };
+
+function keepPrevious(next: SlotState, current: SlotState | undefined): SlotState {
+  if (next.state !== 'ready' || current?.state !== 'ready' || next.data.version === null) {
+    return next;
+  }
+  if (next.data.version === current.data.version && current.previous !== undefined) {
+    return { ...next, previous: current.previous };
+  }
+  if (next.data.version - 1 === current.data.version) return { ...next, previous: current.data };
+  return next;
+}
 
 async function fetchSlot(path: string, signal: AbortSignal): Promise<SlotState> {
   const response = await fetch(path, { credentials: 'same-origin', cache: 'no-store', signal });
@@ -50,10 +63,10 @@ export function useSlots(
   useEffect(() => {
     const active = new Map<string, AbortController>();
     const routes = new Map<string, string>(JSON.parse(paths) as [string, string][]);
-    async function read(name: string, path: string) {
-      active.get(name)?.abort();
+    async function read(path: string) {
+      active.get(path)?.abort();
       const controller = new AbortController();
-      active.set(name, controller);
+      active.set(path, controller);
       const { signal } = controller;
       let next: SlotState;
       try {
@@ -65,21 +78,25 @@ export function useSlots(
         };
       }
       if (signal.aborted) return;
-      active.delete(name);
-      setSlots((current) => new Map(current).set(name, next));
+      active.delete(path);
+      setSlots((current) => new Map(current).set(path, keepPrevious(next, current.get(path))));
     }
     function stateless({ payload }: { payload: string }) {
       const name = /^slot: ([A-Za-z0-9][A-Za-z0-9_-]{0,127}) v[1-9][0-9]*$/u.exec(payload)?.[1];
       if (name === undefined) return;
       const path = routes.get(name);
-      if (path !== undefined) void read(name, path);
+      if (path !== undefined) void read(path);
     }
     provider?.on('stateless', stateless);
-    for (const [name, path] of routes) void read(name, path);
+    setSlots((current) => {
+      const pathsInUse = new Set(routes.values());
+      return new Map([...current].filter(([path]) => pathsInUse.has(path)));
+    });
+    for (const path of routes.values()) void read(path);
     return () => {
       provider?.off('stateless', stateless);
       for (const controller of active.values()) controller.abort();
     };
   }, [paths, provider]);
-  return slots;
+  return new Map(names.map((name) => [name, slots.get(slotPath(source, artifactId, name))]));
 }

@@ -4,6 +4,7 @@ import { tmpdir } from 'node:os';
 import { join, resolve } from 'node:path';
 import { promisify } from 'node:util';
 import { expect, type Page, test } from '@playwright/test';
+import axe from 'axe-core';
 
 const exec = promisify(execFile);
 const cwd = resolve(import.meta.dirname, '../../../../../../..');
@@ -23,15 +24,40 @@ const revenue = {
   },
 };
 
-async function addTile(page: Page, type: string, title: string) {
+async function expectChartFits(page: Page) {
+  const chart = page.locator('.data-chart');
+  const svg = chart.locator('svg');
+  await expect(svg).toBeVisible();
+  await expect
+    .poll(() => svg.evaluate((plot) => {
+      const stage = plot.parentElement;
+      return stage !== null &&
+        Math.abs(stage.clientWidth - Number(plot.getAttribute('width'))) <= 1 &&
+        Math.abs(stage.clientHeight - Number(plot.getAttribute('height'))) <= 1;
+    }))
+    .toBe(true);
+  await expect(svg.locator('text').first()).toHaveAttribute('font-family', /Geist Variable/u);
+}
+
+async function addKpi(page: Page, title: string, aggregate: 'latest' | 'count') {
   await page.getByRole('button', { name: 'Add tile' }).click();
   await page.getByLabel('Tile title').fill(title);
-  await page.getByLabel('Tile type').selectOption(type);
+  await page.getByLabel('Tile type').selectOption('kpi');
+  await page.getByLabel('Tile settings').fill(JSON.stringify({ field: 'value', aggregate }));
   await page.getByLabel('Slot name').fill('revenue');
   await expect(page.getByText(/Slot fields:/u)).toBeVisible();
   await page.getByRole('button', { name: 'Save tile' }).click();
   await expect(page.getByRole('heading', { name: title })).toBeVisible();
   await expect(page.getByLabel('Connection and save status')).toHaveText('Saved');
+}
+
+function revenueRows(label: string, value: unknown) {
+  return [
+    { label: 'October', value: 22 },
+    { label: 'November', value: 35 },
+    { label: 'December', value: 58 },
+    { label, value },
+  ];
 }
 
 test('push redraws Latest, sealed pin survives eviction, invalid push keeps the last good data', async ({
@@ -67,7 +93,7 @@ test('push redraws Latest, sealed pin survives eviction, invalid push keeps the 
     });
   }
   async function push(label: string, value: unknown) {
-    await writeFile(rows, JSON.stringify([{ label, value }]));
+    await writeFile(rows, JSON.stringify(revenueRows(label, value)));
     return exec(
       process.execPath,
       [
@@ -108,11 +134,12 @@ test('push redraws Latest, sealed pin survives eviction, invalid push keeps the 
     return result.share?.publicCode ?? result.publicCode;
   }
   try {
+    await page.setViewportSize({ width: 1440, height: 900 });
     await push('January', 43);
     expect((await request.get(slot)).status()).toBe(401);
     expect(await (await request.get(`${slot}?version=1`, { headers })).json()).toMatchObject({
       version: 1,
-      rows: [{ label: 'January', value: 43 }],
+      rows: revenueRows('January', 43),
     });
     const signedIn = await page.request.post('/api/auth/sign-in/email', {
       headers: { origin },
@@ -121,10 +148,14 @@ test('push redraws Latest, sealed pin survives eviction, invalid push keeps the 
     expect(signedIn.ok(), await signedIn.text()).toBe(true);
     const owner = await page.goto(`/app/w/workspace-main/artifacts/${artifactId}/live`);
     expect(owner?.headers()['content-security-policy']).not.toContain('unsafe-eval');
+    await expect(page.getByText('No tiles yet')).toBeVisible();
+    await expect(page.getByText(/shelf live push/u)).toBeVisible();
     await exec(process.execPath, ['apps/cli/test/live-data-mcp-roundtrip.mjs', artifactId], {
       cwd,
     });
     await expect(page.getByRole('heading', { name: 'Revenue by month' })).toBeVisible();
+    await expectChartFits(page);
+    const originalHeight = (await page.locator('.data-chart').boundingBox())?.height ?? 0;
     const position = { x: 0, y: 0, w: 6, h: 5 };
     await writeFile(
       operations,
@@ -138,12 +169,27 @@ test('push redraws Latest, sealed pin survives eviction, invalid push keeps the 
       );
     const edited = await cli('edit', ['--type', 'data', '--ops', operations]);
     expect(JSON.parse(edited.stdout)).toMatchObject({ committedProgress: 1 });
+    await expect.poll(async () =>
+      (await page.locator('.data-chart').boundingBox())?.height ?? originalHeight
+    ).toBeLessThan(originalHeight);
+    await expectChartFits(page);
     const read = await cli('read', ['--format', 'json']);
     expect(JSON.parse(read.stdout)).toMatchObject({
       content: { layout: { 'revenue-chart': position } },
     });
-    await addTile(page, 'kpi', 'Latest revenue');
-    await expect(page.locator('.data-kpi')).toHaveText('43');
+    await addKpi(page, 'Latest revenue', 'latest');
+    await addKpi(page, 'Data points', 'count');
+    const metric = (tab: Page) =>
+      tab.getByRole('region', { name: 'Latest revenue' });
+    await expect(metric(page).locator('.data-kpi')).toHaveText('43');
+    const dashboard = JSON.parse((await cli('read', ['--format', 'json'])).stdout).content;
+    expect(Object.values(dashboard.layout)).toEqual(
+      expect.arrayContaining([
+        position,
+        { x: 6, y: 0, w: 3, h: 4 },
+        { x: 9, y: 0, w: 3, h: 4 },
+      ]),
+    );
     const checkpoint = await request.post(`/api/v1/live/artifacts/${artifactId}/checkpoint`, {
       headers,
     });
@@ -163,6 +209,7 @@ test('push redraws Latest, sealed pin survives eviction, invalid push keeps the 
     const chartLabel = (tab: Page, label: string) =>
       tab.locator('.data-chart svg text').filter({ hasText: label });
     await expect(chartLabel(latest, 'January')).toBeVisible();
+    await expectChartFits(latest);
     await expect(chartLabel(pinned, 'January')).toBeVisible();
     await expect(latest.getByRole('button', { name: 'Add tile' })).toHaveCount(0);
     const start = performance.now();
@@ -171,25 +218,70 @@ test('push redraws Latest, sealed pin survives eviction, invalid push keeps the 
     const redrawMs = Math.round(performance.now() - start);
     process.stdout.write(`${testInfo.project.name} CLI push to chart redraw: ${redrawMs} ms\n`);
     expect(redrawMs).toBeLessThan(2000);
-    await expect(latest.locator('.data-kpi')).toHaveText('72');
+    await expect(metric(latest).locator('.data-kpi')).toHaveText('72');
+    await expect(metric(latest).getByText('+29 vs. previous update')).toBeVisible();
     expect((await request.get(`${slot}?version=1`, { headers })).ok()).toBe(false);
     expect(await (await request.get(pinnedPath)).json()).toMatchObject({
       version: 1,
-      rows: [{ label: 'January', value: 43 }],
+      rows: revenueRows('January', 43),
     });
     await expect(chartLabel(pinned, 'January')).toBeVisible();
-    await expect(pinned.locator('.data-kpi')).toHaveText('43');
+    await expect(metric(pinned).locator('.data-kpi')).toHaveText('43');
     await expect(push('March', 'wrong')).rejects.toMatchObject({
       code: 5,
       stderr: expect.stringContaining('INVALID_REQUEST'),
     });
     await expect(chartLabel(latest, 'February')).toBeVisible();
     expect(pinnedSockets).toEqual([]);
-    expect(browserErrors).toEqual([]);
     await mkdir(reportDir, { recursive: true });
+    await expectChartFits(page);
+    const edit = page.getByRole('button', { name: 'Edit Revenue by month' });
+    await page.mouse.move(0, 0);
+    await expect(edit.locator('..')).toHaveCSS('opacity', '0');
+    await page.getByRole('heading', { name: 'Revenue by month' }).hover();
+    await expect(edit.locator('..')).toHaveCSS('opacity', '1');
+    await page.mouse.move(0, 0);
+    await edit.focus();
+    await expect(edit.locator('..')).toHaveCSS('opacity', '1');
     await page.screenshot({ path: join(reportDir, `${testInfo.project.name}-owner.png`) });
+    await page.evaluate(axe.source);
+    const { violations } = await page.evaluate(() => axe.run('.data-dashboard'));
+    expect(violations.filter(({ impact }) => impact === 'critical' || impact === 'serious')).toEqual([]);
+    const latestChart = latest.locator('.data-chart');
+    const initialWidth = (await latestChart.boundingBox())?.width ?? 0;
+    await latest.setViewportSize({ width: 1440, height: 900 });
+    await expect
+      .poll(async () => (await latestChart.boundingBox())?.width ?? 0)
+      .toBeGreaterThan(initialWidth);
+    await expectChartFits(latest);
     await latest.screenshot({ path: join(reportDir, `${testInfo.project.name}-latest.png`) });
+    await latest.setViewportSize({ width: 768, height: 1024 });
+    await expectChartFits(latest);
+    await expect(latest.locator('.data-grid-stack')).toBeVisible();
     await pinned.screenshot({ path: join(reportDir, `${testInfo.project.name}-pinned.png`) });
+    const phone = await browser.newContext({
+      storageState: await page.context().storageState(),
+      viewport: { width: 390, height: 844 },
+      hasTouch: true,
+    });
+    try {
+      const tab = await phone.newPage();
+      await tab.goto(`${origin}/app/w/workspace-main/artifacts/${artifactId}/live`);
+      await expectChartFits(tab);
+      await expect(tab.getByRole('button', { name: 'Edit Revenue by month' }).locator('..'))
+        .toHaveCSS('opacity', '1');
+      await tab.screenshot({ path: join(reportDir, `${testInfo.project.name}-phone.png`) });
+      await tab.setViewportSize({ width: 320, height: 800 });
+      await expectChartFits(tab);
+      expect(
+        await tab.locator('.data-dashboard').evaluate((dashboard) =>
+          dashboard.clientWidth <= 320 && dashboard.scrollWidth === dashboard.clientWidth
+        ),
+      ).toBe(true);
+    } finally {
+      await phone.close();
+    }
+    expect(browserErrors).toEqual([]);
   } finally {
     await guest.close();
     await rm(temp, { recursive: true, force: true });
