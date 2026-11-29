@@ -485,14 +485,13 @@ function registerEngineRoutes(
   app.get<ContentRequest>(
     `${base}/:id/content`,
     {
-      onSend: async (request, reply, body: unknown) => {
+      preSerialization: async (request, reply, body: unknown) => {
         const format = request.query.format ?? 'json';
-        if (
-          reply.statusCode === 200 &&
-          format !== 'tldr' &&
-          typeof body === 'string' &&
-          Buffer.byteLength(body) > LIVE_CONTENT_RESPONSE_BYTES[format]
-        ) {
+        if (reply.statusCode !== 200 || format === 'tldr') return body;
+        // Check the bytes a client decodes, before onSend can compress the response.
+        const serialize = reply.getSerializationFunction('200') ?? JSON.stringify;
+        const encoded = serialize(body as Record<string, unknown>);
+        if (Buffer.byteLength(encoded) > LIVE_CONTENT_RESPONSE_BYTES[format]) {
           throw new ShelfCoreError(
             'LIVE_STATE_TOO_LARGE',
             'The live content response exceeds its size limit.',
@@ -501,6 +500,7 @@ function registerEngineRoutes(
             },
           );
         }
+        void reply.serializer(() => encoded);
         return body;
       },
       schema: {

@@ -44,7 +44,7 @@ export const LIVE_XLSX_IMPORT_BYTES = 10 * 1024 * 1024;
 const xlsxBase64Length = 4 * Math.ceil(LIVE_XLSX_IMPORT_BYTES / 3);
 export const LIVE_CREATE_BODY_BYTES = xlsxBase64Length + 1024 * 1024;
 
-/** Success response limits for the JSON envelope, measured on the wire. */
+/** Success response limits for the uncompressed JSON envelope. */
 export const LIVE_CONTENT_RESPONSE_BYTES = {
   json: 96 * 1024 * 1024,
   markdown: 64 * 1024 * 1024,

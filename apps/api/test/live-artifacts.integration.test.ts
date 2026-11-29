@@ -2,7 +2,9 @@ import { randomBytes } from 'node:crypto';
 import { mkdtemp, rm } from 'node:fs/promises';
 import { tmpdir } from 'node:os';
 import { join } from 'node:path';
+import { gunzipSync } from 'node:zlib';
 
+import { LIVE_CONTENT_RESPONSE_BYTES } from '@shelf/contracts';
 import { AuthorizationDeniedError, createOpaqueId } from '@shelf/core';
 import {
   createPostgresDatabase,
@@ -16,6 +18,7 @@ import { afterAll, beforeAll, describe, expect, it } from 'vitest';
 
 // XLSX imports run the compiled sheet worker in a Node worker thread.
 import { createShelfApp } from '../dist/app.js';
+import { createLiveContentRegistry } from '../dist/live/content/registry.js';
 
 const adminUrl = process.env.SHELF_TEST_POSTGRES_URL;
 const suite = adminUrl === undefined ? describe.skip : describe;
@@ -82,6 +85,7 @@ suite('live artifact HTTP routes with PostgreSQL', () => {
   let app: FastifyInstance;
   let sheetsApp: FastifyInstance;
   let created = false;
+  let markdown = '';
 
   beforeAll(async () => {
     await admin.query(`create database ${name}`);
@@ -113,6 +117,20 @@ suite('live artifact HTTP routes with PostgreSQL', () => {
       .execute();
     stagingRoot = await mkdtemp(join(tmpdir(), 'shelf-live-http-'));
     const revisionRepository = new PostgresRevisionRepository(database);
+    const content = createLiveContentRegistry();
+    content.register('doc', {
+      async read(settings) {
+        return {
+          apiVersion: 'v1',
+          artifactId: settings.artifactId,
+          format: 'markdown',
+          content: markdown,
+        };
+      },
+      async edit() {
+        throw new Error('Unexpected document edit.');
+      },
+    });
     function makeApp(sheetsEnabled: boolean) {
       return createShelfApp({
         stagingRoot,
@@ -141,7 +159,12 @@ suite('live artifact HTTP routes with PostgreSQL', () => {
             if (!allowed) throw new AuthorizationDeniedError();
           },
         },
-        liveArtifacts: { persistence: artifacts, sheetsEnabled, boardEnabled: sheetsEnabled },
+        liveArtifacts: {
+          persistence: artifacts,
+          content,
+          sheetsEnabled,
+          boardEnabled: sheetsEnabled,
+        },
       });
     }
     app = await makeApp(false);
@@ -172,6 +195,33 @@ suite('live artifact HTTP routes with PostgreSQL', () => {
     expect(response.statusCode).toBe(201);
     return response.json<{ artifactId: string }>().artifactId;
   }
+
+  it('applies the response budget to decoded JSON when the client accepts gzip', async () => {
+    const artifactId = await create({ liveType: 'doc' });
+    const limit = LIVE_CONTENT_RESPONSE_BYTES.markdown;
+    const request = {
+      method: 'GET' as const,
+      url: `${createPath}/${artifactId}/content?format=markdown`,
+      headers: { ...headers('viewer'), 'accept-encoding': 'gzip' },
+    };
+    Object.assign(LIVE_CONTENT_RESPONSE_BYTES, { markdown: 2048 });
+    try {
+      markdown = 'x'.repeat(1200);
+      const allowed = await app.inject(request);
+      expect(allowed.statusCode).toBe(200);
+      expect(allowed.headers['content-encoding']).toBe('gzip');
+      expect(JSON.parse(gunzipSync(allowed.rawPayload).toString())).toMatchObject({
+        content: markdown,
+      });
+
+      markdown = 'x'.repeat(2048);
+      const rejected = await app.inject(request);
+      expect(rejected.statusCode).toBe(413);
+      expect(rejected.json()).toMatchObject({ error: { code: 'LIVE_STATE_TOO_LARGE' } });
+    } finally {
+      Object.assign(LIVE_CONTENT_RESPONSE_BYTES, { markdown: limit });
+    }
+  });
 
   it('authenticates create, validates slots and rolls back a failed initial seal', async () => {
     async function post(payload: Record<string, unknown>, role?: string) {
