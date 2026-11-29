@@ -45,9 +45,11 @@ async function runSheetWorker<T extends SheetWorkResult>(work: SheetWork): Promi
       result.reject(
         new ShelfCoreError(
           reply.code === 'LIVE_STATE_TOO_LARGE' ? reply.code : 'INVALID_REQUEST',
-          work.kind === 'import'
-            ? `Could not import the XLSX workbook. ${reply.error}`
-            : 'The sheet engine rejected the inputs.',
+          reply.code === 'LIVE_STATE_TOO_LARGE'
+            ? reply.error
+            : work.kind === 'import'
+              ? `Could not import the XLSX workbook. ${reply.error}`
+              : 'The sheet engine rejected the inputs.',
           { retryable: false },
         ),
       );

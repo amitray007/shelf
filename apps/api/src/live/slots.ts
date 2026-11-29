@@ -1,10 +1,13 @@
 import { createHash } from 'node:crypto';
+import { isDeepStrictEqual } from 'node:util';
 import { LIVE_LIMITS, type LiveSlotRow, type LiveSlotSetRequest } from '@shelf/contracts';
 import {
   ShelfCoreError,
   type ContentStore,
   type ContentReader,
+  type LiveRepositories,
   type LiveSlotPayload,
+  type LiveSlotRepository,
   type LiveSlotVersion,
   type SealedContent,
 } from '@shelf/core';
@@ -120,7 +123,7 @@ function sortedJson(_key: string, value: unknown): unknown {
   return Object.fromEntries(Object.entries(value).sort(([a], [b]) => (a < b ? -1 : a > b ? 1 : 0)));
 }
 
-export function slotRequestHash(rows: LiveSlotRow[]): string {
+function slotRequestHash(rows: LiveSlotRow[]): string {
   return digest(JSON.stringify(rows, sortedJson));
 }
 
@@ -172,7 +175,105 @@ export async function storeSlotPayload(
   );
   try {
     return await store.seal(staged, { byteCount: bytes.length, contentHash: digest(bytes) });
-  } finally {
-    await store.discard(staged);
+  } catch (error) {
+    await store.discard(staged).catch(() => undefined);
+    throw error;
   }
+}
+
+type SlotPushKey = Omit<Parameters<LiveSlotRepository['findSlotPush']>[0], 'requestHash'>;
+type SlotPushResult = Awaited<ReturnType<LiveSlotRepository['pushSlotVersion']>>;
+
+interface SlotPushDependencies {
+  repositories: LiveRepositories;
+  contentReader: ContentReader;
+  contentStore: ContentStore;
+  writableEpoch(repositories: LiveRepositories): Promise<number>;
+  reportCleanupError(error: unknown): void;
+}
+
+function pushConflict(message: string): never {
+  throw new ShelfCoreError('LIVE_EDIT_CONFLICT', message, { retryable: false });
+}
+
+export async function pushLiveSlot(
+  dependencies: SlotPushDependencies,
+  key: SlotPushKey,
+  rows: LiveSlotRow[],
+  signal: AbortSignal,
+): Promise<SlotPushResult> {
+  const { repositories, contentStore, writableEpoch } = dependencies;
+  const { artifactId } = key;
+  const push = { ...key, requestHash: slotRequestHash(rows) };
+  const plan = await repositories.transaction(artifactId, async (transaction) => {
+    const old = await transaction.findSlotPush(push);
+    if (old !== undefined) return { replay: old };
+    const epoch = await writableEpoch(transaction);
+    const slot = await transaction.getSlot(key);
+    if (slot === undefined)
+      throw invalidSlot('The slot has not been declared.', 'slot', 'is unknown');
+    return { epoch, slot };
+  });
+  if (plan.replay !== undefined) return { version: plan.replay, replayed: true };
+  const { slot, epoch } = plan;
+
+  const enforceRowCap = (count: number) => {
+    if (count > slot.rowCap)
+      throw invalidSlot('The slot row cap was exceeded.', 'rows', 'exceeds the slot row cap');
+  };
+
+  async function attempt() {
+    signal.throwIfAborted();
+    const { previous, combined } =
+      slot.mode === 'append'
+        ? await repositories.withSlotRead(
+            (snapshot) => snapshot.readSlotVersion(key),
+            async (selected) => {
+              enforceRowCap((selected?.rowCount ?? 0) + rows.length);
+              return {
+                previous: selected,
+                combined:
+                  selected === undefined
+                    ? rows
+                    : [...(await readSlotRows(selected, dependencies, signal)), ...rows],
+              };
+            },
+          )
+        : { previous: undefined, combined: rows };
+    enforceRowCap(combined.length);
+    validateSlotRows(slot.schema, combined);
+    const payload = await storeSlotPayload(contentStore, combined, signal);
+    let mayHaveCommitted = false;
+    try {
+      return await repositories.transaction(artifactId, async (transaction) => {
+        const old = await transaction.findSlotPush(push);
+        if (old !== undefined) return { version: old, replayed: true };
+        signal.throwIfAborted();
+        if ((await writableEpoch(transaction)) !== epoch)
+          pushConflict('The live artifact epoch changed.');
+        if (!isDeepStrictEqual(await transaction.getSlot(key), slot))
+          pushConflict('The slot declaration changed. Retry the push.');
+        if (slot.mode === 'append') {
+          const latest = await transaction.readSlotVersion(key);
+          if (latest?.version !== previous?.version) return undefined;
+        }
+        const committed = await transaction.pushSlotVersion({
+          ...push,
+          payload,
+          rowCount: combined.length,
+        });
+        mayHaveCommitted = !committed.replayed;
+        return committed;
+      });
+    } finally {
+      if (!mayHaveCommitted && 'contentId' in payload)
+        await contentStore.deleteSealed?.(payload.contentId).catch(dependencies.reportCleanupError);
+    }
+  }
+
+  for (let retries = 0; retries < 3; retries += 1) {
+    const result = await attempt();
+    if (result !== undefined) return result;
+  }
+  return pushConflict('The slot kept changing. Retry the push.');
 }

@@ -14,6 +14,12 @@ export const LIVE_SNAPSHOT_PAYLOAD_FILE_LIMIT =
 /** Maximum aggregate JSON bytes materialized for sheet bindings or slides export slots. */
 export const LIVE_PROJECTION_BYTES = 32 * 1024 * 1024;
 
+export const LIVE_TREE_LIMITS = { depth: 64, nodes: 100_000 } as const;
+
+/** Total UTF-8 bytes of evaluated cell strings in JSON, including quotes and escapes. */
+export const LIVE_SHEET_RESULT_BYTES = 32 * 1024 * 1024;
+export const LIVE_XLSX_EXPORT_BYTES = 32 * 1024 * 1024;
+
 export const LIVE_EDIT_OPERATION = 'live.edit' as const;
 export const LIVE_PUSH_OPERATION = 'live.push' as const;
 

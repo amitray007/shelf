@@ -1,19 +1,14 @@
 import { ArtifactNotFoundError, type LiveStateRepository } from '@shelf/core';
-import {
-  liveDocExtensions,
-  liveDocField,
-  liveDocSchema,
-  MarkdownManager,
-} from '@shelf/core/live/doc';
+import { liveDocExtensions, MarkdownManager } from '@shelf/core/live/doc';
 import { replayYjsState } from '@shelf/core/live/yjs';
-import { yXmlFragmentToProseMirrorRootNode } from '@tiptap/y-tiptap';
 import * as Y from 'yjs';
+import { readRichText } from './rich-text.js';
 
-export const docSchema = liveDocSchema();
+export { docSchema } from './rich-text.js';
 const markdown = new MarkdownManager({ extensions: liveDocExtensions() });
 
 export function readDoc(document: Y.Doc) {
-  return yXmlFragmentToProseMirrorRootNode(document.getXmlFragment(liveDocField), docSchema);
+  return readRichText(document, 'doc');
 }
 
 export async function withCommittedDocument<T>(

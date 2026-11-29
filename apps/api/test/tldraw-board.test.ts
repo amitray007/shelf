@@ -407,19 +407,20 @@ describePostgres('tldraw board gateway on PostgreSQL', () => {
         decodeBoardSnapshot(committed.state.state).documents.map(({ state }) => state.id),
       ).toContain(page.id);
       await expect(repositories.getOpenGroup(artifactId)).resolves.toBeDefined();
+      const disconnected = Promise.withResolvers<string | null>();
+      const { lastEditorDisconnected } = grouping;
+      const disconnect = vi
+        .spyOn(grouping, 'lastEditorDisconnected')
+        .mockImplementationOnce((input) => {
+          const sealed = lastEditorDisconnected(input);
+          void sealed.then(disconnected.resolve).catch(disconnected.reject);
+          return sealed;
+        });
       editor.socket.close();
-      const firstRevision = await vi.waitFor(async () => {
-        const {
-          rows: [sealed],
-        } = await pg.query<{ latest_revision_id: string | null }>(
-          'select latest_revision_id from shelf_artifacts where artifact_id = $1',
-          [artifactId],
-        );
-        const revisionId = sealed?.latest_revision_id;
-        if (!revisionId) throw new Error('Board revision missing.');
-        expect(revisionId).toMatch(/^rev_/u);
-        return revisionId;
-      });
+      const firstRevision = await disconnected.promise.finally(() => disconnect.mockRestore());
+      if (firstRevision === null) throw new Error('Board revision missing.');
+      expect(firstRevision).toMatch(/^rev_/u);
+      expect(await repositories.readLiveSnapshot(artifactId, firstRevision)).toBeDefined();
       const activeEditor = await open('owner', 'edit');
 
       const op = {

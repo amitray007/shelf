@@ -1,17 +1,27 @@
 import { type ChildProcess, fork } from 'node:child_process';
 import { randomBytes } from 'node:crypto';
 import { once } from 'node:events';
+import { mkdtemp, rm } from 'node:fs/promises';
+import { tmpdir } from 'node:os';
+import { join } from 'node:path';
 import { fileURLToPath } from 'node:url';
 
 import { HocuspocusProviderWebsocket } from '@hocuspocus/provider';
 import { MessageType } from '@hocuspocus/server';
-import { ShelfCoreError } from '@shelf/core';
+import {
+  createLiveInitialSeal,
+  createLiveRestoreService,
+  createLiveSealer,
+  ShelfCoreError,
+} from '@shelf/core';
 import { initializeSheet, sheetCellId, sheetModel } from '@shelf/core/live/sheets';
 import {
   createPostgresDatabase,
   createPostgresLiveRepositories,
   migratePostgresToLatest,
+  PostgresRevisionRepository,
 } from '@shelf/postgres';
+import { LocalContentStorage } from '@shelf/storage';
 import * as decoding from 'lib0/decoding';
 import * as encoding from 'lib0/encoding';
 import { Pool } from 'pg';
@@ -21,10 +31,12 @@ import { encodeAwarenessUpdate } from 'y-protocols/awareness';
 import { messageYjsSyncStep2, messageYjsUpdate } from 'y-protocols/sync';
 import * as Y from 'yjs';
 
+import { createShelfApp } from '../dist/app.js';
 import {
   AuthFirstYjsProvider,
   YJS_EPOCH_CHANGED_CLOSE_CODE,
 } from '../src/live/engines/yjs/provider.js';
+import { yjsSnapshotSource } from '../src/live/snapshot.js';
 import { EMPTY_YJS_UPDATE, frameBytes, readFrame } from '../src/live/engines/yjs/wire.js';
 import { openYjsTestServer } from './fixtures/live-yjs-server.mjs';
 
@@ -159,11 +171,252 @@ describePostgres('Yjs gateway with committed PostgreSQL state', () => {
   async function open(
     hold?: (stage: string) => Promise<void>,
     options?: Parameters<typeof openYjsTestServer>[3],
+    groupUpdates = false,
   ) {
-    const server = await openYjsTestServer(database, hold, false, options);
+    const server = await openYjsTestServer(database, hold, groupUpdates, options);
     cleanup.push(() => server.app.close());
     return server;
   }
+
+  function richTextUpdate(type: 'doc' | 'slides', body: Y.XmlElement) {
+    const doc = new Y.Doc();
+    try {
+      const root = doc.getXmlFragment('default');
+      if (type === 'slides') {
+        const slide = new Y.XmlElement('slide');
+        slide.setAttribute('slideId', randomBytes(8).toString('hex'));
+        slide.insert(0, [body]);
+        root.push([slide]);
+      } else {
+        root.push([body]);
+      }
+      return Y.encodeStateAsUpdate(doc);
+    } finally {
+      doc.destroy();
+    }
+  }
+
+  it.each(['doc', 'slides'] as const)(
+    'rejects a nested %s tree before journaling and accepts a valid edit after reconnect',
+    async (type) => {
+      const artifactId = await artifact(type);
+      const server = await open();
+      const client = await connect(server, { artifactId });
+      let nested = new Y.XmlElement('paragraph');
+      for (let depth = 0; depth < 100; depth += 1) {
+        const parent = new Y.XmlElement('blockquote');
+        parent.insert(0, [nested]);
+        nested = parent;
+      }
+      expect(await sendRawWrite(client, messageYjsUpdate, richTextUpdate(type, nested))).toBe(-1);
+      expect((await repos.readState(artifactId))?.state.committedSequence).toBe(0);
+      const fresh = await connect(server, { artifactId });
+      expect(
+        await sendRawWrite(
+          fresh,
+          messageYjsUpdate,
+          richTextUpdate(type, new Y.XmlElement('paragraph')),
+        ),
+      ).toBe(1);
+      expect((await repos.readState(artifactId))?.state.committedSequence).toBe(1);
+    },
+  );
+
+  it.each(['invalid schema', 'node count'] as const)(
+    'rejects a slides update that exceeds the %s contract',
+    async (kind) => {
+      const artifactId = await artifact('slides');
+      const server = await open();
+      const client = await connect(server, { artifactId });
+      const paragraph = new Y.XmlElement('paragraph');
+      if (kind === 'invalid schema') {
+        paragraph.insert(0, [new Y.XmlElement('paragraph')]);
+      } else {
+        paragraph.setAttribute('id', Array.from({ length: 100_001 }, () => 0) as unknown as string);
+      }
+      expect(
+        await sendRawWrite(client, messageYjsUpdate, richTextUpdate('slides', paragraph)),
+      ).toBe(-1);
+      expect((await repos.readState(artifactId))?.state.committedSequence).toBe(0);
+    },
+  );
+
+  it.each([
+    'slides export',
+    'slot append read',
+    'slot append stage',
+    'restore state read',
+    'restore group stage',
+  ] as const)(
+    'commits a Yjs edit during a slow %s',
+    async (operation) => {
+      const type = operation === 'slides export' ? 'slides' : 'doc';
+      const artifactId = await artifact(type);
+      const root = await mkdtemp(join(tmpdir(), 'shelf-live-io-'));
+      cleanup.push(() => rm(root, { recursive: true, force: true }));
+      const store = new LocalContentStorage({ root });
+      const started = Promise.withResolvers<undefined>();
+      const resume = Promise.withResolvers<undefined>();
+      const slowMethod = operation.endsWith('stage') ? 'stage' : 'read';
+      let armed = false;
+      async function hold(method: 'read' | 'stage') {
+        if (method !== slowMethod || !armed) return;
+        armed = false;
+        started.resolve(undefined);
+        await resume.promise;
+      }
+      const contentStore = {
+        async stage(...args: Parameters<typeof store.stage>) {
+          await hold('stage');
+          return store.stage(...args);
+        },
+        discard: vi.fn(store.discard.bind(store)),
+        seal: store.seal.bind(store),
+        deleteSealed: vi.fn(store.deleteSealed.bind(store)),
+      };
+      const contentReader = {
+        async read(...args: Parameters<typeof store.read>) {
+          await hold('read');
+          return store.read(...args);
+        },
+      };
+      const sealerOptions = { source: yjsSnapshotSource, contentStore, contentReader };
+      const { revisionId } = await createLiveInitialSeal(repos, sealerOptions).sealInitial({
+        artifactId,
+        workspaceId: 'workspace',
+        liveType: type,
+        actorId: 'owner',
+        title: 'I/O fixture',
+        description: 'I/O fixture',
+      });
+      const restoring = operation.startsWith('restore');
+      const gateway = await open(undefined, undefined, restoring);
+      const client = await connect(gateway, { artifactId });
+      const restore = createLiveRestoreService({
+        repositories: repos,
+        sealer: createLiveSealer(sealerOptions),
+        contentReader,
+        now: () => new Date(),
+        onEpochChanged: gateway.engine.epochChanged,
+      });
+      const app = await createShelfApp({
+        authenticator: {
+          async authenticate() {
+            return {
+              installationId: 'installation',
+              actorId: 'owner',
+              authenticationMethod: 'access-credential',
+            };
+          },
+        },
+        authorizer: { authorize: () => Promise.resolve() },
+        contentStore,
+        contentReader,
+        revisionRepository: new PostgresRevisionRepository(database),
+        liveArtifacts: {
+          persistence: {
+            repositories: repos,
+            create() {
+              throw new Error('The I/O fixture creates its artifact before opening HTTP.');
+            },
+          },
+          restore,
+        },
+      });
+      cleanup.push(() => app.close());
+      const member = `/api/v1/live/artifacts/${artifactId}`;
+      const push = (idempotencyKey: string, value: string, padding = '') =>
+        app.inject({
+          method: 'POST',
+          url: `${member}/slots/metrics/versions`,
+          payload: { rows: [{ value, padding }], idempotencyKey },
+        });
+      const freezesSlots = operation === 'restore group stage';
+      if (!restoring || freezesSlots) {
+        await repos.declareSlot({
+          artifactId,
+          slotName: 'metrics',
+          mode: 'append',
+          retainVersions: 1,
+          schema: { type: 'object', properties: { value: { type: 'string' } } },
+        });
+        expect((await push('initial', 'first', 'x'.repeat(270_000))).statusCode).toBe(200);
+      }
+      if (operation === 'slides export' || freezesSlots) {
+        const chart = new Y.XmlElement('chart');
+        chart.setAttribute('slot', 'metrics');
+        chart.setAttribute('spec', {
+          mark: 'bar',
+          encoding: { x: { field: 'value', type: 'nominal' } },
+        } as unknown as string);
+        expect(await sendRawWrite(client, messageYjsUpdate, richTextUpdate(type, chart))).toBe(1);
+      } else if (restoring) {
+        expect(
+          await sendRawWrite(
+            client,
+            messageYjsUpdate,
+            richTextUpdate(type, new Y.XmlElement('paragraph')),
+          ),
+        ).toBe(1);
+      }
+      const sequence = (await repos.readState(artifactId))?.state.committedSequence ?? 0;
+      armed = true;
+      let work;
+      if (operation === 'slides export') {
+        work = app.inject({ method: 'GET', url: `${member}/export?format=html` });
+      } else if (restoring) {
+        work = app.inject({
+          method: 'POST',
+          url: `${member}/restore`,
+          payload: { revisionId, idempotencyKey: 'test-restore' },
+        });
+      } else {
+        work = push('append', 'added while storage was slow');
+      }
+      const response = work.then((result) => result);
+      cleanup.push(() => resume.resolve(undefined));
+      try {
+        await Promise.race([
+          started.promise,
+          response.then((result) => {
+            throw new Error(`The endpoint returned before opening storage: ${result.statusCode}.`);
+          }),
+        ]);
+        expect(
+          await sendRawWrite(
+            client,
+            messageYjsUpdate,
+            richTextUpdate(type, new Y.XmlElement('paragraph')),
+          ),
+        ).toBe(1);
+        expect((await repos.readState(artifactId))?.state.committedSequence).toBe(sequence + 1);
+        if (!restoring || freezesSlots) {
+          expect((await push('concurrent', 'committed first')).json()).toMatchObject({
+            version: 2,
+          });
+          if (freezesSlots)
+            expect((await repos.getFrozenGroup(artifactId))?.frozenSlots).toEqual([
+              { slotName: 'metrics', version: 1 },
+            ]);
+          if (slowMethod === 'read' || freezesSlots)
+            expect(
+              await repos.readSlotVersion({ artifactId, slotName: 'metrics', version: 1 }),
+            ).toBeDefined();
+        }
+      } finally {
+        resume.resolve(undefined);
+      }
+      const result = await response;
+      expect(result.statusCode, result.statusCode === 200 ? undefined : result.body).toBe(200);
+      if (operation === 'slot append read' || operation === 'slot append stage') {
+        expect(result.json()).toMatchObject({ version: 3, rowCount: 3 });
+        expect(contentStore.deleteSealed).toHaveBeenCalledOnce();
+        expect(contentStore.discard).not.toHaveBeenCalled();
+      }
+      if (restoring) expect((await repos.getSettings(artifactId))?.epoch).toBe(2);
+    },
+    12_000,
+  );
 
   async function connect(
     server: Awaited<ReturnType<typeof open>>,
@@ -171,7 +424,11 @@ describePostgres('Yjs gateway with committed PostgreSQL state', () => {
   ) {
     const client = peer(server.url, input.artifactId, server.mint(input));
     cleanup.push(client.close);
-    await vi.waitFor(() => expect(client.provider.synced).toBe(true));
+    await vi.waitFor(() => {
+      expect(client.provider.synced).toBe(true);
+      // The handshake sends a SyncStatus frame that a raw write could mistake for its own.
+      expect(client.provider.hasUnsyncedChanges).toBe(false);
+    });
     return client;
   }
 
@@ -751,22 +1008,33 @@ describePostgres('Yjs gateway with committed PostgreSQL state', () => {
 
   it('reports persisted progress if the commit acknowledgement stalls', async () => {
     const artifactId = await artifact();
+    const committed = Promise.withResolvers<undefined>();
     const release = Promise.withResolvers<undefined>();
+    const commitTimeoutMs = 250;
     const server = await open(
       async (stage) => {
-        if (stage === 'after') await release.promise;
+        if (stage === 'after') {
+          committed.resolve(undefined);
+          await release.promise;
+        }
       },
-      { commitTimeoutMs: 250 },
+      { commitTimeoutMs },
     );
     const input = agentInput(server, artifactId);
+    vi.useFakeTimers({ toFake: ['setTimeout', 'clearTimeout'] });
     try {
-      await expect(server.engine.runAgentSession(input)).rejects.toMatchObject({
+      const operation = server.engine.runAgentSession(input);
+      const rejected = expect(operation).rejects.toMatchObject({
         code: 'SERVICE_UNAVAILABLE',
         retryable: true,
         committedProgress: 2,
       });
+      await Promise.race([committed.promise, rejected]);
+      await vi.advanceTimersByTimeAsync(commitTimeoutMs);
+      await rejected;
     } finally {
       release.resolve(undefined);
+      vi.useRealTimers();
     }
     await expect(server.engine.runAgentSession(input)).resolves.toMatchObject({
       status: 'complete',

@@ -5,38 +5,11 @@ import { slideChartSlots } from '@shelf/core/live/slides';
 import { replayYjsState } from '@shelf/core/live/yjs';
 import * as Y from 'yjs';
 import { readDoc } from './content/doc.js';
+import { projectRichText } from './content/rich-text.js';
+import { liveTreeBudget } from './content/tree.js';
 
 import { createSheetSnapshotSource } from './sheets/content.js';
 import { boardSnapshotSource } from './engines/tldraw/snapshot.js';
-
-function prosemirror(node: Y.XmlElement | Y.XmlText): unknown[] {
-  if (node instanceof Y.XmlText) {
-    return node
-      .toDelta()
-      .map(({ insert, attributes }: { insert: string; attributes?: Record<string, unknown> }) => ({
-        type: 'text',
-        text: insert,
-        ...(attributes === undefined
-          ? {}
-          : {
-              marks: Object.entries(attributes).map(([type, attrs]) => ({ type, attrs })),
-            }),
-      }));
-  }
-  const attrs = node.getAttributes();
-  const content = node
-    .toArray()
-    .flatMap((child) =>
-      child instanceof Y.XmlElement || child instanceof Y.XmlText ? prosemirror(child) : [],
-    );
-  return [
-    {
-      type: node.nodeName,
-      ...(Object.keys(attrs).length > 0 ? { attrs } : {}),
-      ...(content.length > 0 ? { content } : {}),
-    },
-  ];
-}
 
 function canonical(value: unknown): unknown {
   if (Array.isArray(value)) return value.map(canonical);
@@ -48,35 +21,29 @@ function canonical(value: unknown): unknown {
   );
 }
 
-function slidesProjection(doc: Y.Doc) {
-  return {
-    type: 'doc',
-    content: doc
-      .getXmlFragment('default')
-      .toArray()
-      .flatMap((node) =>
-        node instanceof Y.XmlElement || node instanceof Y.XmlText ? prosemirror(node) : [],
-      ),
-  };
+function yjsProjection(doc: Y.Doc, type: LiveSnapshotInput['settings']['liveType']) {
+  if (type === 'slides') return projectRichText(doc, 'slides');
+  if (type === 'data') {
+    const projection = readDataDashboard(doc);
+    liveTreeBudget().json(projection, 0);
+    return projection;
+  }
+  return readDoc(doc).toJSON() as { content?: unknown[] };
 }
 
-function yjsProjection(doc: Y.Doc, type: LiveSnapshotInput['settings']['liveType']) {
-  if (type === 'data') return readDataDashboard(doc);
-  if (type === 'slides') return slidesProjection(doc);
-  if (type === 'doc') return readDoc(doc).toJSON();
-  return doc.toJSON();
+function projectionSlotNames(projection: ReturnType<typeof yjsProjection>) {
+  return new Set(
+    'tiles' in projection
+      ? Object.values(projection.tiles).flatMap((tile) => dataTileSlot(tile) ?? [])
+      : slideChartSlots(projection.content ?? []),
+  );
 }
 
 function yjsSlotNames(doc: Y.Doc, type: LiveSnapshotInput['settings']['liveType']): Set<string> {
+  if (type === 'board') return new Set();
   if (type === 'sheet')
     return new Set([...sheetModel(doc).bindings.values()].map(({ slot }) => slot));
-  if (type === 'data')
-    return new Set(
-      Object.values(readDataDashboard(doc).tiles).flatMap((tile) => dataTileSlot(tile) ?? []),
-    );
-  if (type === 'slides' || type === 'doc')
-    return new Set(slideChartSlots(yjsProjection(doc, type).content ?? []));
-  return new Set();
+  return projectionSlotNames(yjsProjection(doc, type));
 }
 
 export async function committedSlotNames(
@@ -113,7 +80,7 @@ export const yjsSnapshotSource: LiveSnapshotSource = {
       const content = yjsProjection(doc, settings.liveType);
       const slots: { slotName: string; version: number }[] = [];
       if (slotReader !== undefined) {
-        for (const slotName of yjsSlotNames(doc, settings.liveType)) {
+        for (const slotName of projectionSlotNames(content)) {
           const version = await slotReader.readSlotVersion({
             artifactId: settings.artifactId,
             slotName,

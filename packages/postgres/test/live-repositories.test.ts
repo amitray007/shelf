@@ -459,40 +459,20 @@ describePostgres('live repositories', () => {
   });
 
   describe('automatic live retention', () => {
-    const name = `shelf_live_retention_${randomBytes(8).toString('hex')}`;
-    const url = new URL(target);
-    url.pathname = `/${name}`;
-    const retentionDb = createPostgresDatabase({ connectionString: url.href });
-    let retentionDatabaseCreated = false;
-
-    beforeAll(async () => {
-      await admin.query(`create database ${name}`);
-      retentionDatabaseCreated = true;
-      await migratePostgresToLatest(retentionDb);
-    });
-
-    afterAll(async () => {
-      await retentionDb.destroy();
-      if (retentionDatabaseCreated) await admin.query(`drop database ${name}`);
-    });
-
     it('gives live creation, edits, slot pushes and share activity both 30-day windows', async () => {
+      const installationId = 'live-retention-installation';
       await sql`
         insert into shelf_actors (actor_id, installation_id, actor_kind, actor_name, created_at)
-        values ('retention-owner', 'installation', 'service', 'Retention owner', transaction_timestamp())
-      `.execute(retentionDb);
+        values ('retention-owner', ${installationId}, 'service', 'Retention owner', transaction_timestamp())
+      `.execute(database);
       await sql`
         insert into shelf_workspaces (installation_id, workspace_id, created_by_actor_id, created_at)
-        values ('installation', 'retention-workspace', 'retention-owner', transaction_timestamp())
-      `.execute(retentionDb);
+        values (${installationId}, 'retention-workspace', 'retention-owner', transaction_timestamp())
+      `.execute(database);
       const live = lifecycle();
-      const artifacts = createPostgresLiveArtifacts(
-        retentionDb,
-        createPostgresLiveInitialSeal(live),
-      );
-      const revisions = new PostgresRevisionRepository(retentionDb);
-      const shares = new PostgresShareRepository(retentionDb);
-      const retentionRepos = createPostgresLiveRepositories(retentionDb);
+      const artifacts = createPostgresLiveArtifacts(database, createPostgresLiveInitialSeal(live));
+      const revisions = new PostgresRevisionRepository(database);
+      const shares = new PostgresShareRepository(database);
       const artifact = await artifacts.create(
         {
           workspaceId: 'retention-workspace',
@@ -500,12 +480,12 @@ describePostgres('live repositories', () => {
           title: 'Retention',
           description: 'Test',
         },
-        { installationId: 'installation', actorId: 'retention-owner' },
+        { installationId, actorId: 'retention-owner' },
       );
       const { artifactId } = artifact;
       const day = 86_400_000;
       const retention = () =>
-        retentionDb
+        database
           .selectFrom('shelf_artifacts')
           .select(['created_at', 'updated_at', 'auto_trash_at'])
           .where('artifact_id', '=', artifactId)
@@ -514,7 +494,7 @@ describePostgres('live repositories', () => {
         expect((await retention()).auto_trash_at).toEqual(new Date(from.getTime() + 60 * day));
       }
       await expectDeadline((await retention()).created_at);
-      await retentionRepos.append({
+      await repos.append({
         artifactId,
         epoch: 1,
         actorId: 'retention-owner',
@@ -522,8 +502,8 @@ describePostgres('live repositories', () => {
       });
       await expectDeadline((await retention()).updated_at);
       const slot = { artifactId, slotName: 'data', mode: 'replace', schema: {} } as const;
-      await retentionRepos.declareSlot(slot);
-      const { version } = await retentionRepos.pushSlotVersion({
+      await repos.declareSlot(slot);
+      const { version } = await repos.pushSlotVersion({
         ...slot,
         actorId: 'retention-owner',
         idempotencyKey: 'push',
@@ -538,7 +518,7 @@ describePostgres('live repositories', () => {
       const shareId = 'shr_Retention1234567890123';
       await shares.commitCreate({
         namespace: {
-          installationId: 'installation',
+          installationId,
           workspaceId: 'retention-workspace',
           actorId: 'retention-owner',
           operation: 'share.create',
@@ -548,7 +528,7 @@ describePostgres('live repositories', () => {
         purpose: 'user-created',
         result: {
           apiVersion: 'v1',
-          installationId: 'installation',
+          installationId,
           workspaceId: 'retention-workspace',
           shareId,
           artifactId,
@@ -568,20 +548,33 @@ describePostgres('live repositories', () => {
       await expectDeadline(expired);
       const revoked = new Date(shareCreatedAt.getTime() + 3 * day);
       await shares.revokeShare({
-        installationId: 'installation',
+        installationId,
         workspaceId: 'retention-workspace',
         shareId,
         revokedByActorId: 'retention-owner',
         revokedAt: revoked.toISOString(),
       });
       await expectDeadline(revoked);
-      for (const since of [30 * day, 60 * day - 1]) {
-        await revisions.trashDueArtifacts(new Date(revoked.getTime() + since), 100);
-        await expect(revisions.findTrashedArtifact(artifactId)).resolves.toBeUndefined();
-      }
-      await revisions.trashDueArtifacts(new Date(revoked.getTime() + 60 * day), 100);
-      await expect(revisions.findTrashedArtifact(artifactId)).resolves.toMatchObject({
-        reason: 'retention',
+      // The global sweep skips locked rows. Protect the other cases' fixtures during this check.
+      await database.transaction().execute(async (locks) => {
+        await locks
+          .selectFrom('shelf_artifacts')
+          .select('artifact_id')
+          .where('artifact_id', '!=', artifactId)
+          .forUpdate()
+          .execute();
+        for (const since of [30 * day, 60 * day - 1]) {
+          await expect(
+            revisions.trashDueArtifacts(new Date(revoked.getTime() + since), 100),
+          ).resolves.toBe(0);
+          await expect(revisions.findTrashedArtifact(artifactId)).resolves.toBeUndefined();
+        }
+        await expect(
+          revisions.trashDueArtifacts(new Date(revoked.getTime() + 60 * day), 100),
+        ).resolves.toBe(1);
+        await expect(revisions.findTrashedArtifact(artifactId)).resolves.toMatchObject({
+          reason: 'retention',
+        });
       });
     });
   });

@@ -5,7 +5,7 @@ import { type JSONContent, renderSlidesMarkdown } from '@shelf/core/live/slides'
 import { yjsSnapshotSource } from '../snapshot.js';
 
 export async function readSlidesContent(
-  repository: LiveStateRepository,
+  repository: Pick<LiveStateRepository, 'readState'>,
   settings: Parameters<typeof yjsSnapshotSource.snapshot>[0]['settings'],
   format: NonNullable<LiveContentQuery['format']>,
 ): Promise<LiveContentResult> {

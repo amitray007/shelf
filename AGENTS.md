@@ -340,6 +340,11 @@ XLSX imports accept up to 10 MiB before base64 encoding. The encoded workbook an
 fields must fit within the create request limit of 13,981,016 bytes plus 1 MiB.
 Markdown imports reject external image URLs.
 
+Sheet reads and exports allow 32 MiB of evaluated cell results, measured as UTF-8 JSON strings.
+XLSX exports allow up to 32 MiB before base64 encoding. DOCX exports allow 32 MiB of combined
+chart slot data, 100,000 table cells, and 32 MiB of chart table text. A chart used twice counts
+toward the table limits twice.
+
 | Type | Read formats | Export formats |
 | --- | --- | --- |
 | `doc` | `json`, `markdown` | `markdown`, `docx` |

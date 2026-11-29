@@ -125,7 +125,6 @@ it.skipIf(adminUrl === undefined)(
       SHELF_STORAGE_DRIVER: 'local',
       SHELF_LIVE_SHEETS: 'true',
       SHELF_TLDRAW_LICENSE_KEY: ' server-test-only ',
-      SHELF_LIVE_IDLE_SECONDS: '4',
       SHELF_LIVE_AGENT_PACING: 'off',
       SHELF_STORAGE_LOCAL_ROOT: join(root, 'content'),
       SHELF_CONFIG_DIR: join(root, 'cli-config'),
@@ -147,7 +146,7 @@ it.skipIf(adminUrl === undefined)(
     const boards: WebSocket[] = [];
     const config = { ...(await loadShelfServerConfig(environment)), port: 0 };
     const databasePool = new Pool({ connectionString: url.href });
-    const server = await createBuiltServer(config, { grouping: { idleMs: 4_000 } });
+    const server = await createBuiltServer(config);
     const restarted: Awaited<ReturnType<typeof createShelfServer>>[] = [];
     try {
       await admin.query(`create database ${database}`);
@@ -625,7 +624,6 @@ it.skipIf(adminUrl === undefined)(
       }
       const original = await openBoard();
       expect(JSON.stringify(original.events[0])).not.toContain('asset:rejected-');
-      await editBoard(original);
       const boardEdit = {
         liveType: 'board',
         idempotencyKey: 'agent-edit-http',
@@ -693,6 +691,7 @@ it.skipIf(adminUrl === undefined)(
       expect(batchMs).toBeLessThan(3_000);
       process.stdout.write(`500-shape board HTTP request: ${batchMs} ms\n`);
 
+      await editBoard(original);
       const edited = await post(`/${boardId}/edits`, boardEdit);
       expect(edited.status, await edited.clone().text()).toBe(200);
       const originalEdit = await edited.json();
@@ -722,9 +721,10 @@ it.skipIf(adminUrl === undefined)(
           records: expect.arrayContaining([expect.objectContaining({ id: 'shape:http-group' })]),
         },
       });
-      await vi.waitFor(async () => expect(await history(boardId)).toHaveLength(2), {
-        timeout: 6_000,
-      });
+      const boardCheckpoint = await cli(['live', 'checkpoint', '--artifact', boardId]);
+      const boardHistory = await history(boardId);
+      expect(boardHistory).toHaveLength(2);
+      expect(boardCheckpoint.revisionId).toBe(boardHistory[0]?.revisionId);
       const boardDisconnected = once(original.socket, 'close');
       const restoreBoard = [
         'artifacts',

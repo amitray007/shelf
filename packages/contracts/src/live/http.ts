@@ -7,7 +7,7 @@ import {
   PUBLISHER_METADATA_LIMITS,
 } from '../publish.js';
 import { WorkspaceIdSchema } from '../workspaces.js';
-import { LiveEditModeSchema, LiveTypeSchema } from './model.js';
+import { LIVE_XLSX_EXPORT_BYTES, LiveEditModeSchema, LiveTypeSchema } from './model.js';
 import {
   LIVE_BOARD_EDIT_LIMIT,
   LiveBoardOperationSchema,
@@ -43,6 +43,14 @@ const publisherText = Type.String({
 export const LIVE_XLSX_IMPORT_BYTES = 10 * 1024 * 1024;
 const xlsxBase64Length = 4 * Math.ceil(LIVE_XLSX_IMPORT_BYTES / 3);
 export const LIVE_CREATE_BODY_BYTES = xlsxBase64Length + 1024 * 1024;
+
+/** Success response limits for the uncompressed JSON envelope. */
+export const LIVE_CONTENT_RESPONSE_BYTES = {
+  json: 96 * 1024 * 1024,
+  markdown: 64 * 1024 * 1024,
+  csv: 96 * 1024 * 1024,
+  xlsx: 4 * Math.ceil(LIVE_XLSX_EXPORT_BYTES / 3) + 1024,
+} as const;
 
 export const LiveCreateRequestSchema = Type.Object(
   {

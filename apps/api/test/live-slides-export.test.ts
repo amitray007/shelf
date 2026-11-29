@@ -1,4 +1,4 @@
-import type { LiveRepositories } from '@shelf/core';
+import type { LiveRepositories, LiveSlotReadRepositories } from '@shelf/core';
 import Fastify from 'fastify';
 import { expect, it, vi } from 'vitest';
 import * as Y from 'yjs';
@@ -26,8 +26,11 @@ it('exports 32 MiB of slide slot data and rejects overflow before opening the ne
   }
   for (const slot of ['one', 'two', 'three', 'four']) addChart(slot);
   const repo = {
-    async transaction(_artifactId: string, work: (transaction: LiveRepositories) => unknown) {
-      return work(repo);
+    async withSlotRead<Selection, Result>(
+      select: (snapshot: LiveSlotReadRepositories) => Promise<Selection>,
+      consume: (selection: Selection) => Promise<Result>,
+    ) {
+      return consume(await select(repo));
     },
     async getSettings() {
       return settings;
@@ -76,12 +79,7 @@ it('exports 32 MiB of slide slot data and rejects overflow before opening the ne
     addChart('overflow');
     const result = await app.inject(url);
     expect(result.json()).toMatchObject({ error: { code: 'LIVE_STATE_TOO_LARGE' } });
-    expect(read.mock.calls.map(([payload]) => payload)).toMatchObject([
-      { contentId: 'one' },
-      { contentId: 'two' },
-      { contentId: 'three' },
-      { contentId: 'four' },
-    ]);
+    expect(read).not.toHaveBeenCalled();
   } finally {
     await app.close();
     doc.destroy();

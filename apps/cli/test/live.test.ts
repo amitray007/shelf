@@ -1,4 +1,4 @@
-import { mkdtemp, readFile, readdir, rm, writeFile } from 'node:fs/promises';
+import { mkdtemp, readFile, readdir, rm, truncate, writeFile } from 'node:fs/promises';
 import { createServer, type IncomingMessage } from 'node:http';
 import { tmpdir } from 'node:os';
 import { join } from 'node:path';
@@ -241,6 +241,101 @@ describe('live imports and exports', () => {
       expect(String(url)).toBe(`${base}/${artifactId}/content?format=tldr`);
   });
 
+  it('reads a Markdown response above one MiB', async () => {
+    const response = { ...common, format: 'markdown', content: 'line\n'.repeat(225_000) };
+    const fetch = vi.fn<typeof globalThis.fetch>().mockResolvedValue(Response.json(response));
+    const read = await run(fetch, ['read', '--artifact', artifactId, '--format', 'markdown']);
+    expect(read.code).toBe(0);
+    expect(JSON.parse(read.stdout)).toEqual(response);
+  });
+
+  it('sends an XLSX import at 10 MiB and rejects an extra byte before upload', async () => {
+    const path = join(await temporaryDir(), 'sheet.xlsx');
+    const size = 10 * 1024 * 1024;
+    await writeFile(path, '');
+    await truncate(path, size);
+    const fetch = vi.fn<typeof globalThis.fetch>(async (_url, request) => {
+      const { importContent } = JSON.parse(String(request?.body));
+      expect(importContent.format).toBe('xlsx');
+      expect(Buffer.byteLength(importContent.content, 'base64')).toBe(size);
+      return Response.json(
+        { ...common, workspaceId, kind: 'live', liveType: 'sheet', editMode: 'open', epoch: 1 },
+        { status: 201 },
+      );
+    });
+    const args = [
+      'create',
+      '--type',
+      'sheet',
+      '--workspace',
+      workspaceId,
+      '--title',
+      'Sheet',
+      '--description',
+      'Import',
+      '--from',
+      path,
+    ];
+    expect((await run(fetch, args)).code).toBe(0);
+    await truncate(path, size + 1);
+    expect((await run(fetch, args)).stderr).toContain('10 MiB');
+    expect(fetch).toHaveBeenCalledOnce();
+  });
+
+  it.each(['slot bytes', 'table cells', 'repeated chart text'] as const)(
+    'rejects DOCX export above the %s budget before packing',
+    async (budget) => {
+      const directory = await temporaryDir();
+      const output = join(directory, 'doc.docx');
+      const cellBudget = budget === 'table cells';
+      const slotNames = budget === 'slot bytes' ? ['one', 'two', 'three', 'four'] : ['one'];
+      const charts =
+        budget === 'repeated chart text' ? Array.from({ length: 5 }, () => 'one') : slotNames;
+      const encodings = Array.from({ length: cellBudget ? 11 : 1 }, (_, index) => ({
+        field: `field${index}`,
+        type: 'nominal',
+      }));
+      const content = {
+        type: 'doc',
+        content: charts.map((slot) => ({
+          type: 'chart',
+          attrs: { slot, spec: { mark: 'bar', encoding: { tooltip: encodings } } },
+        })),
+      };
+      const rows = cellBudget
+        ? Array.from({ length: 10_000 }, () => ({}))
+        : [
+            {
+              field0: budget === 'repeated chart text' ? 'é'.repeat(3_500_000) : 'revenue',
+              padding: budget === 'slot bytes' ? 'x'.repeat(8_500_000) : '',
+            },
+          ];
+      const fetch = vi.fn<typeof globalThis.fetch>(async (url) =>
+        String(url).endsWith('/content?format=json')
+          ? Response.json({ ...common, format: 'json', content })
+          : Response.json({ rows }),
+      );
+      const result = await run(fetch, [
+        'export',
+        '--artifact',
+        artifactId,
+        '--format',
+        'docx',
+        '--output',
+        output,
+      ]);
+      expect(JSON.parse(result.stderr)).toMatchObject({
+        error: {
+          code: 'LIVE_STATE_TOO_LARGE',
+          message: expect.stringContaining(budget === 'table cells' ? '100,000 cells' : '32 MiB'),
+        },
+      });
+      expect(await readdir(directory)).toEqual([]);
+      expect(fetch).toHaveBeenCalledTimes(1 + slotNames.length);
+    },
+    20_000,
+  );
+
   it('cancels oversized streaming exports and preserves an existing destination', async () => {
     const directory = await temporaryDir();
     const output = join(directory, 'slides.html');
@@ -279,7 +374,7 @@ const examples = [
     liveType: 'doc',
     operations: [{ op: 'replaceText', blockId: 'intro', search: 'old', replacement: 'new' }],
     format: 'markdown',
-    content: 'new',
+    content: 'line\n'.repeat(225_000),
   },
   {
     liveType: 'slides',
