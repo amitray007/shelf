@@ -5,17 +5,58 @@ import { readFileSync } from 'node:fs';
 import { createRequire } from 'node:module';
 import { join } from 'node:path';
 import { fileURLToPath, pathToFileURL } from 'node:url';
+import parseSpdx from 'spdx-expression-parse';
 
 const root = fileURLToPath(new URL('../', import.meta.url));
 const webRoot = join(root, 'apps/web');
 const runtimeLicenses = new Set([
-  'mit',
-  'apache-2.0',
-  'bsd-2-clause',
-  'bsd-3-clause',
-  'isc',
-  '0bsd',
+  'MIT',
+  'Apache-2.0',
+  'BSD-2-Clause',
+  'BSD-3-Clause',
+  'ISC',
+  '0BSD',
+  'BlueOak-1.0.0',
+  'Zlib',
 ]);
+
+// The parser uses these SPDX reference datasets only during license checks.
+const buildDataLicenses = new Map([
+  ['spdx-license-ids', 'CC0-1.0'],
+  ['spdx-exceptions', 'CC-BY-3.0'],
+]);
+
+function expressionAllowed(node, allowed) {
+  if (node.conjunction === 'or') {
+    return expressionAllowed(node.left, allowed) || expressionAllowed(node.right, allowed);
+  }
+  if (node.conjunction === 'and') {
+    return expressionAllowed(node.left, allowed) && expressionAllowed(node.right, allowed);
+  }
+  return !node.plus && !node.exception && allowed.has(node.license);
+}
+
+function licenseAllowed(name, license, kind) {
+  const allowed = new Set(runtimeLicenses);
+  if (name.startsWith('@fontsource/') || name.startsWith('@fontsource-variable/')) {
+    allowed.add('OFL-1.1');
+  }
+  if (kind === 'build/test') {
+    allowed.add('MPL-2.0');
+    const dataLicense = buildDataLicenses.get(name);
+    if (dataLicense) allowed.add(dataLicense);
+  }
+  const identifier = license.trim();
+  // Pierre's packages publish Apache-2.0 with a lowercase identifier.
+  try {
+    return expressionAllowed(
+      parseSpdx(identifier === 'apache-2.0' ? 'Apache-2.0' : identifier),
+      allowed,
+    );
+  } catch {
+    return false;
+  }
+}
 
 function pnpm(args, stdio = ['ignore', 'pipe', 'inherit']) {
   return execFileSync('pnpm', args, { cwd: root, encoding: 'utf8', stdio });
@@ -74,9 +115,7 @@ const violations = [];
 for (const [key, { name, license }] of packages) {
   if (name === 'tldraw' || name.startsWith('@tldraw/')) continue;
   const kind = runtimeKeys.has(key) ? 'runtime' : 'build/test';
-  const identifier = license.trim().toLowerCase();
-  if (runtimeLicenses.has(identifier) || (kind === 'build/test' && identifier === 'mpl-2.0'))
-    continue;
+  if (licenseAllowed(name, license, kind)) continue;
   violations.push(`${key}  ${license}  ${kind}`);
 }
 

@@ -44,6 +44,7 @@
     "knip": "6.49.0",
     "oxfmt": "^0.80.0",
     "oxlint": "^1.95.0",
+    "spdx-expression-parse": "5.0.0",
     "typescript": "7.0.2",
     "ultracite": "8.3.1",
     "vitest": "4.1.11"
