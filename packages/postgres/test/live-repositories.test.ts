@@ -389,7 +389,7 @@ describePostgres('live repositories', () => {
       },
     });
     await expect(live.grouping.sweepOrphans(installationId)).resolves.toEqual([]);
-    await expect(live.append(key, 15, 'repairer', 'repaired')).resolves.toBe(2);
+    await expect(live.append(key, 0.5, 'repairer', 'repaired')).resolves.toBe(2);
     expect(errors).toMatchObject([{ code: 'LIVE_STATE_TOO_LARGE' }]);
     await expect(live.grouping.checkpoint(key)).resolves.toEqual(expect.any(String));
     expect(
