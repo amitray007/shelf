@@ -26,7 +26,7 @@ export function createDocAdapter(options: {
   const { repositories } = options;
   return {
     async read({ artifactId }, format) {
-      if (format === 'tldr')
+      if (format !== 'json' && format !== 'markdown')
         throw new ShelfCoreError('INVALID_REQUEST', 'Documents support json and markdown.', {
           retryable: false,
         });

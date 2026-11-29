@@ -400,6 +400,7 @@ export async function createShelfApp(options: CreateShelfAppOptions): Promise<Fa
       root: options.webRoot,
       ...(live === undefined ? {} : { origin: live.origin }),
       shareReader,
+      sheetEditorWasm: options.liveArtifacts?.sheetsEnabled === true,
       ...(options.rendererPublicOrigin === undefined
         ? {}
         : { rendererOrigin: options.rendererPublicOrigin }),

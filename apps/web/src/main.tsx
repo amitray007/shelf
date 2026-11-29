@@ -145,7 +145,7 @@ const router = createBrowserRouter([
         },
       },
       {
-        path: 'w/:workspaceId/artifacts/:artifactId/live',
+        path: 'w/:workspaceId/artifacts/:artifactId/live/:sheetEditor?',
         lazy: async () => {
           const live = await import('./live/live-route.js');
           return { Component: live.LiveArtifactRoute, loader: live.liveArtifactLoader };

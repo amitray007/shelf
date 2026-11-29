@@ -176,6 +176,13 @@ export async function registerWebApp(app: FastifyInstance, options: WebAppOption
     immutable: true,
     maxAge: '1y',
     preCompressed: true,
+    setHeaders(response, path) {
+      if (/[/\\]sheet-worker-[\w-]+\.js(?:\.(?:br|gz))?$/u.test(path))
+        void response.header(
+          'Content-Security-Policy',
+          "default-src 'none'; connect-src 'self'; script-src 'self' 'wasm-unsafe-eval'",
+        );
+    },
   });
 
   for (const faviconFile of ['favicon.svg', 'favicon.ico']) {

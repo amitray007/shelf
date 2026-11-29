@@ -28,6 +28,7 @@ describe('production web application boundary', () => {
     );
     await writeFile(join(root, 'favicon.ico'), faviconIco);
     await writeFile(join(root, 'assets', 'app.js'), 'export {};');
+    await writeFile(join(root, 'assets', 'sheet-worker-123.js'), 'export {};');
     const app = Fastify();
     apps.push(app);
     await registerWebApp(app, {
@@ -45,6 +46,7 @@ describe('production web application boundary', () => {
     });
     const sheet = await app.inject('/app/w/workspace-main/artifacts/art_test/live/sheet');
     const asset = await app.inject({ method: 'GET', url: '/assets/app.js' });
+    const worker = await app.inject('/assets/sheet-worker-123.js');
     const favicon = await app.inject({ method: 'GET', url: '/favicon.svg' });
     const faviconIcoResponse = await app.inject({ method: 'GET', url: '/favicon.ico' });
     const faviconIcoWithVersion = await app.inject({
@@ -78,6 +80,10 @@ describe('production web application boundary', () => {
     );
     expect(dashboard.headers['cache-control']).toBe('no-store, no-transform');
     expect(asset.statusCode).toBe(200);
+    expect(asset.headers['content-security-policy']).toBeUndefined();
+    expect(worker.headers['content-security-policy']).toContain(
+      "script-src 'self' 'wasm-unsafe-eval'",
+    );
     expect(asset.headers['cache-control']).toContain('immutable');
     expect(favicon.statusCode).toBe(200);
     expect(favicon.headers['content-type']).toContain('image/svg+xml');

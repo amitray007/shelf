@@ -196,6 +196,9 @@ importers:
       '@hocuspocus/provider':
         specifier: 4.9.0
         version: 4.9.0(y-protocols@1.0.7(yjs@13.6.33))(yjs@13.6.33)
+      '@ironcalc/wasm':
+        specifier: 0.9.1
+        version: 0.9.1
       '@phosphor-icons/react':
         specifier: 2.1.10
         version: 2.1.10(react-dom@19.2.8(react@19.2.8))(react@19.2.8)
@@ -330,6 +333,12 @@ importers:
 
   packages/core:
     dependencies:
+      '@ironcalc/wasm':
+        specifier: 0.9.1
+        version: 0.9.1
+      '@ironcalc/wasm-xlsx':
+        specifier: 0.9.1
+        version: 0.9.1
       '@shelf/contracts':
         specifier: workspace:*
         version: link:../contracts
@@ -898,6 +907,12 @@ packages:
     engines: {node: '>=20'}
     peerDependencies:
       hono: ^4 || ^5.0.0-0
+
+  '@ironcalc/wasm-xlsx@0.9.1':
+    resolution: {integrity: sha512-daihrrjAGGv55bgv+yqHmiyn1URmWaxZ6CFWmqbNUJpl5SYgbwO0HmX8vbG4+8OeAA7aTCNqXNmgFF9eFqsj5A==}
+
+  '@ironcalc/wasm@0.9.1':
+    resolution: {integrity: sha512-PYNQ9hhXhZddhrJsaqf3KEL2nE/hJbQtvPN6t+C3RxGDIu/bWAICpHf/p3wL/9uiffPCNYaCTyZ/Mj3UMQvT4A==}
 
   '@jridgewell/gen-mapping@0.3.13':
     resolution: {integrity: sha512-2kkt/7niJ6MgEPxF0bYdQ6etZaA+fQvDcLKckhy1yIQOzaoKjBBjSj63/aLVjYE3qhRt5dvM+uUyfCg6UKCBbA==}
@@ -6039,6 +6054,10 @@ snapshots:
   '@hono/node-server@2.1.11(hono@4.13.23)':
     dependencies:
       hono: 4.13.23
+
+  '@ironcalc/wasm-xlsx@0.9.1': {}
+
+  '@ironcalc/wasm@0.9.1': {}
 
   '@jridgewell/gen-mapping@0.3.13':
     dependencies:

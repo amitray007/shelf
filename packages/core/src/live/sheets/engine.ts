@@ -1,0 +1,99 @@
+import type { Model } from '@ironcalc/wasm';
+
+import { assertSheetCap, type EngineCell, sheetColumnLimit, sheetRowLimit } from './model.js';
+
+export interface SheetEngine {
+  load(inputs: readonly EngineCell[]): void;
+  setCell(cell: EngineCell): void;
+  recalculate(): void;
+  readCell(row: number, column: number): string;
+  importXlsx(bytes: Uint8Array): EngineCell[];
+  exportXlsx(): Uint8Array;
+  dispose(): void;
+}
+
+export type SheetWork =
+  | { kind: 'evaluate'; inputs: EngineCell[] }
+  | { kind: 'import'; bytes: Uint8Array }
+  | { kind: 'export'; inputs: EngineCell[] };
+
+export type SheetWorkResult = string[] | EngineCell[] | Uint8Array;
+
+type Workbook = typeof Model;
+type XlsxWorkbook = typeof import('@ironcalc/wasm-xlsx').Model;
+
+export function ironCalcEngine(Model: Workbook, Xlsx?: XlsxWorkbook): SheetEngine {
+  const book = new Model('Sheet', 'en', 'UTC', 'en');
+  book.pauseEvaluation();
+  function setCell(cell: EngineCell) {
+    const { row, column, input, format } = cell;
+    book.setUserInput(0, row, column, input);
+    if (format)
+      book.updateRangeStyle({ sheet: 0, row, column, width: 1, height: 1 }, 'num_fmt', format);
+  }
+  return {
+    load(inputs) {
+      assertSheetCap(inputs.length);
+      for (const cell of inputs) setCell(cell);
+    },
+    setCell,
+    recalculate() {
+      book.evaluate();
+    },
+    readCell(row, column) {
+      return book.getFormattedCellValue(0, row, column);
+    },
+    importXlsx(bytes) {
+      if (!Xlsx) throw new Error('XLSX support is unavailable.');
+      const imported = Xlsx.fromXlsx(bytes, 'Sheet', 'en', 'UTC', 'en');
+      try {
+        if (imported.getWorksheetsProperties().length !== 1)
+          throw new Error('Import an XLSX workbook with exactly one worksheet.');
+        const inputs: EngineCell[] = [];
+        for (let column = 1; column <= 16384; column++) {
+          for (const row of imported.getRowsWithData(0, column)) {
+            const input = imported.getCellContent(0, row, column);
+            if (!input) continue;
+            if (row > sheetRowLimit || column > sheetColumnLimit)
+              throw new Error('The workbook exceeds the sheet dimensions.');
+            assertSheetCap(inputs.length + 1);
+            const { num_fmt: format } = imported.getCellStyle(0, row, column).style;
+            inputs.push({
+              row,
+              column,
+              input,
+              ...(format.toLowerCase() === 'general' ? {} : { format }),
+            });
+          }
+        }
+        return inputs;
+      } finally {
+        imported.free();
+      }
+    },
+    exportXlsx() {
+      if (!Xlsx) throw new Error('XLSX support is unavailable.');
+      const exported = Xlsx.fromBytes(book.toBytes(), 'en');
+      try {
+        return exported.toXlsx();
+      } finally {
+        exported.free();
+      }
+    },
+    dispose() {
+      book.free();
+    },
+  };
+}
+
+export function runSheetWork(engine: SheetEngine, work: SheetWork): SheetWorkResult {
+  try {
+    if (work.kind === 'import') return engine.importXlsx(work.bytes);
+    engine.load(work.inputs);
+    engine.recalculate();
+    if (work.kind === 'export') return engine.exportXlsx();
+    return work.inputs.map(({ row, column }) => engine.readCell(row, column));
+  } finally {
+    engine.dispose();
+  }
+}

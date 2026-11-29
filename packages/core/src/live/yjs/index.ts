@@ -13,7 +13,11 @@ export function replayYjsState(
   for (const entry of tail) Y.applyUpdate(document, entry.update);
 }
 
-export function validateYjsUpdate(document: Y.Doc, update: Uint8Array): Uint8Array | undefined {
+export function validateYjsUpdate(
+  document: Y.Doc,
+  update: Uint8Array,
+  validate?: (candidate: Y.Doc) => void,
+): Uint8Array | undefined {
   const candidate = new Y.Doc();
   try {
     Y.applyUpdate(candidate, Y.encodeStateAsUpdate(document));
@@ -26,6 +30,7 @@ export function validateYjsUpdate(document: Y.Doc, update: Uint8Array): Uint8Arr
     if (Y.encodeStateAsUpdate(candidate).byteLength > LIVE_LIMITS.stateBytes) {
       throw new Error('The live state exceeds 10 MiB.');
     }
+    validate?.(candidate);
     return updates.length === 0 ? undefined : Y.mergeUpdates(updates);
   } finally {
     candidate.destroy();

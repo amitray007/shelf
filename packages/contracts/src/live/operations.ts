@@ -26,6 +26,37 @@ export const LiveSlidesOperationSchema = Type.Union([
   operation('deleteSlide', { slideId: StableId }),
 ]);
 
+const sheetRef = Type.String({ pattern: '^[A-Za-z]{1,3}[1-9][0-9]{0,5}$' });
+export const LiveSheetOperationSchema = Type.Union([
+  operation('setCells', {
+    cells: Type.Array(
+      Type.Object(
+        {
+          cell: sheetRef,
+          input: Type.String({ maxLength: 32767 }),
+          format: Type.Optional(Type.String({ maxLength: 255 })),
+        },
+        { additionalProperties: false },
+      ),
+      { minItems: 1, maxItems: 20000 },
+    ),
+  }),
+  operation('insertRows', { before: sheetRef, count: Type.Integer({ minimum: 1, maximum: 1000 }) }),
+  operation('insertColumns', {
+    before: sheetRef,
+    count: Type.Integer({ minimum: 1, maximum: 512 }),
+  }),
+  operation('bindRange', {
+    start: sheetRef,
+    end: sheetRef,
+    slot: StableId,
+    fields: Type.Array(StableId, { minItems: 1, maxItems: 512 }),
+  }),
+  operation('deleteRows', { before: sheetRef, count: Type.Integer({ minimum: 1 }) }),
+  operation('deleteColumns', { before: sheetRef, count: Type.Integer({ minimum: 1 }) }),
+]);
+export type LiveSheetOperation = Static<typeof LiveSheetOperationSchema>;
+
 export const LiveDataOperationSchema = Type.Union([
   operation('upsertTile', { tileId: StableId, tile: Payload }),
   operation('deleteTile', { tileId: StableId }),
