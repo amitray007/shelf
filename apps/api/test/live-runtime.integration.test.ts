@@ -1,5 +1,6 @@
 import { execFile } from 'node:child_process';
 import { randomBytes } from 'node:crypto';
+import { once } from 'node:events';
 import { mkdtemp, rm, writeFile } from 'node:fs/promises';
 import { tmpdir } from 'node:os';
 import { join, resolve } from 'node:path';
@@ -13,6 +14,7 @@ import {
   AuthFirstYjsProvider,
   YJS_EPOCH_CHANGED_CLOSE_CODE,
 } from '../src/live/engines/yjs/provider.js';
+import { boardSchema } from '../src/live/engines/tldraw/snapshot.js';
 import { createShelfServer } from '../src/server.js';
 import { loadShelfServerConfig } from '../src/server-config.js';
 
@@ -83,6 +85,7 @@ it.skipIf(adminUrl === undefined)(
       ...process.env,
       DATABASE_URL: url.href,
       SHELF_STORAGE_DRIVER: 'local',
+      SHELF_TLDRAW_LICENSE_KEY: 'server-test-only',
       SHELF_STORAGE_LOCAL_ROOT: join(root, 'content'),
       SHELF_INSTALLATION_ID: 'installation-main',
       SHELF_AUTH_BASE_URL: origin,
@@ -98,9 +101,10 @@ it.skipIf(adminUrl === undefined)(
       return JSON.parse(stdout) as Record<string, unknown>;
     };
     const peers: ReturnType<typeof connect>[] = [];
+    const boards: WebSocket[] = [];
     const server = await createShelfServer(
       { ...(await loadShelfServerConfig(environment)), port: 0 },
-      { grouping: { idleMs: 800 } },
+      { grouping: { idleMs: 4_000 } },
     );
     try {
       await admin.query(`create database ${database}`);
@@ -162,8 +166,8 @@ it.skipIf(adminUrl === undefined)(
         ]);
       const { artifactId } = await create('doc');
       const artifact = String(artifactId);
-      const history = async () =>
-        (await cli(['artifacts', 'history', '--artifact', artifact])).items as {
+      const history = async (id = artifact) =>
+        (await cli(['artifacts', 'history', '--artifact', id])).items as {
           revisionId: string;
           kind: string;
         }[];
@@ -173,17 +177,21 @@ it.skipIf(adminUrl === undefined)(
         kind: 'live',
         liveType: 'doc',
       });
-      const attach = async () => {
+      const mintTicket = async (id: string, engine: string) => {
         const response = await fetch(`${baseUrl}/api/v1/live/tickets`, {
           method: 'POST',
           headers: {
             'content-type': 'application/json',
             authorization: `Bearer ${String(credential.token)}`,
           },
-          body: JSON.stringify({ artifactId, engine: 'yjs', permission: 'edit' }),
+          body: JSON.stringify({ artifactId: id, engine, permission: 'edit' }),
         });
         expect(response.status).toBe(200);
         const { ticket } = (await response.json()) as { ticket: string };
+        return ticket;
+      };
+      const attach = async () => {
+        const ticket = await mintTicket(artifact, 'yjs');
         const peer = connect(baseUrl, artifact, ticket);
         peers.push(peer);
         await vi.waitFor(() => expect(peer.provider.synced).toBe(true), { timeout: 4_000 });
@@ -198,7 +206,12 @@ it.skipIf(adminUrl === undefined)(
         ),
       );
       await vi.waitFor(() => expect(first.saved).toContain('saved: 1'));
-      await vi.waitFor(async () => expect(await history()).toHaveLength(2), { timeout: 4_000 });
+      first.dispose();
+      expect(await history()).toHaveLength(1);
+      second.dispose();
+      await vi.waitFor(async () => expect(await history()).toHaveLength(2), { timeout: 2_000 });
+      const stale = await attach();
+      const staleSecond = await attach();
       const restoreArgs = [
         'live',
         'restore',
@@ -213,8 +226,8 @@ it.skipIf(adminUrl === undefined)(
       expect(restored).toMatchObject({ epoch: 2, previousEpoch: 1 });
       expect(await cli(restoreArgs)).toEqual(restored);
       await vi.waitFor(() => {
-        expect(first.closeCodes).toContain(YJS_EPOCH_CHANGED_CLOSE_CODE);
-        expect(second.closeCodes).toContain(YJS_EPOCH_CHANGED_CLOSE_CODE);
+        expect(stale.closeCodes).toContain(YJS_EPOCH_CHANGED_CLOSE_CODE);
+        expect(staleSecond.closeCodes).toContain(YJS_EPOCH_CHANGED_CLOSE_CODE);
       });
       const fresh = await attach();
       const freshSecond = await attach();
@@ -243,6 +256,84 @@ it.skipIf(adminUrl === undefined)(
         ]),
       ).toMatchObject({ version: 1, rowCount: 1 });
 
+      const boardId = String((await create('board')).artifactId);
+      const initialBoard = (await history(boardId))[0];
+      expect(initialBoard?.kind).toBe('live');
+      const openBoard = async () => {
+        const ticket = await mintTicket(boardId, 'tldraw');
+        const socket = new WebSocket(`${baseUrl.replace('http:', 'ws:')}/api/v1/live/connect`, {
+          origin,
+        });
+        boards.push(socket);
+        const events: unknown[] = [];
+        socket.on('message', (bytes) => events.push(JSON.parse(bytes.toString())));
+        await once(socket, 'open');
+        socket.send(
+          JSON.stringify({
+            type: 'connect',
+            connectRequestId: 'board',
+            protocolVersion: 8,
+            schema: boardSchema.serialize(),
+            lastServerClock: -1,
+            artifactId: boardId,
+            engine: 'tldraw',
+            ticket,
+          }),
+        );
+        await vi.waitFor(() => expect(events[0]).toMatchObject({ type: 'connect' }));
+        return { socket, events };
+      };
+      const editBoard = async ({ socket, events }: Awaited<ReturnType<typeof openBoard>>) => {
+        socket.send(
+          JSON.stringify({
+            type: 'push',
+            clientClock: 1,
+            diff: {
+              'page:runtime': [
+                'put',
+                {
+                  typeName: 'page',
+                  id: 'page:runtime',
+                  name: 'Runtime page',
+                  index: 'a2',
+                  meta: {},
+                },
+              ],
+            },
+          }),
+        );
+        await vi.waitFor(() =>
+          expect(events).toContainEqual(
+            expect.objectContaining({
+              type: 'custom',
+              data: expect.objectContaining({ type: 'saved', sequence: 1 }),
+            }),
+          ),
+        );
+      };
+      const original = await openBoard();
+      await editBoard(original);
+      await vi.waitFor(async () => expect(await history(boardId)).toHaveLength(2), {
+        timeout: 6_000,
+      });
+      const boardDisconnected = once(original.socket, 'close');
+      expect(
+        await cli([
+          'live',
+          'restore',
+          '--artifact',
+          boardId,
+          '--revision',
+          String(initialBoard?.revisionId),
+          '--idempotency-key',
+          'restore-board',
+        ]),
+      ).toMatchObject({ epoch: 2 });
+      await boardDisconnected;
+      const newBoard = await openBoard();
+      expect(JSON.stringify(newBoard.events[0])).not.toContain('page:runtime');
+      await editBoard(newBoard);
+
       const offline = ['--confirm-offline', 'installation-main'];
       await expect(runAdmin(['live', 'seal-all', ...offline])).rejects.toMatchObject({
         stderr: expect.stringContaining('Stop the Shelf API'),
@@ -252,7 +343,7 @@ it.skipIf(adminUrl === undefined)(
       await server.close();
       expect(await runAdmin(['live', 'seal-all', ...offline])).toMatchObject({
         status: 'sealed',
-        revisionIds: [expect.any(String)],
+        revisionIds: [expect.any(String), expect.any(String)],
       });
 
       const backup = join(root, 'backup');
@@ -275,6 +366,7 @@ it.skipIf(adminUrl === undefined)(
       });
     } finally {
       for (const peer of peers) peer.dispose();
+      for (const socket of boards) socket.terminate();
       await server.close();
       await admin.query(`drop database if exists ${restoredDatabase} with (force)`);
       await admin.query(`drop database if exists ${database} with (force)`);

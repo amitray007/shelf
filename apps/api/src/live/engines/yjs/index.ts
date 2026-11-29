@@ -1,5 +1,10 @@
 import { type Document, Hocuspocus, MessageType } from '@hocuspocus/server';
-import type { LiveEpoch, LiveStateRepository, LiveTicketClaims } from '@shelf/core';
+import type {
+  LiveEpoch,
+  LiveGroupingService,
+  LiveStateRepository,
+  LiveTicketClaims,
+} from '@shelf/core';
 import type { WebSocket } from 'ws';
 
 import type { LiveEngine, LiveFirstMessage } from '../../engines.js';
@@ -46,6 +51,7 @@ const incomingTypes = new Set([
 ]);
 
 export interface YjsEngineOptions extends JournalOptions {
+  lastEditorDisconnected?: LiveGroupingService['lastEditorDisconnected'];
   actorName?(claims: LiveTicketClaims): string;
 }
 
@@ -53,6 +59,7 @@ export type YjsEngine = ReturnType<typeof createYjsEngine>;
 
 export function createYjsEngine(options: YjsEngineOptions) {
   const rooms = new WeakMap<Document, YjsRoom>();
+  const editors = new WeakMap<Document, Set<Context>>();
   const sockets = new Map<WebSocket, Context>();
   const agents = new Map<string, AgentPeer>();
   const pending = new Set<Promise<unknown>>();
@@ -134,6 +141,11 @@ export function createYjsEngine(options: YjsEngineOptions) {
       try {
         currentRoom(connection.document, context);
         context.ready.connected = true;
+        if (context.claims.permission === 'edit') {
+          const active = editors.get(connection.document) ?? new Set<Context>();
+          active.add(context);
+          editors.set(connection.document, active);
+        }
       } catch {
         disconnect(context);
       }
@@ -146,6 +158,14 @@ export function createYjsEngine(options: YjsEngineOptions) {
     async onDisconnect({ context, document }) {
       if (context.awarenessId !== undefined)
         rooms.get(document)?.awarenessOwners.delete(context.awarenessId);
+      const active = editors.get(document);
+      const room = rooms.get(document);
+      if (room === undefined || !active?.delete(context) || active.size !== 0) return;
+      await track(
+        withYjsRoom(room, async () => {
+          if (active.size === 0) await options.lastEditorDisconnected?.(room);
+        }),
+      ).catch(options.reportError ?? (() => undefined));
     },
     async beforeUnloadDocument({ document }) {
       await rooms.get(document)?.queue;
