@@ -5,7 +5,6 @@ import {
   assertLiveSnapshotLimits,
   AuthorizationDeniedError,
   type CommittedLiveUpdate,
-  type LiveEditOperation,
   type LiveGroupingService,
   type LiveMemberAuthority,
   type LiveRepositories,
@@ -459,6 +458,7 @@ export class BoardRoom {
         const completed = await repositories.recordProgress({
           ...operation,
           status: 'complete',
+          committedSequence: update?.sequence ?? this.#sequence,
           committedProgress: operations.length,
         });
         if (this.#closed) throw boardConflict('The board room closed before saving.');
@@ -470,13 +470,11 @@ export class BoardRoom {
       const { documentClock } = this.#room.storage.transaction(result.replay);
       this.#saved(result.update, documentClock);
     }
-    return this.#result(result.operation, result.update?.sequence);
-  }
-
-  #result(operation: LiveEditOperation, sequence = this.#sequence): BoardEditResult {
+    const { operation } = result;
     return {
       epoch: operation.epoch,
-      committedSequence: sequence,
+      // Older board operations did not record their committed sequence.
+      committedSequence: operation.committedSequence ?? this.#sequence,
       committedProgress: operation.committedProgress,
     };
   }

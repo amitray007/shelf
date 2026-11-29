@@ -459,7 +459,7 @@ it.skipIf(adminUrl === undefined)(
       const original = await openBoard();
       expect(JSON.stringify(original.events[0])).not.toContain('asset:rejected-');
       await editBoard(original);
-      const edited = await post(`/${boardId}/edits`, {
+      const boardEdit = {
         liveType: 'board',
         idempotencyKey: 'agent-edit-http',
         operations: [
@@ -476,13 +476,25 @@ it.skipIf(adminUrl === undefined)(
             ],
           },
         ],
-      });
+      };
+      const edited = await post(`/${boardId}/edits`, boardEdit);
       expect(edited.status, await edited.clone().text()).toBe(200);
-      await expect(edited.json()).resolves.toMatchObject({
+      const originalEdit = await edited.json();
+      expect(originalEdit).toMatchObject({
         epoch: 1,
         committedSequence: 2,
         committedProgress: 1,
       });
+      const nextEdit = await post(`/${boardId}/edits`, {
+        ...boardEdit,
+        idempotencyKey: 'agent-edit-http-next',
+        operations: [{ op: 'updateShapes', shapes: [{ shapeId: 'http-group', shape: { x: 20 } }] }],
+      });
+      expect(nextEdit.status, await nextEdit.clone().text()).toBe(200);
+      await expect(nextEdit.json()).resolves.toMatchObject({ committedSequence: 3 });
+      const replayed = await post(`/${boardId}/edits`, boardEdit);
+      expect(replayed.status, await replayed.clone().text()).toBe(200);
+      await expect(replayed.json()).resolves.toEqual(originalEdit);
       await vi.waitFor(() =>
         expect(JSON.stringify(original.events)).toContain('"shape:http-group"'),
       );
