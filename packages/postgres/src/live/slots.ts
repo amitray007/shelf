@@ -61,6 +61,21 @@ function invalidSlot(message: string): ShelfCoreError {
   return new ShelfCoreError('INVALID_REQUEST', message, { retryable: false });
 }
 
+async function findSlotPush(
+  database: ShelfPostgresDatabase,
+  input: Parameters<LiveSlotRepository['findSlotPush']>[0],
+) {
+  const { artifactId, slotName, actorId, idempotencyKey } = input;
+  const {
+    rows: [row],
+  } = await sql<VersionRow>`
+    select ${versionColumns} from shelf_live_slot_versions
+    where artifact_id = ${artifactId} and slot_name = ${slotName}
+      and actor_id = ${actorId} and idempotency_key = ${idempotencyKey}
+  `.execute(database);
+  return row === undefined ? undefined : slotVersion(row);
+}
+
 export function liveSlots(database: ShelfPostgresDatabase): LiveSlotRepository {
   return {
     declareSlot(input) {
@@ -86,16 +101,10 @@ export function liveSlots(database: ShelfPostgresDatabase): LiveSlotRepository {
         input;
       return inTransaction(database, async (transaction) => {
         await lockLive(transaction, artifactId);
-        const {
-          rows: [existing],
-        } = await sql<VersionRow>`
-          select ${versionColumns} from shelf_live_slot_versions
-          where artifact_id = ${artifactId} and slot_name = ${slotName}
-            and actor_id = ${actorId} and idempotency_key = ${idempotencyKey}
-        `.execute(transaction);
+        const existing = await findSlotPush(transaction, input);
         if (existing !== undefined) {
           checkRequestHash(existing.requestHash, requestHash);
-          return { version: slotVersion(existing), replayed: true };
+          return { version: existing, replayed: true };
         }
         const slot = await getSlot(transaction, input);
         if (slot === undefined) throw invalidSlot('The slot has not been declared.');
@@ -129,6 +138,9 @@ export function liveSlots(database: ShelfPostgresDatabase): LiveSlotRepository {
         await touchArtifact(transaction, artifactId);
         return { version: slotVersion(requireRow(result.rows[0])), replayed: false };
       });
+    },
+    findSlotPush(input) {
+      return findSlotPush(database, input);
     },
     async readSlotVersion({ artifactId, slotName, version }) {
       const {

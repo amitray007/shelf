@@ -63,6 +63,8 @@ import { registerHumanAuthRoutes } from './auth/runtime.js';
 import type { Authenticator } from './authenticate.js';
 import { type ReadinessState, registerHealthRoutes } from './health.js';
 import type { DashboardHtmlPreviewSettings } from './html-preview-settings.js';
+import { type LiveArtifactHttpOptions, registerLiveArtifactRoutes } from './live/artifacts.js';
+import { createLiveEngineRegistry } from './live/engines.js';
 import { liveRevocationsFor } from './live/revocations.js';
 import { type LiveRoutesOptions, registerLiveRoutes } from './live/routes.js';
 import { registerErrorHandler } from './plugins/errors.js';
@@ -166,6 +168,9 @@ export interface CreateShelfAppOptions {
   commentRepository?: CommentRepository;
   privacyKey?: string | Uint8Array;
   live?: LiveRoutesOptions;
+  liveArtifacts?: LiveArtifactHttpOptions;
+  documentLiveRoutes?: boolean;
+  trustProxy?: number | string[];
   multipartLimits?: Partial<ShelfMultipartLimits>;
   logger?: FastifyServerOptions['logger'];
   humanAuth?: HumanAuth;
@@ -203,8 +208,11 @@ export async function createShelfApp(options: CreateShelfAppOptions): Promise<Fa
     contentStore = temporaryContentStore;
     contentReader = temporaryContentStore;
   }
+  const trustProxy = options.trustProxy;
   const app = Fastify({
     logger: options.logger ?? false,
+    trustProxy:
+      typeof trustProxy === 'number' ? (_address, hop) => hop < trustProxy : (trustProxy ?? false),
     genReqId: () => randomUUID(),
   });
   // Before any route: share JSON, documents, and text content all leave compressed.
@@ -278,7 +286,31 @@ export async function createShelfApp(options: CreateShelfAppOptions): Promise<Fa
   });
   await app.register(multipart, { throwFileSizeLimit: true, limits });
   registerErrorHandler(app);
-  if (options.live !== undefined) await registerLiveRoutes(app, dependencies, options.live);
+  const live =
+    options.live ??
+    (options.documentLiveRoutes === true
+      ? {
+          origin: 'https://shelf.example',
+          engines: createLiveEngineRegistry(),
+          artifacts: {
+            async findActiveLiveArtifact() {
+              return undefined;
+            },
+            async mayEdit() {
+              return false;
+            },
+          },
+        }
+      : undefined);
+  if (live !== undefined) await registerLiveRoutes(app, dependencies, live);
+  if (options.liveArtifacts !== undefined || options.documentLiveRoutes === true) {
+    registerLiveArtifactRoutes(
+      app,
+      dependencies,
+      options.liveArtifacts,
+      options.documentLiveRoutes,
+    );
+  }
   if (options.health !== undefined) registerHealthRoutes(app, options.health);
   if (options.humanAuth !== undefined) {
     await registerHumanAuthRoutes(

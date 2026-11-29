@@ -79,8 +79,7 @@ describePostgres('live repositories', () => {
         engineVersion: '1',
         state: Buffer.alloc(0),
       }),
-    ).rejects.toMatchObject({ code: 'LIVE_TYPE_UNAVAILABLE' });
-    await expect(repos.getSettings('sheet')).resolves.toBeUndefined();
+    ).resolves.toMatchObject({ liveType: 'sheet', epoch: 1 });
   });
 
   it('serializes appends, replays in sequence and retains the uncompacted tail', async () => {

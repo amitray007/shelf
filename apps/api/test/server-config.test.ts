@@ -64,6 +64,34 @@ describe('loadShelfServerConfig', () => {
     });
   });
 
+  it('defaults to direct IPs and disables boards and sheets', async () => {
+    const config = await loadShelfServerConfig(environment());
+    expect(config.trustProxy).toBeUndefined();
+    expect(config).toMatchObject({ boardEnabled: false, sheetsEnabled: false });
+  });
+
+  it('accepts explicit proxy ranges and opt-in live types', async () => {
+    await expect(
+      loadShelfServerConfig(
+        environment({
+          SHELF_TRUST_PROXY: '10.2.0.0/16, 2001:db8:1::/64',
+          SHELF_TLDRAW_LICENSE_KEY: 'fixture',
+          SHELF_LIVE_SHEETS: 'true',
+        }),
+      ),
+    ).resolves.toMatchObject({
+      trustProxy: ['10.2.0.0/16', '2001:db8:1::/64'],
+      boardEnabled: true,
+      sheetsEnabled: true,
+    });
+    await expect(
+      loadShelfServerConfig(environment({ SHELF_TRUST_PROXY: '2' })),
+    ).resolves.toMatchObject({ trustProxy: 2 });
+    await expect(loadShelfServerConfig(environment({ SHELF_TRUST_PROXY: 'true' }))).rejects.toThrow(
+      'SHELF_TRUST_PROXY',
+    );
+  });
+
   it('refuses framing when no frame origins are configured', async () => {
     const config = await loadShelfServerConfig(environment());
     expect(config.allowedFrameOrigins).toBeUndefined();
