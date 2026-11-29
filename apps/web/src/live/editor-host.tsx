@@ -10,9 +10,10 @@ import type {
 const placeholder = () => import('./placeholder-editor.js');
 
 const editorLoaders = {
-  doc: () => import('./editors/doc/editor.js'),
+  doc: () => import('./editors/slides/entry.js').then(({ docEditor }) => ({ editor: docEditor })),
   sheet: placeholder,
-  slides: () => import('./editors/slides/editor.js'),
+  slides: () =>
+    import('./editors/slides/entry.js').then(({ slidesEditor }) => ({ editor: slidesEditor })),
   data: placeholder,
   board: placeholder,
 } satisfies Record<LiveType, () => Promise<{ editor: LiveEditorModule }>>;
