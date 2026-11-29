@@ -13,7 +13,7 @@ execution: code
 
 ## Goal Capsule
 
-- **Objective:** Shelf hosts live artifacts that people and agents edit together in real time and that update from data that automations push in. V1 ships documents, slides, data dashboards, and whiteboards. Sheets are deferred.
+- **Objective:** Shelf hosts live artifacts that people and agents edit together in real time and that update from data that automations push in. V1 ships documents, data dashboards, whiteboards, slides, and sheets. Sheets ship last.
 - **Means:** Add a `live` artifact kind. Live artifacts have mutable working state that syncs over WebSockets. Shelf seals that state into ordinary immutable revisions at grouped edit boundaries.
 - **Product authority:** This plan proposes changes to the [Product Contract](2026-08-17-0030-feat-shelf-product-plan.md). The Product Contract still owns behavior until it is updated. See [Contract changes](#contract-changes).
 - **Execution profile:** A cross-cutting feature across contracts, core, persistence, API, CLI, web, and self-host operations. Build the document flow end to end first.
@@ -21,7 +21,7 @@ execution: code
   - Stop if a live revision cannot be sealed as immutable bytes that the backup, reconciliation, and purge paths can account for.
   - Stop if a WebSocket connection can outlive the revocation deadline in AE3.
   - Stop if a whiteboard renders without an operator-supplied tldraw license key on a production origin.
-- **Readiness:** Ready for build. U1 updates the contract records. Sheets wait for S3b.
+- **Readiness:** Ready for build. U1 updates the contract records.
 
 ---
 
@@ -54,7 +54,8 @@ Files and folders keep their current behavior.
 - **Agents are visible collaborators** (session-settled: user-directed). Viewers see the agent’s name and status, and its cursor and selection where the editor supports them. Governs LR10-LR12.
 - **Data comes in by push, not pull** (session-settled: user-directed, Outpost as the feeder). Outpost or another automation calls APIs and MCP tools and pushes the results into named data slots. Shelf never stores third-party API or MCP credentials. Governs LR13-LR16.
 - **Whiteboards use tldraw only, and only with an operator key** (session-settled: user-directed). Shelf uses the `tldraw` editor and UI with tldraw sync, and has no fallback whiteboard. Without a configured key, the whiteboard type is unavailable. Shelf never ships a key and never interferes with tldraw's key check. Governs LR19-LR20.
-- **Shelf builds the editor interfaces on headless engines** (session-settled: user-directed, for design consistency). Documents, slides, and dashboards use Shelf's own UI over engines that have no UI. Whiteboards keep tldraw's UI and only take Shelf's theme. Governs LR21.
+- **Shelf builds the editor interfaces on headless engines** (session-settled: user-directed, for design consistency). Documents, slides, sheets, and dashboards use Shelf's own UI over engines that have no UI. Whiteboards keep tldraw's UI and only take Shelf's theme. Governs LR21.
+- **Sheets ship last in v1, after slides** (session-settled: user-directed). Use IronCalc through the `SheetEngine` port so Shelf can replace the engine without changing the editor or stored cell model. Governs LR18.
 
 ### Actors
 
@@ -67,7 +68,7 @@ Files and folders keep their current behavior.
 
 **Model and lifecycle**
 
-- **LR1.** An artifact has kind `file`, `folder`, or `live`. A live artifact has exactly one live type: `doc`, `sheet`, `slides`, `data`, or `board`. The live type is fixed at creation. V1 enables all listed types except `sheet`.
+- **LR1.** An artifact has kind `file`, `folder`, or `live`. A live artifact has exactly one live type: `doc`, `sheet`, `slides`, `data`, or `board`. The live type is fixed at creation. V1 enables all five types.
 - **LR2.** Live artifacts keep every existing artifact behavior: rename, shares, Latest and pinned targets, retention, Trash, recovery, comments, and provenance.
 - **LR3.** A live artifact has an edit mode, `open` or `locked`. `open` allows interactive edits from the owner's browser and from agents. `locked` rejects interactive browser edits, but agents with the `live.edit` grant and slot pushes still work. Locked mode suits dashboards that an agent maintains.
 - **LR4.** A Latest share shows the live working state and updates while open. A pinned share shows one sealed revision and never changes. A pinned view reads the slot payloads sealed into that revision, even after slot retention removes the source versions.
@@ -101,7 +102,7 @@ Files and folders keep their current behavior.
 **Types**
 
 - **LR17.** `doc`: rich text with headings, lists, tables, code, images, links, and embedded charts bound to data slots. Imports Markdown. Exports Markdown and DOCX.
-- **LR18 (deferred pending S3b).** `sheet`: a grid with formulas. Ranges can be bound to data slots, and bound cells are read-only. Imports CSV and XLSX. Exports CSV and XLSX.
+- **LR18.** `sheet`: a grid with formulas. Ranges can be bound to data slots, and bound cells are read-only. Imports CSV and XLSX. Exports CSV and XLSX. Start with a cap of 20,000 populated cells per sheet. Structural edits use stable row and column IDs that Shelf never reuses. Define formula reference behavior for deleted rows and columns before enabling deletion.
 - **LR19.** `board`: a tldraw whiteboard with tldraw's own tools and UI. Exports `.tldr`, SVG, and PNG.
 - **LR20.** The `board` type is available only when the operator sets a tldraw license key. Without a key, Shelf hides the type, rejects its creation with `LIVE_TYPE_UNAVAILABLE` (exit `5`), and shows a "whiteboards need a tldraw license key" state for existing boards.
 - **LR21.** `slides`: an ordered deck of slides built from layouts that hold text, images, and charts bound to data slots. Presents in the browser and exports HTML in v1. PPTX export may follow in a separate PR.
@@ -134,11 +135,10 @@ Files and folders keep their current behavior.
 
 ### Scope Boundaries
 
-**In scope:** the four v1 live types, grouped revisions, human and agent presence, push data slots, the CLI, the HTTP API, the MCP server, the shared design tokens, and the self-host changes they need.
+**In scope:** the five v1 live types, grouped revisions, human and agent presence, push data slots, the CLI, the HTTP API, the MCP server, the shared design tokens, and the self-host changes they need.
 
 **Out of scope for v1:**
 
-- Sheets (LR18 and U11) pending S3b.
 - Visitors editing through share links, and editor links in general.
 - Pull data sources, where Shelf fetches URLs on a schedule.
 - More than one human user. W1 still applies.
@@ -161,11 +161,12 @@ Approving this plan requires these changes to the Product Contract and the [Deci
 | T5a (one API process) | Keep one process. It now also holds live rooms in memory. |
 | T5b and T5c | Extend content inventory to live objects. Stop admissions, drain, and seal before the offline dump. |
 | T6 and W6 (active content isolation) | No change. Live editors are Shelf code in the web app, not artifact content. |
+| Dashboard CSP | Allow `'wasm-unsafe-eval'` for the sheet editor. Apply the permission to the worker response so IronCalc can initialize there. |
 | Deferred "Real-time viewer updates" | Bring it into scope for the `live` kind only. |
 
 ### Outstanding Questions
 
-- **Q1.** Which sheet engine should Shelf use? S3b surveys engines beyond IronCalc, the current leading candidate. The Formula.js adapter is rejected because it recalculates diamond dependencies incorrectly (S3 RESULT.md).
+- **Q1 (closed).** Use IronCalc for v1. The owner chose it for its three years of development and team backing. S3b measured about 61 ms for a chain edit on a 100,000-cell workbook in Node.
 - **Q2.** Does the tldraw hobby license cover tldraw sync for a self-hosted installation? Ask tldraw before U9.
 - **Q3.** Should a later release allow editor share links for visitors?
 - **Q4.** Are the grouping defaults (120 s idle, 30 min window, 15 s handoff) right? Tune them after dogfooding.
@@ -179,7 +180,7 @@ Approving this plan requires these changes to the Product Contract and the [Deci
 - **KTD1. A live revision is a folder-shaped snapshot.** Sealing writes a `shelf-live-snapshot/v1` manifest over immutable objects, reusing T9: `state.bin` (engine state), `content.json` (canonical, engine-neutral export), `slots.json` (slot version and sealed object references), `slots/*` (payloads), and `assets/*`.
 - **KTD2. Working state lives outside the revision path.** New tables hold the engine state, update journal, open edit groups, and step lists. Backup drains and seals working state before the dump (AE5).
 - **KTD3. Two sync engines share one gateway.**
-  - Yjs with Hocuspocus on `@fastify/websocket` syncs `doc`, `slides`, and `data` (S1 RESULT.md).
+  - Yjs with Hocuspocus on `@fastify/websocket` syncs `doc`, `slides`, `data`, and `sheet`. S1 tested the sync path.
   - tldraw sync (`TLSocketRoom` from `@tldraw/sync-core`) syncs `board` (S2 RESULT.md).
   - Both attach to one WebSocket route in the API process. Both use the same authorization, revocation, and grouping path.
 - **KTD4. Short-lived tickets authenticate WebSockets.**
@@ -225,6 +226,7 @@ Approving this plan requires these changes to the Product Contract and the [Deci
 | `doc` | ProseMirror through Tiptap's MIT core: `@tiptap/extension-collaboration`, `@tiptap/extension-collaboration-caret`, `@tiptap/markdown`. `docx` (MIT) exports DOCX. | Toolbar, menus, block UI, comments, history | Tiptap's Comments, Snapshots, and AI extensions are paid. Do not use them. BlockNote's `xl-*` packages are GPL-3.0. |
 | `slides` | The doc engine with a slide node schema. reveal.js (MIT) presents. pptxgenjs (MIT) can export PPTX in this PR or a follow-up. | Slide layouts, the deck editor, presenter view | PPTist is AGPL-3.0. Polotno needs a license key. |
 | `data` | Vega-Lite (BSD-3-Clause) for charts. react-grid-layout (MIT) for tiles. Arquero (BSD-3-Clause) for transforms. | Tile types, KPI cards, tables, a Shelf chart theme | Grafana is AGPL-3.0. Do not copy its schema or code. |
+| `sheet` | IronCalc (`@ironcalc/wasm`) through the `SheetEngine` port. Run it in a Web Worker in the browser and a worker thread on the server. | Grid, Yjs cell model, range bindings, CSV and XLSX import and export | MIT OR Apache-2.0 |
 | `board` | `tldraw`, `@tldraw/sync`, `@tldraw/sync-core`, tldraw's agent tooling | Storage adapter, asset uploads, theme mapping, key gating | The tldraw SDK license. Production needs a key bound to the domain. |
 
 The sync server is Hocuspocus (MIT). Do not use `y-redis` (its author asks commercial users to buy a license) or `yhub` (AGPL). Multi-instance scaling is out of scope (see Risks).
@@ -244,7 +246,7 @@ flowchart LR
   subgraph API[API process]
     T[Ticket service]
     G[WebSocket gateway]
-    H[Hocuspocus<br/>doc, slides, data]
+    H[Hocuspocus<br/>doc, slides, data, sheet]
     L[TLSocketRoom<br/>board]
     P[Agent peers + pacing]
     E[Grouping service]
@@ -400,7 +402,8 @@ When the anchored content is deleted or the anchor belongs to an earlier documen
 
 - **S1 RESULT.md:** Fastify’s WebSocket plugin passed sync and ticket tests. A client received a sync acknowledgement while PostgreSQL was blocked, then lost the edit after SIGKILL. KTD10 requires a persisted marker.
 - **S2 RESULT.md:** Two browsers saw board changes, and a fresh room loaded a committed PostgreSQL snapshot. Server-side edits worked through `room.storage.transaction()`. Agent canvas presence and the production authorization path still need checks.
-- **S3 RESULT.md:** IronCalc passed 100 curated probes and a synthetic 100,000-cell workbook check. The Formula.js adapter passed 91 probes and failed the diamond dependency test. S3b surveys other engines before sheets enter scope.
+- **S3 RESULT.md:** IronCalc passed 100 curated probes and a synthetic 100,000-cell workbook check. The Formula.js adapter passed 91 probes and failed the diamond dependency test.
+- **[S3b RESULT-S3B.md](https://github.com/amitray007/shelf/blob/spike/live-s3b-sheet-engines/prototypes/live-artifacts/s3-sheet-engine/RESULT-S3B.md):** xlcalc, Formualizer, IronCalc, and Univer each passed all 100 probes. The spike recommended xlcalc for the next prototype. The owner selected IronCalc for v1 (Q1).
 - **S4 RESULT.md:** Two Chromium contexts saw a paced agent edit and cursor from a loopback provider. A direct connection needed an awareness bridge. The spike did not establish PostgreSQL durability.
 
 ### Sequencing
@@ -409,6 +412,7 @@ When the anchored content is deleted or the anchor belongs to an earlier documen
 2. **Data:** Ship dashboards with replace-mode pushes first. Append mode may follow in a separate PR.
 3. **Boards:** Gate shipping on durability, authorization, and agent presence checks. Use the Shelf presence bar if the two-browser agent canvas cursor check fails.
 4. **Slides:** Ship editing and HTML presenting on the doc engine. PPTX export may follow.
+5. **Sheets:** Ship the IronCalc-backed editor after slides.
 
 ---
 
@@ -454,9 +458,9 @@ Add `TLSocketRoom` rooms, PostgreSQL room storage, asset uploads to content stor
 
 Add the slide schema on the doc engine, the layouts, the deck editor, the reveal.js presenter, and HTML export. Check the deck round-trip and HTML presenting. If PPTX export ships in this PR, check that export too.
 
-### U11. Ship `sheet` (deferred)
+### U11. Ship `sheet`
 
-S3b surveys engines beyond IronCalc. After the engine decision, plan the grid, Yjs cell model, range binding, and CSV and XLSX import and export in a separate PR.
+Add the grid, Yjs cell model, range bindings, and CSV and XLSX import and export after U10. Implement `SheetEngine` with IronCalc in the browser and server workers. Enforce the LR18 cell cap and stable row and column IDs. Keep deletion disabled until formula reference behavior is defined and tested. Check recalculation after concurrent edits, read-only bound cells, and round trips with real XLSX files.
 
 ### U12. Update self-hosting and agent docs
 
@@ -464,6 +468,7 @@ Update the proxy and backup steps in `docs/operations/self-hosting.md`, the live
 
 ## Verification Contract
 
+- In WebKit, verify that the sheet editor starts the IronCalc Web Worker under the deployed dashboard CSP and recalculates a formula after a cell edit.
 - Every unit runs its focused tests locally. CI runs the full suite.
 - Browser checks cover Chromium and WebKit, the same browsers as the existing qualification. Verify a same-origin `wss:` connection in WebKit under the dashboard CSP.
 - Security checks:
@@ -479,7 +484,7 @@ Update the proxy and backup steps in `docs/operations/self-hosting.md`, the live
 ## Definition of Done
 
 - The Product Contract and the Decision Register reflect this plan.
-- The four v1 types pass their flows and acceptance examples. Sheets wait for S3b.
+- The five v1 types pass their flows and acceptance examples.
 - File and folder behavior, the renderer, and the existing CLI contract are unchanged, and their tests still pass.
 - `AGENTS.md` documents the live commands and the MCP server.
 

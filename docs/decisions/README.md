@@ -88,6 +88,10 @@ These defaults make the current Product Contract coherent, but they may be revis
 | T5 | Complete self-host deployment shape beyond the T5a-T5c reference, reconciliation, and host-native recovery profiles | Must still include Compose-volume and R2 recovery, online/PITR policy, upgrade, destructive cleanup policy, TLS/reverse-proxy qualification, live R2 conformance, and administrative recovery paths. |
 | T7 | Bulk manifest and export formats | Must preserve per-item results, history, metadata, and relationships. |
 
+## Live sheets
+
+V1 includes sheets after slides. Shelf uses IronCalc through the `SheetEngine` port. See the [Live Artifacts plan](../plans/2026-11-29-1233-feat-live-artifacts-plan.md#u11-ship-sheet).
+
 ## Deferred capabilities
 
 - Arbitrary preview-canvas annotations beyond file-, line-, and range-level review anchors
@@ -96,7 +100,6 @@ These defaults make the current Product Contract coherent, but they may be revis
 - Public profiles
 - Multi-user teams and hosted multi-tenancy
 - Real-time viewer updates for file and folder artifacts. Latest live shares update while open. [Live Artifacts plan](../plans/2026-11-29-1233-feat-live-artifacts-plan.md#scope-boundaries).
-- Live sheets pending engine spike S3b. [Live Artifacts plan](../plans/2026-11-29-1233-feat-live-artifacts-plan.md#u11-ship-sheet-deferred).
 - Live visitor editing and editor share links, scheduled pull data sources, offline browser editing, native desktop support for live artifacts, and conversion between live and file or folder kinds. W1 continues to limit the installation to one human owner. [Live Artifacts plan](../plans/2026-11-29-1233-feat-live-artifacts-plan.md#scope-boundaries).
 
 When a decision is made, update the Product Contract first if behavior changes, then move or replace the corresponding register entry.
