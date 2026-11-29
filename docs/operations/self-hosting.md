@@ -104,6 +104,11 @@ as `1` for exactly one proxy. A hop count requires every request to take that pa
 to set or append the actual client IP in `X-Forwarded-For`. The default is `false`, which uses
 the connection's peer IP.
 
+Live revocation events reach sockets in the API process that handled the change. Other API
+processes recheck each socket's authority within 60 seconds. That recheck also reads the
+Protected share's session budget. Reaching the budget blocks new visitor sessions. An existing
+Protected session can stay connected until its own expiry, the share's expiry, or revocation.
+
 The renderer builds each folder preview's Content Security Policy from the request `Host` header.
 The reverse proxy must forward the browser's original `Host` to the renderer. Traefik, which
 Dokploy uses, and Caddy do this by default; nginx needs `proxy_set_header Host $host;`. Folder

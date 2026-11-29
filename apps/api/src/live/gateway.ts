@@ -6,6 +6,7 @@ import type { RawData, WebSocket } from 'ws';
 import type { LiveEngine, LiveFirstMessage } from './engines.js';
 import { type LiveRevocations, matchesRevocation } from './revocations.js';
 
+const FIRST_FRAME_LIMIT = 4 * 1024;
 const AUTH_TIMEOUT_MS = 5_000;
 const RECHECK_TIMEOUT_MS = 4_000;
 const RECHECK_INTERVAL_MS = 60_000 - RECHECK_TIMEOUT_MS;
@@ -45,7 +46,9 @@ export async function registerLiveGateway(
 
   function takeSeat(claims: LiveTicketClaims): (() => void) | undefined {
     const id = claims.artifactId;
-    const owner = claims.authority.kind === 'human-session';
+    const owner =
+      claims.authority.kind === 'human-session' ||
+      (claims.authority.kind === 'access-credential' && claims.permission === 'edit');
     const room = rooms.get(id) ?? { total: 0, guests: 0 };
     if (room.total >= ROOM_LIMIT || (!owner && room.guests >= ROOM_LIMIT - RESERVED_OWNER_SEATS)) {
       return undefined;
@@ -206,7 +209,10 @@ export async function registerLiveGateway(
     }
 
     function receiveFirst(data: RawData, binary: boolean): void {
-      if (firstReceived) {
+      const size = Array.isArray(data)
+        ? data.reduce((bytes, chunk) => bytes + chunk.byteLength, 0)
+        : data.byteLength;
+      if (firstReceived || size > FIRST_FRAME_LIMIT) {
         disconnect();
         return;
       }
