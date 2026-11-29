@@ -76,7 +76,7 @@ function addParagraph(document: Y.Doc, value: string) {
   document.getXmlFragment('default').push([paragraph]);
 }
 
-async function fetchStreamingRows(url: string, rows: object[]) {
+async function fetchStreamingSealedRows(url: string, rows: object[]) {
   const byteCount = Buffer.byteLength(JSON.stringify(rows));
   const pause = Promise.withResolvers<undefined>();
   const read = LocalContentStorage.prototype.read;
@@ -489,7 +489,7 @@ it.skipIf(adminUrl === undefined)(
       expect(
         (await editData('data-reference', [{ op: 'upsertTile', tileId: 'revenue', tile }])).ok,
       ).toBe(true);
-      const current = await fetchStreamingRows(publicSlot, storedRows);
+      const current = await fetch(publicSlot, { signal: AbortSignal.timeout(3_000) });
       expect(current.status).toBe(200);
       expect(await current.json()).toMatchObject({ version: 1, fields: [], rows: storedRows });
       expect(await (await protectedSlot()).json()).toMatchObject({ rows: storedRows });
@@ -506,7 +506,7 @@ it.skipIf(adminUrl === undefined)(
       expect(await (await fetch(`${pinnedBase}/data`)).json()).toMatchObject({
         tiles: { revenue: tile },
       });
-      const pinned = await fetchStreamingRows(`${pinnedBase}/slots/revenue`, storedRows);
+      const pinned = await fetchStreamingSealedRows(`${pinnedBase}/slots/revenue`, storedRows);
       expect(await pinned.json()).toMatchObject({
         version: 1,
         fields: ['cents', 'label'],
