@@ -247,7 +247,12 @@ test('push redraws Latest, sealed pin survives eviction, invalid push keeps the 
     await page.evaluate(axe.source);
     const { violations } = await page.evaluate(() => axe.run('.data-dashboard'));
     expect(violations.filter(({ impact }) => impact === 'critical' || impact === 'serious')).toEqual([]);
+    const latestChart = latest.locator('.data-chart');
+    const initialWidth = (await latestChart.boundingBox())?.width ?? 0;
     await latest.setViewportSize({ width: 1440, height: 900 });
+    await expect
+      .poll(async () => (await latestChart.boundingBox())?.width ?? 0)
+      .toBeGreaterThan(initialWidth);
     await expectChartFits(latest);
     await latest.screenshot({ path: join(reportDir, `${testInfo.project.name}-latest.png`) });
     await latest.setViewportSize({ width: 768, height: 1024 });
