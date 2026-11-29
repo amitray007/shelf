@@ -19,6 +19,7 @@ export type ShelfServerEnvironment = ShelfEnvironment;
 
 export const DEFAULT_MAX_FILE_BYTES = 256 * 1024 * 1024;
 export const MAX_CONFIGURED_FILE_BYTES = 1024 * 1024 * 1024;
+export const DEFAULT_BOARD_ASSET_MAX_BYTES = 100 * 1024 * 1024;
 
 export interface ShelfServerConfig {
   host: string;
@@ -27,6 +28,7 @@ export interface ShelfServerConfig {
   trustProxy?: number | string[];
   boardEnabled?: boolean;
   tldrawLicenseKey?: string;
+  boardAssetMaxBytes?: number;
   sheetsEnabled?: boolean;
   liveGrouping?: LiveGroupingOptions;
   liveAgentPacing?: LiveAgentPacing;
@@ -157,6 +159,14 @@ export function loadPrivacyKey(environment: ShelfServerEnvironment): Promise<str
 
 export type LiveAgentPacing = 'auto' | 'always' | 'off';
 
+function boardAssetMaxBytes(value: string | undefined): number {
+  if (value === undefined) return DEFAULT_BOARD_ASSET_MAX_BYTES;
+  const bytes = Number(value);
+  if (!/^\d+$/u.test(value) || !Number.isSafeInteger(bytes) || bytes <= 0)
+    throw new Error('SHELF_LIVE_BOARD_ASSET_MAX_BYTES must be a positive safe integer.');
+  return bytes;
+}
+
 function liveDuration(
   environment: ShelfServerEnvironment,
   name: string,
@@ -256,6 +266,7 @@ export async function loadShelfServerConfig(
     },
     liveAgentPacing,
     sheetsEnabled: environment.SHELF_LIVE_SHEETS === 'true',
+    boardAssetMaxBytes: boardAssetMaxBytes(environment.SHELF_LIVE_BOARD_ASSET_MAX_BYTES),
     host,
     port,
     maxFileBytes,

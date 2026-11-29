@@ -9,6 +9,7 @@ import type { WebSocket } from 'ws';
 
 import type { LiveAgentPacing } from '../../../server-config.js';
 import type { LiveEngine, LiveFirstMessage } from '../../engines.js';
+import { createFrameBudget } from '../frame-budget.js';
 import { type AgentPeer, createYjsAgentRunner } from './agent.js';
 import {
   compactYjsState,
@@ -30,17 +31,12 @@ interface Context extends PresencePeer {
   socket: WebSocket;
   signal: AbortSignal;
   address: string;
-  queue: { bytes: number; frames: number };
+  budget: ReturnType<typeof createFrameBudget>;
   invalidated: AbortController;
-  rate: { tokens: number; at: number };
   ready: { connected: boolean };
   saved?: number | undefined;
 }
 
-const MAX_QUEUE_BYTES = 2 * 1024 * 1024;
-const MAX_QUEUE_FRAMES = 128;
-const RATE_PER_SECOND = 32;
-const RATE_BURST = 128;
 const SOCKET_REQUEST = new Request('http://localhost/api/v1/live/connect');
 const rejected = { code: 4403, reason: 'Live document access or update rejected' };
 const incomingTypes = new Set([
@@ -216,8 +212,7 @@ export function createYjsEngine(options: YjsEngineOptions) {
       }
     },
     async afterHandleMessage({ context, connection, update }) {
-      context.queue.bytes -= update.byteLength;
-      context.queue.frames -= 1;
+      context.budget.release(update.byteLength);
       if (context.saved !== undefined) {
         connection.sendStateless(`saved: ${context.saved}`);
         context.saved = undefined;
@@ -232,20 +227,9 @@ export function createYjsEngine(options: YjsEngineOptions) {
   ): void {
     try {
       const bytes = frameBytes(message);
+      if (!message.binary || !context.budget.accept(bytes.byteLength)) throw rejected;
       const { address, type } = readFrame(bytes);
-      if (!message.binary || address !== context.address || !incomingTypes.has(type))
-        throw rejected;
-      const now = performance.now();
-      const rate = context.rate;
-      rate.tokens = Math.min(RATE_BURST, rate.tokens + ((now - rate.at) * RATE_PER_SECOND) / 1_000);
-      rate.at = now;
-      if (rate.tokens < 1) throw rejected;
-      rate.tokens -= 1;
-
-      context.queue.bytes += bytes.byteLength;
-      context.queue.frames += 1;
-      if (context.queue.bytes > MAX_QUEUE_BYTES || context.queue.frames > MAX_QUEUE_FRAMES)
-        throw rejected;
+      if (address !== context.address || !incomingTypes.has(type)) throw rejected;
       forward(bytes);
     } catch {
       disconnect(context);
@@ -286,8 +270,7 @@ export function createYjsEngine(options: YjsEngineOptions) {
           agent,
           name: (agent?.input.name ?? options.actorName?.(claims) ?? defaultName).slice(0, 128),
           address: readFrame(bytes).address,
-          queue: { bytes: 0, frames: 0 },
-          rate: { tokens: RATE_BURST, at: performance.now() },
+          budget: createFrameBudget(),
           ready: { connected: false },
         };
         const connection = hocuspocus.handleConnection(socket, SOCKET_REQUEST, context);

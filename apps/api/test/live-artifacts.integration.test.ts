@@ -224,6 +224,35 @@ suite('live artifact HTTP routes with PostgreSQL', () => {
     expect(await artifacts.repositories.getSettings(id)).toMatchObject({ liveType });
   });
 
+  it('rejects unsupported schema keywords in top-level and nested slot declarations', async () => {
+    const artifactId = await create();
+    const url = `${createPath}/${artifactId}/slots/revenue`;
+    for (const schema of [
+      { type: 'object', $id: 123 },
+      { type: 'object', patternProperties: { count: { type: 'integer' } } },
+      { type: 'object', properties: { label: { type: 'string', pattern: '^item' } } },
+      { type: 'object', properties: { label: { type: 'string', format: 'email' } } },
+      {
+        type: 'object',
+        properties: { count: { $ref: '#/properties/other' }, other: { type: 'integer' } },
+      },
+    ]) {
+      const response = await app.inject({
+        method: 'PUT',
+        url,
+        headers: headers('editor'),
+        payload: { mode: 'replace', schema },
+      });
+      expect(response.statusCode).toBe(400);
+      expect(response.json()).toMatchObject({
+        error: { code: 'INVALID_REQUEST', details: [{ field: 'schema' }] },
+      });
+    }
+    expect(
+      await artifacts.repositories.getSlot({ artifactId, slotName: 'revenue' }),
+    ).toBeUndefined();
+  });
+
   it('reads settings, restricts edit mode, and keeps feeder pushes available when locked', async () => {
     const artifactId = await create();
     const root = `${createPath}/${artifactId}`;

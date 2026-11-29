@@ -67,7 +67,11 @@ describe('loadShelfServerConfig', () => {
   it('defaults to direct IPs and disables boards and sheets', async () => {
     const config = await loadShelfServerConfig(environment());
     expect(config.trustProxy).toBeUndefined();
-    expect(config).toMatchObject({ boardEnabled: false, sheetsEnabled: false });
+    expect(config).toMatchObject({
+      boardEnabled: false,
+      sheetsEnabled: false,
+      boardAssetMaxBytes: 104_857_600,
+    });
   });
 
   it('accepts explicit proxy ranges and opt-in live types', async () => {
@@ -105,11 +109,13 @@ describe('loadShelfServerConfig', () => {
           SHELF_LIVE_MAX_GROUP_MINUTES: '4',
           SHELF_LIVE_HANDOFF_SECONDS: '2',
           SHELF_LIVE_AGENT_PACING: 'off',
+          SHELF_LIVE_BOARD_ASSET_MAX_BYTES: '1234',
         }),
       ),
     ).resolves.toMatchObject({
       liveGrouping: { idleMs: 3_000, maxWindowMs: 240_000, handoffMs: 2_000 },
       liveAgentPacing: 'off',
+      boardAssetMaxBytes: 1_234,
     });
   });
 
@@ -118,6 +124,7 @@ describe('loadShelfServerConfig', () => {
     ['SHELF_LIVE_MAX_GROUP_MINUTES', '1.5'],
     ['SHELF_LIVE_HANDOFF_SECONDS', '2147484'],
     ['SHELF_LIVE_AGENT_PACING', 'sometimes'],
+    ['SHELF_LIVE_BOARD_ASSET_MAX_BYTES', '0'],
   ])('rejects an invalid %s', async (key, value) => {
     await expect(loadShelfServerConfig(environment({ [key]: value }))).rejects.toThrow(key);
   });

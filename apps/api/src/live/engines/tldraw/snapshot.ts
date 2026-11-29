@@ -57,9 +57,41 @@ function assetPath(record: TLRecord, artifactId: string): string[] {
 }
 
 export function boardSnapshotAssets(snapshot: RoomSnapshot, artifactId: string): string[] {
-  return [
-    ...new Set(snapshot.documents.flatMap(({ state }) => assetPath(state as TLRecord, artifactId))),
-  ].sort();
+  return assetPaths(
+    snapshot.documents.map(({ state }) => state as TLRecord),
+    artifactId,
+  );
+}
+
+function assetPaths(records: readonly TLRecord[], artifactId: string): string[] {
+  return [...new Set(records.flatMap((record) => assetPath(record, artifactId)))].sort();
+}
+
+function referencedAssetPaths(records: readonly TLRecord[], artifactId: string): string[] {
+  const referenced = new Set<string>();
+  for (const record of records) {
+    if (
+      record.typeName === 'shape' &&
+      (record.type === 'image' || record.type === 'video') &&
+      record.props.assetId !== null
+    )
+      referenced.add(record.props.assetId);
+  }
+  return assetPaths(
+    records.filter((record) => referenced.has(record.id)),
+    artifactId,
+  );
+}
+
+export function boardReferencesAsset(
+  snapshot: RoomSnapshot,
+  artifactId: string,
+  path: string,
+): boolean {
+  return referencedAssetPaths(
+    snapshot.documents.map(({ state }) => state as TLRecord),
+    artifactId,
+  ).includes(path);
 }
 
 export const boardSnapshotSource: LiveSnapshotSource = {
@@ -76,7 +108,7 @@ export const boardSnapshotSource: LiveSnapshotSource = {
     return {
       state: state.state,
       content: Buffer.from(JSON.stringify(canonicalJson(records))),
-      assets: boardSnapshotAssets(snapshot, settings.artifactId),
+      assets: referencedAssetPaths(records, settings.artifactId),
       slots: [],
     };
   },

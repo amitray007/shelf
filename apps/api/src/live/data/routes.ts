@@ -1,3 +1,5 @@
+import { createHash } from 'node:crypto';
+import { Readable } from 'node:stream';
 import {
   ErrorEnvelopeSchema,
   LiveSlotNameSchema,
@@ -11,17 +13,19 @@ import {
   createShareResolutionService,
   ShareNotFoundError,
   type LiveRepositories,
-  type LiveSlotVersion,
-  type SealedContent,
 } from '@shelf/core';
 import { slotFields } from '@shelf/core/live/data';
+import { JSONParser, type ParsedElementInfo } from '@streamparser/json-node';
 import type { FastifyInstance, FastifyReply, FastifyRequest } from 'fastify';
 import { Type } from 'typebox';
 
 import type { ShelfAppDependencies } from '../../app.js';
+import { matchesEntityTag } from '../../content-delivery.js';
 import { requestCancellationSignal } from '../../request-cancellation.js';
 import { readViewerSessionCookie } from '../../routes/shares.js';
-import { invalidSlot } from '../slots.js';
+import { invalidSlot, readLiveJson } from '../slots.js';
+import { committedSlotNames } from '../snapshot.js';
+import { liveVisitorReadLimiter } from '../visitor-limits.js';
 
 interface SlotQuery {
   version?: number;
@@ -50,28 +54,48 @@ const response = {
     createdAt: Type.Union([Type.String(), Type.Null()]),
     rows: Type.Array(LiveSlotRowSchema),
   }),
+  304: Type.Null(),
   '4xx': ErrorEnvelopeSchema,
   '5xx': ErrorEnvelopeSchema,
 };
 
-async function readJson<T>(
-  store: ShelfAppDependencies['contentReader'],
-  content: SealedContent,
-  signal: AbortSignal,
-): Promise<T> {
-  const chunks: Uint8Array[] = [];
-  for await (const chunk of await store.read(content, { signal })) chunks.push(chunk);
-  return JSON.parse(Buffer.concat(chunks).toString('utf8')) as T;
+interface SlotBody {
+  slotName: string;
+  version: number | null;
+  createdAt: string | null;
 }
 
-export function readSlotRows(
-  version: LiveSlotVersion,
-  dependencies: Pick<ShelfAppDependencies, 'contentReader'>,
-  signal: AbortSignal,
-): Promise<import('@shelf/contracts').LiveSlotRow[]> {
-  return 'inlineRows' in version.payload
-    ? Promise.resolve(version.payload.inlineRows)
-    : readJson(dependencies.contentReader, version.payload, signal);
+function revalidate(reply: FastifyReply, identity: unknown[]): boolean {
+  const hash = createHash('sha256').update(JSON.stringify(identity)).digest('hex');
+  const tag = `"${hash}"`;
+  reply.header('ETag', tag).header('Cache-Control', 'private, no-cache');
+  if (!matchesEntityTag(reply.request.headers['if-none-match'], tag)) return false;
+  void reply.code(304).send();
+  return true;
+}
+
+async function* streamWorkingRows(
+  body: SlotBody,
+  fields: string[],
+  rows: AsyncIterable<Uint8Array>,
+) {
+  yield JSON.stringify({ ...body, fields }).slice(0, -1) + ',"rows":';
+  yield* rows;
+  yield '}';
+}
+
+async function* streamSealedRows(body: SlotBody, rows: AsyncIterable<Uint8Array>) {
+  yield JSON.stringify(body).slice(0, -1) + ',"rows":[';
+  const fields = new Set<string>();
+  let separator = '';
+  const parser = new JSONParser({ paths: ['$.*'], keepStack: false, stringBufferSize: 64 * 1024 });
+  const parsed: AsyncIterable<ParsedElementInfo> = Readable.from(rows).compose(parser);
+  for await (const { value } of parsed) {
+    for (const field of Object.keys(value as object)) fields.add(field);
+    yield separator + JSON.stringify(value);
+    separator = ',';
+  }
+  yield `],"fields":${JSON.stringify([...fields])}}`;
 }
 
 async function workingSlot(
@@ -81,22 +105,36 @@ async function workingSlot(
   slotName: string,
   query: SlotQuery,
   signal: AbortSignal,
+  reply: FastifyReply,
+  visitorEpoch?: number,
 ) {
   const key = { artifactId, slotName };
   const declaration = await repositories.getSlot(key);
-  if (declaration === undefined)
+  if (declaration === undefined) {
+    if (visitorEpoch !== undefined) throw new ShareNotFoundError();
     throw invalidSlot('The slot has not been declared.', 'slot', 'is unknown');
-  const version = await repositories.readSlotVersion({ ...key, ...query });
+  }
+  const version = await repositories.readSlotVersion(
+    visitorEpoch === undefined ? { ...key, ...query } : key,
+  );
+  if (visitorEpoch !== undefined && query.version !== undefined && version?.version !== query.version)
+    throw new ShareNotFoundError();
   if (query.version !== undefined && version === undefined) {
     throw invalidSlot('The slot version is unavailable.', 'version', 'is unknown');
   }
-  return {
+  const body = {
     slotName,
-    fields: [...slotFields(declaration.schema)],
     version: version?.version ?? null,
     createdAt: version?.createdAt.toISOString() ?? null,
-    rows: version === undefined ? [] : await readSlotRows(version, dependencies, signal),
   };
+  const fields = [...slotFields(declaration.schema)];
+  const payload = version?.payload;
+  const content = payload === undefined || 'inlineRows' in payload ? payload : payload.contentHash;
+  if (revalidate(reply, ['working', artifactId, visitorEpoch, body, fields, content])) return reply;
+  if (payload === undefined || 'inlineRows' in payload)
+    return { ...body, fields, rows: payload?.inlineRows ?? [] };
+  const rows = await dependencies.contentReader.read(payload, { signal });
+  return reply.type('application/json').send(Readable.from(streamWorkingRows(body, fields, rows)));
 }
 
 async function sealedSlot(
@@ -107,11 +145,12 @@ async function sealedSlot(
   slotName: string,
   query: SlotQuery,
   signal: AbortSignal,
+  reply: FastifyReply,
 ) {
   const snapshot = await repositories.readLiveSnapshot(artifactId, revisionId);
   const index = snapshot?.entries.find((entry) => entry.path === 'slots.json');
   if (index?.kind !== 'file') throw new ShareNotFoundError();
-  const slots = await readJson<
+  const slots = await readLiveJson<
     { slotName: string; version: number; path: string; createdAt?: string }[]
   >(dependencies.contentReader, index.content, signal);
   const found = slots.find((entry) => entry.slotName === slotName);
@@ -119,18 +158,15 @@ async function sealedSlot(
     throw new ShareNotFoundError();
   const file = snapshot?.entries.find((entry) => entry.path === found.path);
   if (file?.kind !== 'file') throw new ShareNotFoundError();
-  const rows = await readJson<import('@shelf/contracts').LiveSlotRow[]>(
-    dependencies.contentReader,
-    file.content,
-    signal,
-  );
-  return {
+  const body = {
     slotName,
-    fields: [...new Set(rows.flatMap(Object.keys))],
     version: found.version,
     createdAt: found.createdAt ?? null,
-    rows,
   };
+  if (revalidate(reply, ['sealed', artifactId, revisionId, body, file.content.contentHash]))
+    return reply;
+  const rows = await dependencies.contentReader.read(file.content, { signal });
+  return reply.type('application/json').send(Readable.from(streamSealedRows(body, rows)));
 }
 
 export function registerDataSlotRoutes(
@@ -147,6 +183,7 @@ export function registerDataSlotRoutes(
     ...(dependencies.shareClock === undefined ? {} : { clock: dependencies.shareClock }),
   });
   const clock = dependencies.shareClock ?? (() => new Date());
+  const limitVisitor = liveVisitorReadLimiter(app, clock);
 
   function protectedAuthority(request: FastifyRequest, shareId: string) {
     const token = readViewerSessionCookie(request, shareId);
@@ -162,6 +199,7 @@ export function registerDataSlotRoutes(
     liveType: 'data' | 'slides',
     authority: Parameters<typeof resolve>[0]['authority'],
     signal: AbortSignal,
+    reply: FastifyReply,
   ) {
     const share = await resolve({ authority, signal });
     if (share.target.mode !== 'pinned') throw new ShareNotFoundError();
@@ -172,7 +210,11 @@ export function registerDataSlotRoutes(
     const snapshot = await repository.readLiveSnapshot(artifactId, share.target.revisionId);
     const file = snapshot?.entries.find((entry) => entry.path === 'content.json');
     if (file?.kind !== 'file') throw new ShareNotFoundError();
-    return readJson(dependencies.contentReader, file.content, signal);
+    const bytes = await dependencies.contentReader.read(file.content, { signal });
+    return reply
+      .type('application/json')
+      .header('Content-Length', file.content.byteCount)
+      .send(Readable.from(bytes));
   }
 
   function protect(reply: FastifyReply): void {
@@ -184,11 +226,14 @@ export function registerDataSlotRoutes(
     slot: string,
     query: SlotQuery,
     signal: AbortSignal,
+    reply: FastifyReply,
   ) {
     const share = await resolve({ authority, signal });
     const repository = repositories();
     const { artifactId } = share.artifact;
-    const liveType = (await repository.getSettings(artifactId))?.liveType;
+    const settings = await repository.getSettings(artifactId);
+    if (settings === undefined) throw new ShareNotFoundError();
+    const { liveType } = settings;
     if (liveType !== 'data' && liveType !== 'slides')
       throw new ShareNotFoundError();
     // Share visitors may read the current payload, or the exact payload sealed into their pin.
@@ -201,12 +246,12 @@ export function registerDataSlotRoutes(
         slot,
         query,
         signal,
+        reply,
       );
     }
-    const current = await workingSlot(repository, dependencies, artifactId, slot, {}, signal);
-    if (query.version !== undefined && current.version !== query.version)
-      throw new ShareNotFoundError();
-    return current;
+    const slots = await committedSlotNames(repository, { artifactId, epoch: settings.epoch, liveType });
+    if (!slots?.has(slot)) throw new ShareNotFoundError();
+    return workingSlot(repository, dependencies, artifactId, slot, query, signal, reply, settings.epoch);
   }
 
   app.get<{ Params: MemberParams; Querystring: SlotQuery }>(
@@ -228,7 +273,7 @@ export function registerDataSlotRoutes(
       const liveType = (await repository.getSettings(id))?.liveType;
       if (liveType !== 'data' && liveType !== 'slides')
         throw new ArtifactNotFoundError();
-      return workingSlot(repository, dependencies, id, slot, request.query, signal);
+      return workingSlot(repository, dependencies, id, slot, request.query, signal, reply);
     },
   );
 
@@ -244,12 +289,14 @@ export function registerDataSlotRoutes(
     },
     async (request, reply) => {
       protect(reply);
+      if (!limitVisitor(request, reply)) return reply;
       const { shareId, slot } = request.params;
       return visitor(
         protectedAuthority(request, shareId),
         slot,
         request.query,
         requestCancellationSignal(request, reply),
+        reply,
       );
     },
   );
@@ -266,11 +313,13 @@ export function registerDataSlotRoutes(
     },
     async (request, reply) => {
       protect(reply);
+      if (!limitVisitor(request, reply)) return reply;
       return visitor(
         { type: 'public', publicCode: request.params.selector },
         request.params.slot,
         request.query,
         requestCancellationSignal(request, reply),
+        reply,
       );
     },
   );
@@ -289,10 +338,12 @@ export function registerDataSlotRoutes(
     },
     async (request, reply) => {
       protect(reply);
+      if (!limitVisitor(request, reply)) return reply;
       return pinnedContent(
         'data',
         protectedAuthority(request, request.params.shareId),
         requestCancellationSignal(request, reply),
+        reply,
       );
     },
   );
@@ -307,10 +358,12 @@ export function registerDataSlotRoutes(
     },
     async (request, reply) => {
       protect(reply);
+      if (!limitVisitor(request, reply)) return reply;
       return pinnedContent(
         'data',
         { type: 'public', publicCode: request.params.selector },
         requestCancellationSignal(request, reply),
+        reply,
       );
     },
   );
@@ -327,10 +380,12 @@ export function registerDataSlotRoutes(
     },
     async (request, reply) => {
       protect(reply);
+      if (!limitVisitor(request, reply)) return reply;
       return pinnedContent(
         'slides',
         protectedAuthority(request, request.params.shareId),
         requestCancellationSignal(request, reply),
+        reply,
       );
     },
   );
@@ -345,10 +400,12 @@ export function registerDataSlotRoutes(
     },
     async (request, reply) => {
       protect(reply);
+      if (!limitVisitor(request, reply)) return reply;
       return pinnedContent(
         'slides',
         { type: 'public', publicCode: request.params.selector },
         requestCancellationSignal(request, reply),
+        reply,
       );
     },
   );

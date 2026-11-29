@@ -9,7 +9,7 @@ import {
   type SheetInput,
 } from '@shelf/core/live/sheets';
 import * as Y from 'yjs';
-import { readSlotRows } from '../data/routes.js';
+import { readSlotRows } from '../slots.js';
 
 export function emptySheetState() {
   const doc = new Y.Doc();

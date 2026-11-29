@@ -7,8 +7,14 @@ import { join } from 'node:path';
 
 import { type Browser, chromium, expect as expectBrowser } from '@playwright/test';
 import type { DashboardAccessService } from '@shelf/auth';
-import { createLiveGroupingService, createLiveRestoreService, createLiveSealer } from '@shelf/core';
 import {
+  createLiveGroupingService,
+  createLiveRestoreService,
+  createLiveSealer,
+  type StoredShare,
+} from '@shelf/core';
+import {
+  AssetRecordType,
   createPostgresDatabase,
   createPostgresLiveRepositories,
   migratePostgresToLatest,
@@ -25,6 +31,8 @@ import { describe, expect, it, vi } from 'vitest';
 import { WebSocket } from 'ws';
 
 import { createShelfApp } from '../src/app.js';
+import { MemoryRevisionRepository } from '../src/adapters/memory-revision-repository.js';
+import { MemoryShareRepository } from '../src/adapters/memory-share-repository.js';
 import { createLiveEngineRegistry } from '../src/live/engines.js';
 import {
   boardSnapshotSource,
@@ -126,6 +134,25 @@ describePostgres('tldraw board gateway on PostgreSQL', () => {
       const board = createBoardEngine(dependencies, 'server-test-only');
       if (board === undefined) throw new Error('Board engine missing.');
       const engines = createLiveEngineRegistry();
+      const shares = new MemoryShareRepository(new MemoryRevisionRepository());
+      const share: StoredShare = {
+        shareId: 'shr_0123456789abcdefghijkl',
+        artifactId,
+        installationId: 'installation',
+        workspaceId: 'workspace',
+        accessType: 'public',
+        publicCode: 'abcDEF012345',
+        target: { mode: 'latest' },
+        commentPolicy: 'off',
+        createdAt: now().toISOString(),
+        createdByActorId: 'owner',
+        expiresAt: null,
+        maxSessions: null,
+        sessionsUsed: 0,
+        revokedAt: null,
+        revokedByActorId: null,
+      };
+      vi.spyOn(shares, 'findShareByPublicCode').mockResolvedValue(share);
       const fixtureHtml = await readFile(new URL('fixtures/board-presence.html', import.meta.url));
       app = await createShelfApp({
         stagingRoot: root,
@@ -149,9 +176,11 @@ describePostgres('tldraw board gateway on PostgreSQL', () => {
         authorizer: { async authorize() {} },
         contentStore: store,
         contentReader: store,
+        shareRepository: shares,
         live: {
           origin,
           engines,
+          boardAssetMaxBytes: 80,
           board: {
             ...board,
             register(fastify, appDependencies, live, mintAgentTicket) {
@@ -219,6 +248,16 @@ describePostgres('tldraw board gateway on PostgreSQL', () => {
       };
       const editor = await open('owner', 'edit');
       const viewer = await open('viewer', 'view');
+      const clock = vi.spyOn(performance, 'now').mockReturnValue(100);
+      try {
+        const bounded = await open('viewer', 'view');
+        bounded.socket.send('{"type":"ping"}');
+        await vi.waitFor(() => expect(bounded.events).toContainEqual({ type: 'pong' }));
+        for (let index = 0; index < 128; index += 1) bounded.socket.send('{"type":"ping"}');
+        await vi.waitFor(() => expect(bounded.socket.readyState).toBe(WebSocket.CLOSED));
+      } finally {
+        clock.mockRestore();
+      }
       const forged = InstancePresenceRecordType.create({
         id: InstancePresenceRecordType.createId(),
         userId: createUserId('forged'),
@@ -470,14 +509,15 @@ describePostgres('tldraw board gateway on PostgreSQL', () => {
         'iVBORw0KGgoAAAANSUhEUgAAAAEAAAABCAQAAAC1HAwCAAAAC0lEQVR42mP8/x8AAwMCAO+aH9sAAAAASUVORK5CYII=',
         'base64',
       );
-      const payload = Buffer.concat([
-        Buffer.from(
-          '--board-img\r\nContent-Disposition: form-data; name="file"; filename="pixel.png"\r\nContent-Type: image/png\r\n\r\n',
-        ),
-        image,
-        Buffer.from('\r\n--board-img--\r\n'),
-      ]);
-      const upload = (actor: string) =>
+      const multipart = (bytes: Buffer) =>
+        Buffer.concat([
+          Buffer.from(
+            '--board-img\r\nContent-Disposition: form-data; name="file"; filename="pixel.png"\r\nContent-Type: image/png\r\n\r\n',
+          ),
+          bytes,
+          Buffer.from('\r\n--board-img--\r\n'),
+        ]);
+      const upload = (actor: string, bytes = image) =>
         api.inject({
           method: 'POST',
           url: path,
@@ -485,7 +525,7 @@ describePostgres('tldraw board gateway on PostgreSQL', () => {
             authorization: actor,
             'content-type': 'multipart/form-data; boundary=board-img',
           },
-          payload,
+          payload: multipart(bytes),
         });
       expect((await upload('viewer')).statusCode).toBe(403);
       const beforeUpload = (await store.inventory()).sealed.length;
@@ -494,11 +534,76 @@ describePostgres('tldraw board gateway on PostgreSQL', () => {
       expect(duplicate.statusCode, duplicate.body).toBe(201);
       expect(duplicate.json()).toEqual(uploaded.json());
       expect((await store.inventory()).sealed).toHaveLength(beforeUpload + 1);
+      const overflow = await upload('owner', Buffer.concat([image, Buffer.of(0)]));
+      expect(overflow.statusCode).toBe(413);
+      expect(overflow.json()).toMatchObject({ error: { code: 'LIVE_STATE_TOO_LARGE' } });
+      expect((await store.inventory()).sealed).toHaveLength(beforeUpload + 1);
       const assetUrl = uploaded.json<{ src: string }>().src;
       expect((await api.inject({ url: assetUrl })).statusCode).toBe(401);
       expect(
         (await api.inject({ url: assetUrl, headers: { authorization: 'viewer' } })).rawPayload,
       ).toEqual(image);
+      const publicAssetUrl = `/api/v1/public/shares/by-selector/${share.publicCode}/live/assets/${assetUrl.split('/').at(-1)}`;
+      const publicAsset = () => api.inject({ url: publicAssetUrl });
+      expect((await publicAsset()).statusCode).toBe(404);
+      const asset = AssetRecordType.create({
+        id: AssetRecordType.createId('pixel'),
+        type: 'image',
+        props: {
+          src: assetUrl,
+          w: 1,
+          h: 1,
+          name: 'Pixel',
+          isAnimated: false,
+          mimeType: 'image/png',
+        },
+      });
+      sendPush(activeEditor, 1, { diff: { [asset.id]: ['put', asset] } });
+      await vi.waitFor(async () =>
+        expect((await repositories.readState(artifactId))?.state.committedSequence).toBe(5),
+      );
+      expect((await publicAsset()).statusCode).toBe(404);
+      const unplaced = await grouping.checkpoint({ artifactId, epoch: 1 });
+      if (unplaced === null) throw new Error('Expected a board revision for the asset record.');
+      const unplacedSnapshot = await repositories.readLiveSnapshot(artifactId, unplaced);
+      expect(unplacedSnapshot?.entries.map(({ path: entry }) => entry)).not.toContain(
+        `assets/${assetUrl.split('/').at(-1)}`,
+      );
+      await board.applyBoardOperations({
+        ...op,
+        idempotencyKey: 'place-pixel',
+        operations: [
+          {
+            op: 'createShapes',
+            shapes: [
+              {
+                shapeId: 'pixel',
+                shape: {
+                  type: 'image',
+                  props: {
+                    w: 1,
+                    h: 1,
+                    assetId: asset.id,
+                    playing: false,
+                    url: '',
+                    crop: null,
+                    flipX: false,
+                    flipY: false,
+                    altText: '',
+                  },
+                },
+              },
+            ],
+          },
+        ],
+      });
+      expect((await publicAsset()).rawPayload).toEqual(image);
+      await board.applyBoardOperations({
+        ...op,
+        idempotencyKey: 'remove-pixel',
+        operations: [{ op: 'deleteShapes', shapeIds: ['pixel'] }],
+      });
+      expect((await publicAsset()).statusCode).toBe(404);
 
       const epochChanged = once(activeEditor.socket, 'close');
       const restore = createLiveRestoreService({
@@ -574,6 +679,30 @@ describePostgres('tldraw board gateway on PostgreSQL', () => {
       expect(transactions).toHaveBeenCalledWith(artifactId, expect.any(Function));
       expect(JSON.stringify(rehydrated.events[0])).toContain(page.id);
       transactions.mockRestore();
+
+      const lockedEditor = await open('owner', 'edit');
+      const queued = Promise.withResolvers<undefined>();
+      const proceed = Promise.withResolvers<undefined>();
+      const liveTransaction = repositories.transaction;
+      const pauseSnapshot = vi
+        .spyOn(repositories, 'transaction')
+        .mockImplementationOnce(async (...args) => {
+          queued.resolve(undefined);
+          await proceed.promise;
+          return liveTransaction(...args);
+        });
+      const prior = (await repositories.readState(artifactId))?.state.committedSequence;
+      sendPush(lockedEditor, 1, { diff: { [blockedPage.id]: ['put', blockedPage] } });
+      try {
+        await queued.promise;
+        await repositories.setEditMode({ artifactId, epoch: 2, editMode: 'locked' });
+      } finally {
+        proceed.resolve(undefined);
+        pauseSnapshot.mockRestore();
+      }
+      await vi.waitFor(() => expect(lockedEditor.socket.readyState).toBe(WebSocket.CLOSED));
+      expect((await repositories.readState(artifactId))?.state.committedSequence).toBe(prior);
+      await repositories.setEditMode({ artifactId, epoch: 2, editMode: 'open' });
 
       await app.close();
       app = undefined;

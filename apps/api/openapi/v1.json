@@ -10892,8 +10892,16 @@
         "parameters": [
           {
             "schema": {
-              "type": "string",
-              "enum": ["pptx"]
+              "anyOf": [
+                {
+                  "type": "string",
+                  "enum": ["pptx"]
+                },
+                {
+                  "type": "string",
+                  "enum": ["html"]
+                }
+              ]
             },
             "in": "query",
             "name": "format",
@@ -10926,6 +10934,11 @@
                 "schema": {
                   "type": "string",
                   "format": "binary"
+                }
+              },
+              "text/html": {
+                "schema": {
+                  "type": "string"
                 }
               }
             }
@@ -11197,6 +11210,9 @@
                 }
               }
             }
+          },
+          "304": {
+            "description": "Default Response"
           },
           "4XX": {
             "description": "Default Response",
@@ -11763,6 +11779,9 @@
               }
             }
           },
+          "304": {
+            "description": "Default Response"
+          },
           "4XX": {
             "description": "Default Response",
             "content": {
@@ -12021,6 +12040,9 @@
                 }
               }
             }
+          },
+          "304": {
+            "description": "Default Response"
           },
           "4XX": {
             "description": "Default Response",

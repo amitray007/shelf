@@ -296,6 +296,9 @@ export async function createShelfServer(
         : { tldrawLicenseKey: config.tldrawLicenseKey }),
       live: {
         ...live,
+        ...(config.boardAssetMaxBytes === undefined
+          ? {}
+          : { boardAssetMaxBytes: config.boardAssetMaxBytes }),
         admissions,
         async drain() {
           await Promise.all([yjs.drain(), board?.close()]);

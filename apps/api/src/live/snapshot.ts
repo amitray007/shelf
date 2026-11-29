@@ -1,5 +1,5 @@
 import type { ContentReader, LiveRepositories, LiveSnapshotSource } from '@shelf/core';
-import { dataMaps, readDataDashboard } from '@shelf/core/live/data';
+import { readDataDashboard } from '@shelf/core/live/data';
 import { slideChartSlots } from '@shelf/core/live/slides';
 import { replayYjsState } from '@shelf/core/live/yjs';
 import * as Y from 'yjs';
@@ -47,38 +47,59 @@ function canonical(value: unknown): unknown {
   );
 }
 
+function slidesProjection(doc: Y.Doc) {
+  return {
+    type: 'doc',
+    content: doc
+      .getXmlFragment('default')
+      .toArray()
+      .flatMap((node) =>
+        node instanceof Y.XmlElement || node instanceof Y.XmlText ? prosemirror(node) : [],
+      ),
+  };
+}
+
+function slotNames(
+  projection: ReturnType<typeof readDataDashboard> | ReturnType<typeof slidesProjection>,
+) {
+  return new Set(
+    'tiles' in projection
+      ? Object.values(projection.tiles).map((tile) => tile.slot)
+      : slideChartSlots(projection.content),
+  );
+}
+
+export async function committedSlotNames(
+  repository: Pick<LiveRepositories, 'readState'>,
+  settings: { artifactId: string; epoch: number; liveType: 'data' | 'slides' },
+): Promise<ReadonlySet<string> | undefined> {
+  const stored = await repository.readState(settings.artifactId);
+  if (stored?.state.epoch !== settings.epoch) return undefined;
+  const doc = new Y.Doc();
+  try {
+    replayYjsState(doc, stored);
+    return slotNames(settings.liveType === 'data' ? readDataDashboard(doc) : slidesProjection(doc));
+  } finally {
+    doc.destroy();
+  }
+}
+
 export const yjsSnapshotSource: LiveSnapshotSource = {
   async snapshot({ settings, state, tail, sequence, slots: slotReader }) {
     const doc = new Y.Doc();
     try {
       replayYjsState(doc, { state, tail: tail.filter((entry) => entry.sequence <= sequence) });
       const type = settings.liveType;
-      const content =
-        type === 'doc'
-          ? readDoc(doc).toJSON()
-          : type === 'slides'
-            ? {
-                type: 'doc',
-                content: doc
-                  .getXmlFragment('default')
-                  .toArray()
-                  .flatMap((node) =>
-                    node instanceof Y.XmlElement || node instanceof Y.XmlText
-                      ? prosemirror(node)
-                      : [],
-                  ),
-              }
-            : type === 'data'
-              ? readDataDashboard(doc)
-              : doc.toJSON();
+      const projection =
+        type === 'slides'
+          ? slidesProjection(doc)
+          : type === 'data'
+            ? readDataDashboard(doc)
+            : undefined;
+      const content = projection ?? (type === 'doc' ? readDoc(doc).toJSON() : doc.toJSON());
       const slots: { slotName: string; version: number }[] = [];
-      if ((type === 'data' || type === 'slides') && slotReader !== undefined) {
-        const names = new Set(
-          type === 'data'
-            ? [...dataMaps(doc).tiles.values()].map((tile) => tile.slot)
-            : slideChartSlots((content as { content: unknown[] }).content),
-        );
-        for (const slotName of names) {
+      if (projection !== undefined && slotReader !== undefined) {
+        for (const slotName of slotNames(projection)) {
           const version = await slotReader.readSlotVersion({
             artifactId: settings.artifactId,
             slotName,

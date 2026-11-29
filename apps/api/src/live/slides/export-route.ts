@@ -6,7 +6,7 @@ import type { FastifyInstance, FastifyReply, FastifyRequest } from 'fastify';
 import { Type } from 'typebox';
 
 import type { ShelfAppDependencies } from '../../app.js';
-import { readSlotRows } from '../data/routes.js';
+import { readSlotRows } from '../slots.js';
 import { readSlidesContent } from './content.js';
 import type { SlideExportSlot } from './pptx.js';
 

@@ -12,9 +12,11 @@ import type { FastifyInstance, FastifyRequest } from 'fastify';
 import type { ShelfAppDependencies } from '../../../app.js';
 import { AuthenticationRequiredError } from '../../../plugins/errors.js';
 import { readViewerSessionCookie } from '../../../routes/shares.js';
+import { DEFAULT_BOARD_ASSET_MAX_BYTES } from '../../../server-config.js';
 import { createLiveAccessPolicy } from '../../access.js';
 import type { LiveRoutesOptions } from '../../routes.js';
-import { boardAssetUrl } from './snapshot.js';
+import { liveVisitorReadLimiter } from '../../visitor-limits.js';
+import { boardAssetUrl, boardReferencesAsset, decodeBoardSnapshot } from './snapshot.js';
 
 const MAX_IMAGE_BYTES = 10 * 1024 * 1024;
 const route = '/api/v1/live/:artifactId/assets';
@@ -45,11 +47,12 @@ async function* chunks(bytes: Uint8Array): AsyncIterable<Uint8Array> {
 export function registerBoardAssets(
   app: FastifyInstance,
   dependencies: ShelfAppDependencies,
-  { artifacts, origin }: LiveRoutesOptions,
+  { artifacts, origin, boardAssetMaxBytes = DEFAULT_BOARD_ASSET_MAX_BYTES }: LiveRoutesOptions,
   repositories: LiveRepositories,
 ): void {
   const policy = createLiveAccessPolicy(dependencies, artifacts);
   const now = dependencies.shareClock ?? (() => new Date());
+  const limitVisitor = liveVisitorReadLimiter(app, now);
 
   async function member(request: FastifyRequest): Promise<LiveAuthority> {
     const authority = await dependencies.authenticator.authenticateLive?.(request);
@@ -63,7 +66,16 @@ export function registerBoardAssets(
       authority,
     );
     if (access === undefined || !/^[a-f0-9]{64}$/u.test(name)) throw unavailable();
-    const file = await repositories.readLiveAsset(artifactId, `assets/${name}`);
+    const path = `assets/${name}`;
+    if ('shareId' in authority) {
+      const committed = await repositories.readState(artifactId);
+      if (
+        committed?.state.epoch !== access.epoch ||
+        !boardReferencesAsset(decodeBoardSnapshot(committed.state.state), artifactId, path)
+      )
+        throw unavailable();
+    }
+    const file = await repositories.readLiveAsset(artifactId, path);
     if (file === undefined) throw unavailable();
     return file;
   }
@@ -108,27 +120,37 @@ export function registerBoardAssets(
         await dependencies.contentStore.discard(staged).catch(() => undefined);
         throw error;
       }
-      const current = await policy.authorize(
-        { artifactId, engine: 'tldraw', permission: 'edit' },
-        authority,
-      );
-      if (current?.epoch !== access.epoch) {
-        if ('deleteSealed' in store && typeof store.deleteSealed === 'function')
-          await store.deleteSealed(content.contentId);
-        throw new AuthorizationDeniedError();
-      }
-      const registered = await repositories.registerLiveAsset({
-        artifactId,
-        epoch: access.epoch,
-        mediaType,
-        path: `assets/${name}`,
-        content,
-      });
-      if (registered.contentId !== content.contentId) {
+      const discardUpload = async () => {
         if (!('deleteSealed' in store) || typeof store.deleteSealed !== 'function')
-          throw new Error('Board asset storage must deduplicate or support sealed-object cleanup.');
+          throw new Error('Board asset storage must support sealed-object cleanup.');
         await store.deleteSealed(content.contentId);
+      };
+
+      let registered: Awaited<ReturnType<typeof repositories.registerLiveAsset>>;
+      try {
+        const current = await policy.authorize(
+          { artifactId, engine: 'tldraw', permission: 'edit' },
+          authority,
+        );
+        if (current?.epoch !== access.epoch) throw new AuthorizationDeniedError();
+        registered = await repositories.registerLiveAsset({
+          artifactId,
+          epoch: access.epoch,
+          mediaType,
+          path: `assets/${name}`,
+          content,
+          maxTotalBytes: boardAssetMaxBytes,
+        });
+      } catch (error) {
+        if (
+          error instanceof ShelfCoreError &&
+          'deleteSealed' in store &&
+          typeof store.deleteSealed === 'function'
+        )
+          await store.deleteSealed(content.contentId);
+        throw error;
       }
+      if (registered.contentId !== content.contentId) await discardUpload();
       return reply
         .code(201)
         .header('Cache-Control', 'no-store')
@@ -157,6 +179,8 @@ export function registerBoardAssets(
     `${publicRoute}/:shareId/live/assets/:name`,
     { schema: { hide: true } },
     async (request, reply) => {
+      void reply.header('Cache-Control', 'no-store');
+      if (!limitVisitor(request, reply)) return reply;
       const { shareId, name } = request.params;
       const token = readViewerSessionCookie(request, shareId);
       const session =
@@ -184,6 +208,8 @@ export function registerBoardAssets(
     `${publicRoute}/by-selector/:selector/live/assets/:name`,
     { schema: { hide: true } },
     async (request, reply) => {
+      void reply.header('Cache-Control', 'no-store');
+      if (!limitVisitor(request, reply)) return reply;
       const { selector, name } = request.params;
       const share = await dependencies.shareRepository.findShareByPublicCode(selector);
       if (share === undefined) throw unavailable();
