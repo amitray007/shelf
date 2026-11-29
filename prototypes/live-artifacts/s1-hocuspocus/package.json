@@ -1,0 +1,35 @@
+{
+  "name": "shelf-spike-live-s1-hocuspocus",
+  "private": true,
+  "type": "module",
+  "scripts": {
+    "start": "node main.ts",
+    "test": "vitest run",
+    "typecheck": "tsc --noEmit",
+    "bench": "node measure.ts"
+  },
+  "dependencies": {
+    "@fastify/websocket": "11.3.7",
+    "@hocuspocus/extension-database": "4.9.0",
+    "@hocuspocus/provider": "4.9.0",
+    "@hocuspocus/server": "4.9.0",
+    "fastify": "5.12.5",
+    "kysely": "0.29.5",
+    "pg": "8.23.0",
+    "ws": "8.23.1",
+    "y-protocols": "1.0.7",
+    "yjs": "13.6.33"
+  },
+  "devDependencies": {
+    "@types/node": "24.13.2",
+    "@types/pg": "8.23.1",
+    "@types/ws": "8.18.2",
+    "typescript": "7.0.2",
+    "vitest": "4.1.11"
+  },
+  "pnpm": {
+    "overrides": {
+      "vitest>vite": "7.3.8"
+    }
+  }
+}
