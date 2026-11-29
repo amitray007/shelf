@@ -118,13 +118,18 @@ describeBrowser('Live board canvas on PostgreSQL', () => {
       contentReader: store,
       source: boardSnapshotSource,
     });
+    const scheduled = new Set();
     const grouping = createLiveGroupingService({
       repositories,
       sealer,
       now,
       onError,
       schedule(delay, run) {
-        const timer = setTimeout(() => void run(), delay);
+        const timer = setTimeout(() => {
+          const pending = run().catch(onError);
+          scheduled.add(pending);
+          void pending.then(() => scheduled.delete(pending));
+        }, delay);
         return () => clearTimeout(timer);
       },
     });
@@ -195,7 +200,9 @@ describeBrowser('Live board canvas on PostgreSQL', () => {
         authenticator: {
           async authenticate() {},
           async authenticateLive(request) {
-            if (request.headers.authorization === 'owner') return actor('owner');
+            if (['owner', 'collaborator'].includes(request.headers.authorization)) {
+              return actor(request.headers.authorization);
+            }
           },
         },
         authorizer: { async authorize() {} },
@@ -217,7 +224,7 @@ describeBrowser('Live board canvas on PostgreSQL', () => {
               if (settings !== undefined) return { ...settings, engine: 'tldraw', ...scope };
             },
             async mayEdit(_artifact, authority) {
-              return ['owner', 'agent'].includes(authority.actorId);
+              return ['owner', 'collaborator', 'agent'].includes(authority.actorId);
             },
           },
         },
@@ -234,18 +241,21 @@ describeBrowser('Live board canvas on PostgreSQL', () => {
         );
       }
       const [chrome, safari] = browsers;
-      const owner = async (browser) => {
+      const owner = async (browser, name) => {
         const page = await browser.newPage({ viewport: { width: 1100, height: 760 } });
         await page.route('**/api/v1/live/**', (route) =>
           route.continue({
-            headers: { ...route.request().headers(), authorization: 'owner' },
+            headers: { ...route.request().headers(), authorization: name },
           }),
         );
         await page.goto(`${origin}/app/board-test`);
         await browserExpect(page.locator('.tl-canvas')).toBeVisible();
         return page;
       };
-      const [first, second] = await Promise.all([owner(chrome), owner(safari)]);
+      const [first, second] = await Promise.all([
+        owner(chrome, 'owner'),
+        owner(safari, 'collaborator'),
+      ]);
       const visitor = await safari.newPage({ viewport: { width: 1100, height: 760 } });
       await visitor.goto(`${origin}/app/board-test?share=${selector}`);
       await browserExpect(visitor.locator('.tl-canvas')).toBeVisible();
@@ -276,6 +286,24 @@ describeBrowser('Live board canvas on PostgreSQL', () => {
           .toBeGreaterThan(0);
       }
 
+      const presence = (page) => page.getByRole('list', { name: 'Present collaborators' });
+      await browserExpect(presence(first)).toContainText('collaborator');
+      await browserExpect(presence(second)).toContainText('owner');
+      await browserExpect(presence(visitor)).toContainText('owner');
+      await browserExpect(presence(visitor)).toContainText('collaborator');
+
+      await first.mouse.move(420, 320);
+      await second.mouse.move(560, 320);
+      const humanTag = (page, name) => page.locator('.tl-nametag').filter({ hasText: name });
+      await browserExpect(humanTag(first, 'collaborator')).toHaveAttribute(
+        'style',
+        /background-color: var\(--warning\)/,
+      );
+      await browserExpect(humanTag(second, 'owner')).toHaveAttribute(
+        'style',
+        /background-color: var\(--action-ink\)/,
+      );
+
       let edit;
       try {
         edit = board.applyBoardOperations({
@@ -291,7 +319,7 @@ describeBrowser('Live board canvas on PostgreSQL', () => {
               shapes: [
                 {
                   shapeId: 'group',
-                  shape: { type: 'group', props: {}, x: 180, y: 160 },
+                  shape: { type: 'group', props: {}, x: 400, y: 280 },
                 },
               ],
             },
@@ -304,8 +332,29 @@ describeBrowser('Live board canvas on PostgreSQL', () => {
             await browserExpect(cursor).toBeVisible({ timeout: 3500 });
             await browserExpect(cursor).toContainText('Shelf Agent');
             await browserExpect(cursor).toContainText('Updating the board');
+            await browserExpect(presence(page)).toContainText('Shelf Agent');
+            await browserExpect(presence(page)).toContainText('Updating the board');
+            await browserExpect(cursor).toHaveCSS('white-space', 'nowrap');
+            for (const line of [0, 1]) {
+              expect(
+                await cursor
+                  .locator(':scope > span')
+                  .nth(line)
+                  .evaluate((element) => element.scrollWidth <= element.clientWidth),
+              ).toBe(true);
+            }
             await page.screenshot({
               path: join(screenshots, i === 0 ? 'chromium.png' : 'webkit.png'),
+            });
+            const widthAt100 = (await cursor.boundingBox()).width;
+            await page.keyboard.press('Equal');
+            await browserExpect(page.getByTestId('minimap.zoom-menu-button')).toContainText('200%');
+            await browserExpect(cursor).toBeInViewport();
+            await browserExpect
+              .poll(async () => Math.abs((await cursor.boundingBox()).width - widthAt100))
+              .toBeLessThan(1);
+            await page.screenshot({
+              path: join(screenshots, i === 0 ? 'chromium-200.png' : 'webkit-200.png'),
             });
           }),
         );
@@ -330,9 +379,10 @@ describeBrowser('Live board canvas on PostgreSQL', () => {
       await disabledApp?.close();
       await app?.close();
       grouping.close();
+      await Promise.all(scheduled);
       await pg.end();
       await database.destroy();
-      await admin.query(`drop database ${db} with (force)`);
+      await admin.query(`drop database ${db}`);
       await admin.end();
       await rm(root, { recursive: true, force: true });
     }

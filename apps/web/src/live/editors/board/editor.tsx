@@ -9,6 +9,7 @@ import { BoardSocket, trackBoardSaves } from '../../connection/board.js';
 import type {
   LiveEditorModule,
   LiveEditorProps,
+  LiveParticipant,
   LiveSyncSource,
   LiveSyncState,
 } from '../../editor-module.js';
@@ -84,6 +85,20 @@ function BoardSession({
     editor,
   ]);
 
+  const collaborators = useValue('whiteboard collaborators', () => editor?.getCollaborators(), [
+    editor,
+  ]);
+  const presence = useMemo(
+    () =>
+      (collaborators ?? []).map((peer): LiveParticipant => {
+        const participant = { id: peer.userId, name: peer.userName };
+        return peer.meta.kind === 'agent'
+          ? { ...participant, kind: 'agent', status: peer.chatMessage }
+          : { ...participant, kind: 'human' };
+      }),
+    [collaborators],
+  );
+
   useEffect(
     () =>
       editor?.store.listen(tracker.localEdit, {
@@ -102,10 +117,10 @@ function BoardSession({
     onSync?.({
       connection,
       permission: edit && !readOnly ? 'edit' : 'read-only',
-      presence: [],
+      presence,
       ...saveState,
     });
-  }, [edit, onSync, readOnly, store, saveState]);
+  }, [edit, onSync, presence, readOnly, store, saveState]);
 
   return (
     <div className="live-board" style={{ '--live-board-font': shelf.fontFamily } as CSSProperties}>
