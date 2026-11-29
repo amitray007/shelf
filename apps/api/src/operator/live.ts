@@ -33,5 +33,8 @@ export async function sealAllLiveGroups(options: {
       throw error;
     },
   });
-  return { status: 'sealed', revisionIds: await grouping.sweepOrphans(options.installationId) };
+  return {
+    status: 'sealed',
+    revisionIds: await grouping.sweepOrphans(options.installationId, { offline: true }),
+  };
 }

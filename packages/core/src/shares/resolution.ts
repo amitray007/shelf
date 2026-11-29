@@ -69,7 +69,6 @@ function publicResolution(
 ): PublicShareResolution {
   const { share, artifact, revision: scopedRevision } = value;
   const revision: StoredArtifactRevision = scopedRevision.revision;
-  if (revision.kind === 'live') throw new ShareNotFoundError();
   const title = revision.publisherMetadata.title?.trim();
   const publisherMetadata = revision.publisherMetadata;
   const publishedMetadata =
@@ -109,7 +108,7 @@ function publicResolution(
     latestRevision: revisionPointer(artifact.latestRevision),
     ...(navigation === undefined ? {} : { navigation }),
   };
-  if (revision.kind === 'folder') {
+  if (revision.kind === 'folder' || revision.kind === 'live') {
     return {
       ...common,
       ...(share.accessType === 'public' ? { publicCode: access.publicCode } : {}),

@@ -1,0 +1,118 @@
+import { afterEach, describe, expect, it, vi } from 'vitest';
+
+import { createLiveGroupingService, type LiveGroup, type LiveRepositories } from '../src/index.js';
+
+function fixture() {
+  vi.useFakeTimers();
+  vi.setSystemTime(1000);
+  const epoch = { artifactId: 'artifact', epoch: 1 };
+  let current: LiveGroup | undefined;
+  const repositories = {
+    async transaction<Result>(
+      _artifactId: string,
+      work: (repos: LiveRepositories) => Promise<Result>,
+    ) {
+      return work(repositories as unknown as LiveRepositories);
+    },
+    async listOpenGroups() {
+      return current === undefined ? [] : [current];
+    },
+    async getOpenGroup() {
+      return current;
+    },
+    async getSettings() {
+      return epoch;
+    },
+    async lastGroupedSequence() {
+      return current?.throughSequence ?? 1;
+    },
+  } as unknown as LiveRepositories;
+  const seal = vi.fn(async () => {
+    current = undefined;
+    return 'revision';
+  });
+  const onError = vi.fn();
+  const grouping = createLiveGroupingService({
+    repositories,
+    sealer: { seal },
+    onError,
+    now: () => new Date(),
+    schedule(delay, run) {
+      const timer = setTimeout(run, delay);
+      return () => clearTimeout(timer);
+    },
+    options: { idleMs: 2000, maxWindowMs: 5000 },
+  });
+  function setGroup(openedAt: number, lastEditAt: number) {
+    current = {
+      ...epoch,
+      groupId: 'group',
+      throughSequence: 1,
+      openedAt: new Date(openedAt),
+      lastEditAt: new Date(lastEditAt),
+      sealedAt: null,
+      sealedRevisionId: null,
+    };
+  }
+  const notify = () =>
+    grouping.onCommittedUpdate({
+      ...epoch,
+      actorId: 'owner',
+      sequence: 1,
+      at: new Date(),
+    });
+  return { grouping, seal, onError, setGroup, notify };
+}
+
+afterEach(() => vi.useRealTimers());
+
+describe('live grouping timers', () => {
+  it('gives a recent orphan the remaining idle gap', async () => {
+    const { grouping, seal, setGroup } = fixture();
+    setGroup(0, 500);
+    await expect(grouping.sweepOrphans('installation')).resolves.toEqual([]);
+    await vi.advanceTimersByTimeAsync(1499);
+    expect(seal).not.toHaveBeenCalled();
+    await vi.advanceTimersByTimeAsync(1);
+    expect(seal).toHaveBeenCalledOnce();
+  });
+
+  it('seals an idle orphan immediately and an offline group before its idle gap', async () => {
+    const { grouping, seal, setGroup } = fixture();
+    setGroup(-2000, -1000);
+    await expect(grouping.sweepOrphans('installation')).resolves.toEqual(['revision']);
+    setGroup(1000, 1000);
+    await expect(grouping.sweepOrphans('installation', { offline: true })).resolves.toEqual([
+      'revision',
+    ]);
+    expect(seal).toHaveBeenCalledTimes(2);
+  });
+
+  it('reschedules on an update and retries a failed timed seal after one second', async () => {
+    const { seal, setGroup, notify, onError } = fixture();
+    setGroup(1000, 1000);
+    await notify();
+    await vi.advanceTimersByTimeAsync(1000);
+    setGroup(1000, 2000);
+    await notify();
+    const error = new Error('storage busy');
+    seal.mockRejectedValueOnce(error);
+    await vi.advanceTimersByTimeAsync(1999);
+    expect(seal).not.toHaveBeenCalled();
+    await vi.advanceTimersByTimeAsync(1);
+    expect(onError).toHaveBeenCalledWith(error);
+    await vi.advanceTimersByTimeAsync(999);
+    expect(seal).toHaveBeenCalledTimes(1);
+    await vi.advanceTimersByTimeAsync(1);
+    expect(seal).toHaveBeenCalledTimes(2);
+  });
+
+  it('cancels timers when closed', async () => {
+    const { grouping, seal, setGroup, notify } = fixture();
+    setGroup(1000, 1000);
+    await notify();
+    grouping.close();
+    await vi.advanceTimersByTimeAsync(5000);
+    expect(seal).not.toHaveBeenCalled();
+  });
+});

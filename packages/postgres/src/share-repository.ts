@@ -81,10 +81,10 @@ function storedRevision(row: RevisionRow): StoredArtifactRevision {
     provenance,
     publisherMetadata: parsePublisherMetadata(row.publisher_metadata),
   };
-  if (row.kind !== 'file') {
+  if (row.kind === 'folder' || row.kind === 'live') {
     return {
       ...common,
-      kind: row.kind,
+      kind: 'folder',
       rootName: row.original_file_name,
       byteCount: safeInteger(row.total_byte_count, { positive: false }),
       fileCount: row.file_count,
@@ -105,7 +105,7 @@ function storedArtifact(row: ArtifactWithLatestRow): StoredArtifact {
     installationId: row.installation_id,
     workspaceId: row.workspace_id,
     artifactId: row.artifact_id,
-    kind: row.artifact_kind,
+    kind: row.artifact_kind === 'live' ? 'folder' : row.artifact_kind,
     name: row.artifact_name,
     createdAt: row.artifact_created_at.toISOString(),
     updatedAt: row.artifact_updated_at.toISOString(),

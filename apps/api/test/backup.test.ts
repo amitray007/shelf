@@ -165,6 +165,7 @@ describe('backup manifest', () => {
 
     await expect(
       createLocalBackup({
+        liveGroups: { listOpenGroups: async () => [] },
         environment: {
           DATABASE_URL: 'postgresql:///unused',
           SHELF_INSTALLATION_ID: 'installation-main',
@@ -204,6 +205,7 @@ describe('backup manifest', () => {
 
     await expect(
       createLocalBackup({
+        liveGroups: { listOpenGroups: async () => [] },
         environment: {
           DATABASE_URL: 'postgresql:///unused',
           SHELF_INSTALLATION_ID: 'installation-main',
@@ -246,6 +248,7 @@ describe('backup manifest', () => {
 
     await expect(
       createLocalBackup({
+        liveGroups: { listOpenGroups: async () => [] },
         environment: {
           DATABASE_URL: 'postgresql:///unused',
           SHELF_INSTALLATION_ID: 'installation-main',
@@ -284,6 +287,7 @@ describe('backup manifest', () => {
 
     await expect(
       createLocalBackup({
+        liveGroups: { listOpenGroups: async () => [] },
         environment: {
           DATABASE_URL: 'postgresql:///unused',
           SHELF_INSTALLATION_ID: 'installation-main',
@@ -330,8 +334,9 @@ describe('backup manifest', () => {
         offlineConfirmation: 'installation-main',
         installations,
         liveGroups: {
-          async listOpenGroups(installationId) {
+          async listOpenGroups(installationId, options) {
             expect(installationId).toBe('installation-main');
+            expect(options).toEqual({ includeTrashed: true });
             return [
               {
                 artifactId: 'live-artifact',
@@ -373,6 +378,7 @@ describe('backup manifest', () => {
     const commands: Array<{ command: string; args: string[] }> = [];
 
     const result = await createLocalBackup({
+      liveGroups: { listOpenGroups: async () => [] },
       environment: {
         DATABASE_URL: 'postgresql://backup_user:secret-canary@localhost/shelf_test',
         SHELF_INSTALLATION_ID: 'installation-main',
@@ -561,6 +567,7 @@ describe('backup manifest', () => {
       },
     };
     await createLocalBackup({
+      liveGroups: { listOpenGroups: async () => [] },
       environment: {
         DATABASE_URL: 'postgresql:///shelf_source',
         SHELF_INSTALLATION_ID: 'installation-main',
@@ -624,6 +631,7 @@ describe('backup manifest', () => {
       },
     };
     await createLocalBackup({
+      liveGroups: { listOpenGroups: async () => [] },
       environment: {
         DATABASE_URL: 'postgresql:///shelf_source',
         SHELF_INSTALLATION_ID: 'installation-main',

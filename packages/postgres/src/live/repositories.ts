@@ -11,7 +11,7 @@ import { liveOperations } from './operations.js';
 import { liveSnapshots } from './snapshots.js';
 import { liveSlots } from './slots.js';
 import { liveSettings, liveState } from './state.js';
-import { inTransaction, lockLive } from './transaction.js';
+import { inTransaction, lockLive, withOfflineSeal } from './transaction.js';
 
 export function createPostgresLiveRepositories(database: ShelfPostgresDatabase): LiveRepositories {
   return {
@@ -21,10 +21,15 @@ export function createPostgresLiveRepositories(database: ShelfPostgresDatabase):
     ...liveGroups(database),
     ...liveSlots(database),
     ...liveSnapshots(database),
-    transaction(artifactId, work) {
-      return inTransaction(database, async (transaction) => {
-        await lockLive(transaction, artifactId);
-        return work(createPostgresLiveRepositories(transaction));
+    transaction(artifactId, work, options) {
+      return inTransaction(database, (transaction) => {
+        const run = async () => {
+          await lockLive(transaction, artifactId);
+          return work(createPostgresLiveRepositories(transaction));
+        };
+        return options?.offlineSeal === true
+          ? withOfflineSeal(transaction, artifactId, run)
+          : run();
       });
     },
   };

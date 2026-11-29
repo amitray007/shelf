@@ -238,7 +238,9 @@ export function createShareAccessService(dependencies: {
         contentHash: revision.manifest.contentHash,
         byteCount: revision.totalByteCount,
         fileCount: revision.fileCount,
-        items: page.items.map(publicEntry),
+        items: page.items
+          .filter(({ path }) => !revision.liveSnapshot || path !== 'state.bin')
+          .map(publicEntry),
         nextCursor: page.nextPath === undefined ? null : encodeCursor(page.nextPath),
       };
     },
@@ -272,6 +274,8 @@ export function createShareAccessService(dependencies: {
       ) {
         throw new ShareNotFoundError();
       }
+      // The engine state is for owner restore. Visitors receive the neutral export.
+      if (revision.liveSnapshot && request.path === 'state.bin') throw new ShareNotFoundError();
       let entry: Awaited<ReturnType<FolderRevisionRepository['findFolderEntry']>>;
       try {
         entry = await dependencies.folders.findFolderEntry({
