@@ -10,6 +10,7 @@ export type LiveMemberAuthority = Readonly<{
   id: string;
   installationId: string;
   actorId: string;
+  displayName?: string;
   expiresAt?: number;
   isActive(): Promise<boolean>;
 }>;

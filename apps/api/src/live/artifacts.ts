@@ -437,7 +437,9 @@ export function registerLiveArtifactRoutes(
             signal,
             async actorName() {
               return (
-                (await options.agentName?.(authority.installationId, authority.id)) ?? actor.actorId
+                authority.displayName ??
+                (await options.agentName?.(authority.installationId, authority.id)) ??
+                'Agent'
               );
             },
             async mintTicket() {

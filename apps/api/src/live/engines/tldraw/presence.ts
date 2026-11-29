@@ -4,6 +4,8 @@ import { createUserId, type TLUser } from '@tldraw/tlschema';
 
 export interface BoardPeer {
   actorId?: string;
+  name?: string;
+  kind?: 'human' | 'agent';
   writable: boolean;
   requiresOpen?: boolean;
   agent?: LiveAgentClaim;
@@ -16,15 +18,23 @@ export function boardPeer(claims: LiveTicketClaims): BoardPeer {
     authority.kind === 'access-credential' &&
     claims.agent?.actorId === authority.actorId
   ) {
-    return { actorId: authority.actorId, writable: false, agent: claims.agent };
+    return {
+      actorId: authority.actorId,
+      name: claims.agent.name,
+      kind: 'agent',
+      writable: false,
+      agent: claims.agent,
+    };
   }
-  return claims.permission === 'edit' && 'actorId' in authority
-    ? {
-        actorId: authority.actorId,
-        writable: true,
-        requiresOpen: authority.kind === 'human-session',
-      }
-    : { writable: false };
+  if (claims.permission !== 'edit' || !('actorId' in authority)) return { writable: false };
+  const kind = authority.kind === 'access-credential' ? 'agent' : 'human';
+  return {
+    actorId: authority.actorId,
+    name: authority.displayName ?? (kind === 'agent' ? 'Agent' : 'Collaborator'),
+    kind,
+    writable: true,
+    requiresOpen: authority.kind === 'human-session',
+  };
 }
 
 export interface BoardPush {
@@ -45,8 +55,8 @@ export function sanitizePresence(message: BoardPush, peer: BoardPeer): void {
   }
   const identity = {
     userId: createUserId(peer.actorId),
-    userName: peer.agent?.name ?? peer.actorId,
-    meta: peer.agent === undefined ? {} : { kind: 'agent' },
+    userName: peer.name,
+    meta: peer.kind === 'agent' ? { kind: 'agent' } : {},
     ...(peer.agent === undefined ? { chatMessage: '' } : {}),
   };
   if (presence[0] === 'put') {
@@ -68,10 +78,15 @@ export const authorizeBoardUser: TLRecordAuthorizer<TLUser, BoardPeer> = ({
   type,
 }) => {
   const record = next ?? prev;
-  if (!peer.writable || peer.actorId === undefined || record.id !== createUserId(peer.actorId))
+  if (
+    !peer.writable ||
+    peer.actorId === undefined ||
+    peer.name === undefined ||
+    record.id !== createUserId(peer.actorId)
+  )
     return null;
-  if (type === 'create') return { ...record, name: peer.actorId, imageUrl: '', meta: {} };
-  if (record.name !== peer.actorId || record.imageUrl !== '' || Object.keys(record.meta).length > 0)
+  if (type === 'create') return { ...record, name: peer.name, imageUrl: '', meta: {} };
+  if (record.name !== peer.name || record.imageUrl !== '' || Object.keys(record.meta).length > 0)
     return null;
   return record;
 };

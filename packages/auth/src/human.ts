@@ -8,6 +8,7 @@ export interface HumanIdentity {
 }
 
 export interface HumanSessionIdentity {
+  name?: string;
   sessionId: string;
   expiresAt: Date;
   userId: string;
@@ -144,6 +145,7 @@ export function createHumanAuth(options: CreateHumanAuthOptions): HumanAuth {
       const result = await auth.api.getSession({ headers, query: { disableRefresh: true } });
       if (result === null) return undefined;
       return {
+        name: result.user.name,
         sessionId: result.session.id,
         expiresAt: result.session.expiresAt,
         userId: result.user.id,

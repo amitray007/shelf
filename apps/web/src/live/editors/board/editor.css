@@ -56,6 +56,7 @@
   display: flex;
   flex-direction: column;
   min-height: 180px;
+  width: 100%;
   height: 100%;
 }
 
@@ -63,7 +64,8 @@
   padding: 0.5rem 1rem;
 }
 
-.live-sealed-whiteboard-image {
+.live-sealed-whiteboard-canvas {
+  position: relative;
   flex: 1;
   min-height: 0;
 }

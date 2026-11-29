@@ -1,7 +1,7 @@
 import { Select } from '@cloudflare/kumo/components/select';
 import { getAssetUrlsByImport } from '@tldraw/assets/imports.vite.js';
 import { useMemo, useState } from 'react';
-import { createTLSchema, TldrawImage, type TLRecord, type TLStoreSnapshot } from 'tldraw';
+import { createTLSchema, Tldraw, type TLRecord, type TLStoreSnapshot } from 'tldraw';
 
 import { boardAssetName } from './assets.js';
 import 'tldraw/tldraw.css';
@@ -68,18 +68,27 @@ export function SealedBoard({
         </div>
       )}
       {selected && hasShapes ? (
-        // oxlint-disable-next-line jsx-a11y/prefer-tag-over-role -- The SDK owns the generated image element.
-        <div aria-label="Sealed whiteboard" className="live-sealed-whiteboard-image" role="img">
-          <TldrawImage
+        <section aria-label="Sealed whiteboard" className="live-sealed-whiteboard-canvas">
+          <Tldraw
             assetUrls={assetUrls}
             assets={assets}
-            darkMode
+            colorScheme="dark"
+            hideUi
             key={selected.id}
             licenseKey={licenseKey}
-            pageId={selected.id}
+            onMount={(editor) => {
+              editor.updateInstanceState({ isReadonly: true });
+              editor.setCurrentPage(selected.id).zoomToFit();
+              const bounds = editor.getContainer();
+              const resize = new ResizeObserver(() => {
+                editor.updateViewportScreenBounds(bounds).zoomToFit();
+              });
+              resize.observe(bounds);
+              return () => resize.disconnect();
+            }}
             snapshot={snapshot}
           />
-        </div>
+        </section>
       ) : (
         <p>No shapes yet.</p>
       )}

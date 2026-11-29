@@ -404,7 +404,7 @@ export class BoardRoom {
         type: 'agentPresence',
         kind: 'agent',
         actorId: input.actorId,
-        name: input.name ?? input.actorId,
+        name: input.name ?? input.authority?.displayName ?? 'Agent',
         status: input.status ?? 'Editing the board',
         active: true,
       };

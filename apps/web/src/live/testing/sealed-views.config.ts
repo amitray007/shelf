@@ -2,7 +2,7 @@ import { defineConfig, devices } from '@playwright/test';
 
 export default defineConfig({
   testMatch: 'sealed-views.check.ts',
-  outputDir: '../../../test-results/sealed-live-views',
+  outputDir: '../../../test-results/fx11',
   reporter: 'line',
   workers: 2,
   use: {

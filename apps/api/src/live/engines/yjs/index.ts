@@ -256,7 +256,13 @@ export function createYjsEngine(options: YjsEngineOptions) {
         }
 
         const bytes = frameBytes(first);
-        const defaultName = 'actorId' in claims.authority ? claims.authority.actorId : 'Visitor';
+        const { authority } = claims;
+        const defaultName =
+          authority.kind === 'access-credential'
+            ? 'Agent'
+            : authority.kind === 'human-session'
+              ? 'Collaborator'
+              : 'Visitor';
         const invalidated = new AbortController();
         const context: Context = {
           claims,
@@ -268,7 +274,12 @@ export function createYjsEngine(options: YjsEngineOptions) {
           ]),
           invalidated,
           agent,
-          name: (agent?.input.name ?? options.actorName?.(claims) ?? defaultName).slice(0, 128),
+          name: (
+            agent?.input.name ??
+            options.actorName?.(claims) ??
+            ('displayName' in authority ? authority.displayName : undefined) ??
+            defaultName
+          ).slice(0, 128),
           address: readFrame(bytes).address,
           budget: createFrameBudget(),
           ready: { connected: false },

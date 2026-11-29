@@ -58,6 +58,7 @@ export function createHybridAuthenticator(options: {
           id: actor.credentialId,
           installationId: actor.installationId,
           actorId: actor.actorId,
+          ...(actor.displayName ? { displayName: actor.displayName } : {}),
           async isActive() {
             const current = await options.credentials.authenticate(token);
             return (
@@ -79,6 +80,7 @@ export function createHybridAuthenticator(options: {
       return {
         ...actor,
         kind: 'human-session',
+        ...(session.name ? { displayName: session.name } : {}),
         id: session.sessionId,
         expiresAt: session.expiresAt.getTime(),
         async isActive() {
