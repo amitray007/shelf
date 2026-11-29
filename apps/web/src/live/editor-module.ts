@@ -32,6 +32,7 @@ export interface LiveSyncState {
 export interface LiveEditorProps {
   readonly sync?: LiveSyncSource;
   readonly snapshot?: Readonly<Record<string, unknown>>;
+  readonly boardLicenseKey?: string;
   readonly onSync?: (state: LiveSyncState) => void;
   readonly artifactId: string;
   readonly liveType: LiveType;

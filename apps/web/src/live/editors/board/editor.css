@@ -1,0 +1,38 @@
+.live-board {
+  position: relative;
+  height: 100%;
+  min-height: 20rem;
+}
+
+.live-board .tl-container {
+  --tl-font-sans: var(--live-board-font);
+  font-family: inherit;
+}
+
+.live-board-agent-cursor {
+  pointer-events: none;
+}
+
+.live-board-agent-label {
+  position: absolute;
+  top: 0;
+  left: 0;
+  transform-origin: 0 0;
+  translate: 16px 16px;
+  display: grid;
+  gap: 0.25rem;
+  max-width: 18rem;
+  padding: 0.35rem 0.55rem;
+  border: 1px solid var(--action-ink);
+  border-radius: 0.4rem;
+  background: var(--surface);
+  color: var(--text);
+  overflow-wrap: anywhere;
+}
+
+.live-board-agent-label > span:first-child {
+  display: flex;
+  align-items: center;
+  gap: 0.3rem;
+  font-weight: 600;
+}

@@ -30289,8 +30289,21 @@
               "application/json": {
                 "schema": {
                   "type": "object",
-                  "required": ["apiVersion", "rendererOrigin"],
+                  "required": ["boardsEnabled", "tldrawLicenseKey", "apiVersion", "rendererOrigin"],
                   "properties": {
+                    "boardsEnabled": {
+                      "type": "boolean"
+                    },
+                    "tldrawLicenseKey": {
+                      "anyOf": [
+                        {
+                          "type": "string"
+                        },
+                        {
+                          "type": "null"
+                        }
+                      ]
+                    },
                     "apiVersion": {
                       "type": "string",
                       "enum": ["v1"]

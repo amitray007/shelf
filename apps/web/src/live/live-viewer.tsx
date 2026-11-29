@@ -1,4 +1,4 @@
-import { useState } from 'react';
+import { useEffect, useState } from 'react';
 import { Badge } from '@cloudflare/kumo/components/badge';
 import { RobotIcon } from '@phosphor-icons/react/Robot';
 
@@ -88,6 +88,45 @@ export function LiveViewer(props: LiveViewerProps) {
   return <LiveViewerSession key={props.artifactId} {...props} />;
 }
 
+function BoardStage({ props }: { readonly props: LiveEditorProps }) {
+  const [config, setConfig] = useState<string | null | 'error'>();
+  useEffect(() => {
+    const controller = new AbortController();
+    async function load() {
+      const response = await fetch('/api/v1/public/config', {
+        cache: 'no-store',
+        credentials: 'omit',
+        signal: controller.signal,
+      });
+      if (!response.ok) throw new Error('Whiteboard configuration unavailable.');
+      const value: unknown = await response.json();
+      if (typeof value !== 'object' || value === null) throw new Error('Invalid configuration.');
+      if ('boardsEnabled' in value && value.boardsEnabled === false) {
+        setConfig(null);
+      } else if (
+        'boardsEnabled' in value &&
+        value.boardsEnabled === true &&
+        'tldrawLicenseKey' in value &&
+        typeof value.tldrawLicenseKey === 'string' &&
+        value.tldrawLicenseKey.trim() !== ''
+      ) {
+        setConfig(value.tldrawLicenseKey);
+      } else {
+        setConfig('error');
+      }
+    }
+    void load().catch(() => {
+      if (!controller.signal.aborted) setConfig('error');
+    });
+    return () => controller.abort();
+  }, []);
+
+  if (config === undefined) return <output>Checking whiteboard availability…</output>;
+  if (config === null) return <output>Whiteboards need a tldraw license key.</output>;
+  if (config === 'error') return <output>Whiteboard configuration is unavailable.</output>;
+  return <liveEditors.board {...props} boardLicenseKey={config} />;
+}
+
 function LiveViewerSession({ title, save, ...editorProps }: LiveViewerProps) {
   const [session, setSession] = useState<LiveSyncState>();
   const Editor = liveEditors[editorProps.liveType];
@@ -123,7 +162,11 @@ function LiveViewerSession({ title, save, ...editorProps }: LiveViewerProps) {
         className="live-stage"
         tabIndex={editorProps.liveType === 'doc' && permission === 'edit' ? undefined : 0}
       >
-        <Editor {...editorProps} onSync={setSession} />
+        {editorProps.liveType === 'board' ? (
+          <BoardStage props={{ ...editorProps, onSync: setSession }} />
+        ) : (
+          <Editor {...editorProps} onSync={setSession} />
+        )}
       </section>
     </section>
   );
