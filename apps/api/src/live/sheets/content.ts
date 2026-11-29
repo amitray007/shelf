@@ -1,5 +1,10 @@
 import type { LiveSlotRow } from '@shelf/contracts';
-import type { ContentReader, LiveRepositories, LiveSnapshotSource } from '@shelf/core';
+import {
+  assertLiveSnapshotLimits,
+  type ContentReader,
+  type LiveRepositories,
+  type LiveSnapshotSource,
+} from '@shelf/core';
 import { replayYjsState } from '@shelf/core/live/yjs';
 import {
   initializeSheet,
@@ -27,6 +32,7 @@ export async function projectSheet(
   options?: {
     repositories: Pick<LiveRepositories, 'readSlotVersion'>;
     contentReader: ContentReader;
+    sealing?: boolean;
   },
 ) {
   const model = sheetModel(doc);
@@ -38,11 +44,22 @@ export async function projectSheet(
   const slots: { slotName: string; version: number }[] = [];
   if (options) {
     const data = new Map<string, LiveSlotRow[]>();
-    for (const name of new Set(bindings.map(([, binding]) => binding.slot))) {
+    const names = new Set(bindings.map(([, binding]) => binding.slot));
+    const versions = [];
+    const signal = new AbortController().signal;
+    for (const name of names) {
       const latest = await options.repositories.readSlotVersion({ artifactId, slotName: name });
       if (!latest) continue;
       slots.push({ slotName: name, version: latest.version });
-      data.set(name, await readSlotRows(latest, options, new AbortController().signal));
+      if (options.sealing) {
+        assertLiveSnapshotLimits(0, slots.length);
+        versions.push(latest);
+      } else {
+        data.set(name, await readSlotRows(latest, options, signal));
+      }
+    }
+    for (const version of versions) {
+      data.set(version.slotName, await readSlotRows(version, options, signal));
     }
     for (const [, binding] of bindings) {
       const slot = data.get(binding.slot);
@@ -90,7 +107,11 @@ export function createSheetSnapshotSource(
         } = await projectSheet(
           doc,
           settings.artifactId,
-          options && { ...options, repositories: slotReader ?? options.repositories },
+          options && {
+            ...options,
+            repositories: slotReader ?? options.repositories,
+            sealing: true,
+          },
         );
         return {
           state: Y.encodeStateAsUpdate(doc),

@@ -6,6 +6,7 @@ import { fileURLToPath } from 'node:url';
 import { HocuspocusProviderWebsocket } from '@hocuspocus/provider';
 import { MessageType } from '@hocuspocus/server';
 import { ShelfCoreError } from '@shelf/core';
+import { initializeSheet, sheetCellId, sheetModel } from '@shelf/core/live/sheets';
 import {
   createPostgresDatabase,
   createPostgresLiveRepositories,
@@ -130,18 +131,19 @@ describePostgres('Yjs gateway with committed PostgreSQL state', () => {
     await admin.end();
   });
 
-  async function artifact() {
+  async function artifact(liveType: 'doc' | 'sheet' = 'doc') {
     const artifactId = `art_${randomBytes(16).toString('base64url')}`;
     await sql.query(
       "insert into shelf_artifacts (artifact_id, kind, name, workspace_id, installation_id) values ($1, 'live', 'Example', 'workspace', 'installation')",
       [artifactId],
     );
     const state = new Y.Doc();
-    state.getMap('doc').set('block', 'start');
+    if (liveType === 'sheet') initializeSheet(state, 2, 2);
+    else state.getMap('doc').set('block', 'start');
     await repos.initialize({
       artifactId,
       editMode: 'open',
-      liveType: 'doc',
+      liveType,
       engineVersion: '1',
       state: Y.encodeStateAsUpdate(state),
     });
@@ -214,6 +216,39 @@ describePostgres('Yjs gateway with committed PostgreSQL state', () => {
       tail: [],
     });
   });
+
+  it.each(['undeclared slot', 'unknown row', 'missing field'] as const)(
+    'rejects a sheet binding with an %s before committing it',
+    async (kind) => {
+      const artifactId = await artifact('sheet');
+      await repos.declareSlot({
+        artifactId,
+        slotName: 'known',
+        mode: 'replace',
+        schema: { type: 'object' },
+      });
+      const server = await open();
+      const client = await connect(server, { artifactId, agent: true });
+      const candidate = new Y.Doc();
+      try {
+        Y.applyUpdate(candidate, Y.encodeStateAsUpdate(client.document));
+        const model = sheetModel(candidate);
+        const row = model.rows.get(0);
+        const column = model.columns.get(0);
+        model.bindings.set(sheetCellId(row, column), {
+          slot: kind === 'undeclared slot' ? 'missing' : 'known',
+          rows: [kind === 'unknown row' ? crypto.randomUUID() : row],
+          columns: [column],
+          fields: kind === 'missing field' ? [] : ['amount'],
+        });
+        const update = Y.encodeStateAsUpdate(candidate, Y.encodeStateVector(client.document));
+        expect(await sendRawWrite(client, messageYjsUpdate, update)).toBe(-1);
+        expect((await repos.readState(artifactId))?.state.committedSequence).toBe(0);
+      } finally {
+        candidate.destroy();
+      }
+    },
+  );
 
   it.each(['view', 'anonymous edit'] as const)(
     'rejects raw write frames from a %s peer',

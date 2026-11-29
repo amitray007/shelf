@@ -13,6 +13,46 @@ import * as Y from 'yjs';
 import { evaluateSheet } from '../dist/live/sheets/evaluation.js';
 
 describe('sheet state', () => {
+  it('limits distinct bound slots and lets a legacy sheet remove bindings', () => {
+    const previous = new Y.Doc();
+    const candidate = new Y.Doc();
+    try {
+      const current = initializeSheet(previous, 1000, 2);
+      for (let index = 0; index < 997; index += 1) {
+        const row = current.rows.get(index);
+        const column = current.columns.get(0);
+        current.bindings.set(sheetCellId(row, column), {
+          slot: `slot-${index}`,
+          rows: [row],
+          columns: [column],
+          fields: ['value'],
+        });
+      }
+      Y.applyUpdate(candidate, Y.encodeStateAsUpdate(previous));
+      const next = sheetModel(candidate);
+      const row = next.rows.get(997);
+      const column = next.columns.get(0);
+      const id = sheetCellId(row, column);
+      next.bindings.set(id, { slot: 'slot-0', rows: [row], columns: [column], fields: ['value'] });
+      expect(() => validateSheetTransition(previous, candidate, false)).not.toThrow();
+      next.bindings.set(id, {
+        slot: 'overflow',
+        rows: [row],
+        columns: [column],
+        fields: ['value'],
+      });
+      expect(() => validateSheetTransition(previous, candidate, false)).toThrow(
+        expect.objectContaining({ code: 'LIVE_STATE_TOO_LARGE' }),
+      );
+      Y.applyUpdate(previous, Y.encodeStateAsUpdate(candidate));
+      next.bindings.delete(id);
+      expect(() => validateSheetTransition(previous, candidate, false)).not.toThrow();
+    } finally {
+      previous.destroy();
+      candidate.destroy();
+    }
+  });
+
   it('merges concurrent cell edits and row insertions with independent IDs', () => {
     const left = new Y.Doc();
     const right = new Y.Doc();

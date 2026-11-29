@@ -34,6 +34,7 @@ import { initialArtifactNameFromFileName } from '@shelf/core';
 import { sql, type Transaction } from 'kysely';
 
 import type { RevisionRow, ShelfPostgresDatabase, ShelfPostgresSchema } from './database.js';
+import { autoTrashDeadline } from './retention-deadline.js';
 
 type DatabaseExecutor = ShelfPostgresDatabase | Transaction<ShelfPostgresSchema>;
 
@@ -1209,42 +1210,7 @@ export class PostgresRevisionRepository
       .updateTable('shelf_artifacts')
       .set({
         retention_mode: request.mode,
-        auto_trash_at:
-          request.mode === 'keep'
-            ? null
-            : sql<Date | null>`(
-                CASE
-                  WHEN EXISTS (
-                    SELECT 1
-                    FROM shelf_shares AS share
-                    WHERE share.installation_id = shelf_artifacts.installation_id
-                      AND share.workspace_id = shelf_artifacts.workspace_id
-                      AND share.artifact_id = shelf_artifacts.artifact_id
-                      AND share.retention_role = 'custom'
-                      AND share.revoked_at IS NULL
-                      AND (
-                        share.expires_at IS NULL
-                        OR share.expires_at > ${changedAt}::timestamptz
-                      )
-                      AND (share.max_sessions IS NULL OR share.sessions_used < share.max_sessions)
-                      AND share.expires_at IS NULL
-                  ) THEN NULL
-                  ELSE GREATEST(
-                    ${changedAt}::timestamptz + interval '30 days',
-                    COALESCE((
-                      SELECT MAX(share.expires_at + interval '30 days')
-                      FROM shelf_shares AS share
-                      WHERE share.installation_id = shelf_artifacts.installation_id
-                        AND share.workspace_id = shelf_artifacts.workspace_id
-                        AND share.artifact_id = shelf_artifacts.artifact_id
-                        AND share.retention_role = 'custom'
-                        AND share.revoked_at IS NULL
-                        AND share.expires_at > ${changedAt}::timestamptz
-                        AND (share.max_sessions IS NULL OR share.sessions_used < share.max_sessions)
-                    ), ${changedAt}::timestamptz + interval '30 days')
-                  )
-                END
-              )`,
+        auto_trash_at: request.mode === 'keep' ? null : autoTrashDeadline(changedAt),
         updated_at: changedAt,
       })
       .where('installation_id', '=', request.installationId)
@@ -1685,34 +1651,7 @@ export class PostgresRevisionRepository
           await transaction
             .updateTable('shelf_artifacts')
             .set({
-              auto_trash_at: sql<Date | null>`
-                case
-                  when exists (
-                    select 1 from shelf_shares as share
-                    where share.installation_id = ${artifact.installation_id}
-                      and share.workspace_id = ${artifact.workspace_id}
-                      and share.artifact_id = ${artifact.artifact_id}
-                      and share.retention_role = 'custom'
-                      and share.revoked_at is null
-                      and share.expires_at is null
-                      and (share.max_sessions is null or share.sessions_used < share.max_sessions)
-                  ) then null
-                  else greatest(
-                    ${now}::timestamptz + interval '30 days',
-                    coalesce((
-                      select max(share.expires_at + interval '30 days')
-                      from shelf_shares as share
-                      where share.installation_id = ${artifact.installation_id}
-                        and share.workspace_id = ${artifact.workspace_id}
-                        and share.artifact_id = ${artifact.artifact_id}
-                        and share.retention_role = 'custom'
-                        and share.revoked_at is null
-                        and share.expires_at > ${now}::timestamptz
-                        and (share.max_sessions is null or share.sessions_used < share.max_sessions)
-                    ), ${now}::timestamptz + interval '30 days')
-                  )
-                end
-              `,
+              auto_trash_at: autoTrashDeadline(now),
             })
             .where('artifact_id', '=', artifact.artifact_id)
             .execute();

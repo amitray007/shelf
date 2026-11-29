@@ -8,7 +8,7 @@ import type { LiveContentAdapter } from '../content/registry.js';
 import type { YjsAgentSessionInput } from '../engines/yjs/agent.js';
 import { projectSheet, sheetCsv } from './content.js';
 import { evaluateSheet } from './evaluation.js';
-import { invalidSheet, prepareSheetOperations } from './operations.js';
+import { assertDeclaredSheetSlots, invalidSheet, prepareSheetOperations } from './operations.js';
 
 export function createSheetAdapter(options: {
   repositories: LiveRepositories;
@@ -64,11 +64,10 @@ export function createSheetAdapter(options: {
         transaction.beginOperation({
           ...input,
           async preparePlan() {
-            for (const op of request.operations) {
-              if (op.op !== 'bindRange') continue;
-              if (!(await transaction.getSlot({ artifactId, slotName: op.slot })))
-                invalidSheet('Declare the data slot before binding a range.');
-            }
+            const slots = new Set(
+              request.operations.flatMap((op) => (op.op === 'bindRange' ? [op.slot] : [])),
+            );
+            await assertDeclaredSheetSlots(transaction, artifactId, slots);
             return withCommittedDocument(transaction, artifactId, operations.plan);
           },
         }),

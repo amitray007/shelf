@@ -67,13 +67,10 @@ function fixture() {
 afterEach(() => vi.useRealTimers());
 
 describe('live grouping timers', () => {
-  it('gives a recent orphan the remaining idle gap', async () => {
+  it('seals a recent committed orphan before returning', async () => {
     const { grouping, seal, setGroup } = fixture();
     setGroup(0, 500);
-    await expect(grouping.sweepOrphans('installation')).resolves.toEqual([]);
-    await vi.advanceTimersByTimeAsync(1499);
-    expect(seal).not.toHaveBeenCalled();
-    await vi.advanceTimersByTimeAsync(1);
+    await expect(grouping.sweepOrphans('installation')).resolves.toEqual(['revision']);
     expect(seal).toHaveBeenCalledOnce();
   });
 
@@ -105,6 +102,21 @@ describe('live grouping timers', () => {
     expect(seal).toHaveBeenCalledTimes(1);
     await vi.advanceTimersByTimeAsync(1);
     expect(seal).toHaveBeenCalledTimes(2);
+  });
+
+  it('caps exponential retries when sealing keeps failing', async () => {
+    const { seal, setGroup, notify } = fixture();
+    setGroup(1000, 1000);
+    seal.mockRejectedValue(new Error('storage busy'));
+    await notify();
+    await vi.advanceTimersByTimeAsync(2000);
+    expect(seal).toHaveBeenCalledTimes(1);
+    for (const [index, delay] of [1000, 2000, 4000, 8000, 16000, 32000, 60000, 60000].entries()) {
+      await vi.advanceTimersByTimeAsync(delay - 1);
+      expect(seal).toHaveBeenCalledTimes(index + 1);
+      await vi.advanceTimersByTimeAsync(1);
+      expect(seal).toHaveBeenCalledTimes(index + 2);
+    }
   });
 
   it('cancels timers when closed', async () => {

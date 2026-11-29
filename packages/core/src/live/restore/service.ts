@@ -1,6 +1,6 @@
 import { createHash } from 'node:crypto';
 
-import { LIVE_LIMITS } from '@shelf/contracts';
+import { LIVE_LIMITS, LIVE_SNAPSHOT_FILES } from '@shelf/contracts';
 
 import { ShelfCoreError } from '../../errors.js';
 import type { ContentReader, SealedContent } from '../../publishing/ports.js';
@@ -17,12 +17,17 @@ export interface LiveRestoreKey {
   artifactId: string;
   actorId: string;
   idempotencyKey: string;
-  sourceRevisionId: string;
 }
 
 export interface LiveRestoreRecords {
-  findRestore(key: LiveRestoreKey): Promise<LiveEpochChanged | undefined>;
-  recordRestore(key: LiveRestoreKey, result: LiveEpochChanged): Promise<void>;
+  findRestore(
+    key: LiveRestoreKey,
+  ): Promise<(LiveEpochChanged & { sourceRevisionId: string }) | undefined>;
+  recordRestore(
+    key: LiveRestoreKey,
+    sourceRevisionId: string,
+    result: LiveEpochChanged,
+  ): Promise<void>;
 }
 
 interface LiveRestoreDependencies {
@@ -85,16 +90,22 @@ export function createLiveRestoreService(
   return {
     async restore({ artifactId, epoch, revisionId: sourceRevisionId, actorId, idempotencyKey }) {
       const key =
-        idempotencyKey === undefined
-          ? undefined
-          : { artifactId, actorId, idempotencyKey, sourceRevisionId };
+        idempotencyKey === undefined ? undefined : { artifactId, actorId, idempotencyKey };
       let replayed = false;
       const event = await repositories.transaction(artifactId, async (transaction) => {
         if (key !== undefined) {
           const existing = await transaction.findRestore(key);
           if (existing !== undefined) {
+            const { sourceRevisionId: originalSource, ...result } = existing;
+            if (originalSource !== sourceRevisionId) {
+              throw new ShelfCoreError(
+                'IDEMPOTENCY_CONFLICT',
+                'The key already identifies a different request.',
+                { retryable: false },
+              );
+            }
             replayed = true;
-            return existing;
+            return result;
           }
         }
         if ((await transaction.getSettings(artifactId))?.epoch !== epoch) {
@@ -103,7 +114,7 @@ export function createLiveRestoreService(
           });
         }
         const source = await transaction.readLiveSnapshot(artifactId, sourceRevisionId);
-        const stateFile = source?.entries.find(({ path }) => path === 'state.bin');
+        const stateFile = source?.entries.find(({ path }) => path === LIVE_SNAPSHOT_FILES.state);
         if (source === undefined || stateFile?.kind !== 'file') {
           throw new ShelfCoreError('REVISION_NOT_FOUND', 'The live revision was not found.', {
             retryable: false,
@@ -123,7 +134,7 @@ export function createLiveRestoreService(
           contributors: [actorId],
         });
         const result = { artifactId, epoch: nextEpoch, previousEpoch: epoch, revisionId };
-        if (key !== undefined) await transaction.recordRestore(key, result);
+        if (key !== undefined) await transaction.recordRestore(key, sourceRevisionId, result);
         return result;
       });
       if (!replayed) onEpochChanged(event);

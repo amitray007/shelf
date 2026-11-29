@@ -23,6 +23,7 @@ import {
   cleanupLiveHistory,
   createPostgresDatabase,
   createPostgresLiveInitialSeal,
+  createPostgresLiveArtifacts,
   createPostgresLiveRepositories,
   createPostgresMigrator,
   migratePostgresToLatest,
@@ -50,12 +51,22 @@ describePostgres('live repositories', () => {
     const result = await migrator.migrateTo('0018_share_comment_limit');
     if (result.error !== undefined) throw result.error;
     await insertArtifact('preexisting', 'file');
+    const liveMigrations = await migrator.migrateTo('0023_live_edit_plans');
+    if (liveMigrations.error !== undefined) throw liveMigrations.error;
+    expect(liveMigrations.results).toEqual([
+      { migrationName: '0019_live_artifacts', status: 'Success', direction: 'Up' },
+      { migrationName: '0020_live_snapshots', status: 'Success', direction: 'Up' },
+      { migrationName: '0021_live_restores', status: 'Success', direction: 'Up' },
+      { migrationName: '0022_live_cleanup', status: 'Success', direction: 'Up' },
+      { migrationName: '0023_live_edit_plans', status: 'Success', direction: 'Up' },
+    ]);
+    await insertArtifact('legacy-live-deadline');
+    await sql`
+      update shelf_artifacts set auto_trash_at = '2026-09-01T00:00:00Z'
+      where artifact_id in ('legacy-live-deadline', 'preexisting')
+    `.execute(database);
     await expect(migratePostgresToLatest(database)).resolves.toEqual([
-      { migrationName: '0019_live_artifacts', status: 'Success' },
-      { migrationName: '0020_live_snapshots', status: 'Success' },
-      { migrationName: '0021_live_restores', status: 'Success' },
-      { migrationName: '0022_live_cleanup', status: 'Success' },
-      { migrationName: '0023_live_edit_plans', status: 'Success' },
+      { migrationName: '0024_live_retention', status: 'Success' },
     ]);
   });
 
@@ -67,6 +78,21 @@ describePostgres('live repositories', () => {
       await admin.end();
     }
   });
+
+  async function withIsolatedDatabase(run: (db: typeof database) => Promise<void>) {
+    const name = `shelf_live_retention_${randomBytes(8).toString('hex')}`;
+    const url = new URL(target);
+    url.pathname = `/${name}`;
+    await admin.query(`create database ${name}`);
+    const isolated = createPostgresDatabase({ connectionString: url.toString() });
+    try {
+      await migratePostgresToLatest(isolated);
+      await run(isolated);
+    } finally {
+      await isolated.destroy();
+      await admin.query(`drop database ${name}`);
+    }
+  }
 
   async function insertArtifact(artifactId: string, kind: 'live' | 'file' = 'live') {
     await sql`
@@ -92,6 +118,7 @@ describePostgres('live repositories', () => {
       slots?: { slotName: string; version: number }[];
       assets?: string[];
       exportText?: string;
+      onError?: (error: unknown) => void;
     } = {},
   ) {
     const stored = new Map<string, Buffer>();
@@ -152,9 +179,11 @@ describePostgres('live repositories', () => {
           jobs.delete(run);
         };
       },
-      onError(error) {
-        throw error;
-      },
+      onError:
+        options.onError ??
+        ((error) => {
+          throw error;
+        }),
     });
     async function advance(seconds: number) {
       const targetTime = seconds * 1000;
@@ -234,6 +263,166 @@ describePostgres('live repositories', () => {
     await live.grouping.lastEditorDisconnected(key);
     expect(await history(key.artifactId)).toHaveLength(3);
   });
+
+  it('commits an edit when inline sealing fails after changing PostgreSQL state', async () => {
+    const key = await initialize('inline-seal-rollback', 'board');
+    const errors: unknown[] = [];
+    const live = lifecycle({ onError: (error) => errors.push(error) });
+    const seal = live.sealer.seal;
+    const failure = new Error('Seal failed after writing its revision.');
+    live.sealer.seal = async (...args) => {
+      await seal(...args);
+      throw failure;
+    };
+
+    await live.append(key, 0, 'first', 'before', true);
+    await expect(live.append(key, 15, 'second', 'after', true)).resolves.toBe(2);
+    expect(errors).toEqual([failure]);
+    expect(await history(key.artifactId)).toEqual([]);
+    expect(await repos.getOpenGroup(key.artifactId)).toMatchObject({ throughSequence: 2 });
+    expect((await repos.readState(key.artifactId))?.state.state.toString()).toBe('after');
+    live.sealer.seal = seal;
+    await expect(live.grouping.checkpoint(key)).resolves.toEqual(expect.any(String));
+    expect(await history(key.artifactId)).toHaveLength(1);
+  });
+
+  it('counts unpopulated slot declarations toward the snapshot file budget', async () => {
+    const { artifactId } = await initialize('slot-declaration-limit');
+    await sql`
+      insert into shelf_live_slots (artifact_id, slot_name, schema, mode, row_cap, retain_versions)
+      select ${artifactId}, 'slot-' || n, '{}'::jsonb, 'replace', 100, 10 from generate_series(1, 996) n
+    `.execute(database);
+    const slot = { artifactId, slotName: 'last', mode: 'replace', schema: {} } as const;
+    await expect(repos.declareSlot(slot)).resolves.toMatchObject({ slotName: 'last' });
+    await expect(repos.declareSlot(slot)).resolves.toMatchObject({ slotName: 'last' });
+    await expect(repos.declareSlot({ ...slot, slotName: 'overflow' })).rejects.toMatchObject({
+      code: 'LIVE_STATE_TOO_LARGE',
+    });
+    expect(await repos.getSlot({ artifactId, slotName: 'overflow' })).toBeUndefined();
+  });
+
+  it('extends existing live deadlines when migrating', async () => {
+    const artifacts = await database
+      .selectFrom('shelf_artifacts')
+      .select(['artifact_id', 'auto_trash_at'])
+      .where('artifact_id', 'in', ['legacy-live-deadline', 'preexisting'])
+      .orderBy('artifact_id')
+      .execute();
+    expect(artifacts).toEqual([
+      { artifact_id: 'legacy-live-deadline', auto_trash_at: new Date('2026-10-01T00:00:00Z') },
+      { artifact_id: 'preexisting', auto_trash_at: new Date('2026-09-01T00:00:00Z') },
+    ]);
+  });
+
+  it('gives live creation, edits, slot pushes and share activity both 30-day windows', () =>
+    withIsolatedDatabase(async (retentionDb) => {
+      await sql`
+        insert into shelf_actors (actor_id, installation_id, actor_kind, actor_name, created_at)
+        values ('retention-owner', 'installation', 'service', 'Retention owner', transaction_timestamp())
+      `.execute(retentionDb);
+      await sql`
+        insert into shelf_workspaces (installation_id, workspace_id, created_by_actor_id, created_at)
+        values ('installation', 'retention-workspace', 'retention-owner', transaction_timestamp())
+      `.execute(retentionDb);
+      const live = lifecycle();
+      const artifacts = createPostgresLiveArtifacts(
+        retentionDb,
+        createPostgresLiveInitialSeal(live),
+      );
+      const revisions = new PostgresRevisionRepository(retentionDb);
+      const shares = new PostgresShareRepository(retentionDb);
+      const retentionRepos = createPostgresLiveRepositories(retentionDb);
+      const artifact = await artifacts.create(
+        {
+          workspaceId: 'retention-workspace',
+          liveType: 'doc',
+          title: 'Retention',
+          description: 'Test',
+        },
+        { installationId: 'installation', actorId: 'retention-owner' },
+      );
+      const { artifactId } = artifact;
+      const day = 86_400_000;
+      const retention = () =>
+        retentionDb
+          .selectFrom('shelf_artifacts')
+          .select(['created_at', 'updated_at', 'auto_trash_at'])
+          .where('artifact_id', '=', artifactId)
+          .executeTakeFirstOrThrow();
+      async function expectDeadline(from: Date) {
+        expect((await retention()).auto_trash_at).toEqual(new Date(from.getTime() + 60 * day));
+      }
+      await expectDeadline((await retention()).created_at);
+      await retentionRepos.append({
+        artifactId,
+        epoch: 1,
+        actorId: 'retention-owner',
+        update: Buffer.from('edited'),
+      });
+      await expectDeadline((await retention()).updated_at);
+      const slot = { artifactId, slotName: 'data', mode: 'replace', schema: {} } as const;
+      await retentionRepos.declareSlot(slot);
+      const { version } = await retentionRepos.pushSlotVersion({
+        ...slot,
+        actorId: 'retention-owner',
+        idempotencyKey: 'push',
+        requestHash: 'hash',
+        rowCount: 0,
+        payload: { inlineRows: [] },
+      });
+      await expectDeadline(version.createdAt);
+
+      const shareCreatedAt = new Date(version.createdAt.getTime() + day);
+      const expired = new Date(shareCreatedAt.getTime() + 7 * day);
+      const shareId = 'shr_Retention1234567890123';
+      await shares.commitCreate({
+        namespace: {
+          installationId: 'installation',
+          workspaceId: 'retention-workspace',
+          actorId: 'retention-owner',
+          operation: 'share.create',
+          key: 'live-retention',
+        },
+        fingerprint: `share-create-request/v1:sha256:${'a'.repeat(64)}`,
+        purpose: 'user-created',
+        result: {
+          apiVersion: 'v1',
+          installationId: 'installation',
+          workspaceId: 'retention-workspace',
+          shareId,
+          artifactId,
+          visibility: 'unlisted',
+          accessType: 'public',
+          publicCode: 'RetainCode12',
+          target: { mode: 'latest' },
+          createdByActorId: 'retention-owner',
+          createdAt: shareCreatedAt.toISOString(),
+          expiresAt: expired.toISOString(),
+          maxSessions: null,
+          sessionsUsed: 0,
+          revokedAt: null,
+          revokedByActorId: null,
+        },
+      });
+      await expectDeadline(expired);
+      const revoked = new Date(shareCreatedAt.getTime() + 3 * day);
+      await shares.revokeShare({
+        installationId: 'installation',
+        workspaceId: 'retention-workspace',
+        shareId,
+        revokedByActorId: 'retention-owner',
+        revokedAt: revoked.toISOString(),
+      });
+      await expectDeadline(revoked);
+      for (const since of [30 * day, 60 * day - 1]) {
+        await revisions.trashDueArtifacts(new Date(revoked.getTime() + since), 100);
+        await expect(revisions.findTrashedArtifact(artifactId)).resolves.toBeUndefined();
+      }
+      await revisions.trashDueArtifacts(new Date(revoked.getTime() + 60 * day), 100);
+      await expect(revisions.findTrashedArtifact(artifactId)).resolves.toMatchObject({
+        reason: 'retention',
+      });
+    }));
 
   it('seals at the maximum window, and skips a checkpoint with unchanged canonical content', async () => {
     const key = await initialize('max-window');
@@ -425,8 +614,15 @@ describePostgres('live repositories', () => {
         events.push(event.epoch);
       },
     });
-    await expect(restore.restore({ ...key, revisionId, actorId: 'human' })).resolves.toMatchObject({
-      epoch: 2,
+    const request = { ...key, revisionId, actorId: 'human', idempotencyKey: 'restore-key' };
+    await expect(restore.restore(request)).resolves.toMatchObject({ epoch: 2, replayed: false });
+    await expect(restore.restore(request)).resolves.toMatchObject({ epoch: 2, replayed: true });
+    const otherSource = (await history(key.artifactId))[1]?.revision_id ?? '';
+    expect(otherSource).not.toBe(revisionId);
+    await expect(
+      restore.restore({ ...request, epoch: 2, revisionId: otherSource }),
+    ).rejects.toMatchObject({
+      code: 'IDEMPOTENCY_CONFLICT',
     });
     expect(events).toEqual([2]);
     await expect(

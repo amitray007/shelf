@@ -10,14 +10,7 @@ import { sql } from 'kysely';
 
 import type { ShelfPostgresDatabase } from '../database.js';
 import { liveGroups } from './groups.js';
-import {
-  checkRequestHash,
-  inTransaction,
-  liveConflict,
-  lockLive,
-  touchArtifact,
-  writeLive,
-} from './transaction.js';
+import { inTransaction, liveConflict, lockLive, touchArtifact, writeLive } from './transaction.js';
 
 interface ObjectRow {
   content_id: string;
@@ -37,7 +30,7 @@ export function liveSnapshots(
   database: ShelfPostgresDatabase,
 ): LiveSnapshotRepository & LiveRestoreRecords {
   return {
-    async findRestore({ artifactId, actorId, idempotencyKey, sourceRevisionId }) {
+    async findRestore({ artifactId, actorId, idempotencyKey }) {
       const {
         rows: [row],
       } = await sql<{ source_revision_id: string; revision_id: string; epoch: number }>`
@@ -45,15 +38,15 @@ export function liveSnapshots(
         where artifact_id = ${artifactId} and actor_id = ${actorId} and idempotency_key = ${idempotencyKey}
       `.execute(database);
       if (row === undefined) return undefined;
-      checkRequestHash(row.source_revision_id, sourceRevisionId);
       return {
         artifactId,
+        sourceRevisionId: row.source_revision_id,
         revisionId: row.revision_id,
         epoch: row.epoch,
         previousEpoch: row.epoch - 1,
       };
     },
-    async recordRestore({ artifactId, actorId, idempotencyKey, sourceRevisionId }, result) {
+    async recordRestore({ artifactId, actorId, idempotencyKey }, sourceRevisionId, result) {
       await sql`
         insert into shelf_live_restores (artifact_id, actor_id, idempotency_key, source_revision_id, revision_id, epoch)
         values (${artifactId}, ${actorId}, ${idempotencyKey}, ${sourceRevisionId}, ${result.revisionId}, ${result.epoch})

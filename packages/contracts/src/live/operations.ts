@@ -52,6 +52,7 @@ export const LiveSheetOperationSchema = Type.Union([
     slot: StableId,
     fields: Type.Array(StableId, { minItems: 1, maxItems: 512 }),
   }),
+  operation('unbindRange', { start: sheetRef }),
   operation('deleteRows', { before: sheetRef, count: Type.Integer({ minimum: 1 }) }),
   operation('deleteColumns', { before: sheetRef, count: Type.Integer({ minimum: 1 }) }),
 ]);

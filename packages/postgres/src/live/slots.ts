@@ -1,4 +1,5 @@
 import {
+  LIVE_SNAPSHOT_PAYLOAD_FILE_LIMIT,
   type LiveSlot,
   type LiveSlotKey,
   type LiveSlotPayload,
@@ -126,6 +127,19 @@ export function liveSlots(database: ShelfPostgresDatabase): LiveSlotRepository {
       const { artifactId, slotName, schema, mode, rowCap = 10_000, retainVersions = 50 } = input;
       return inTransaction(database, async (transaction) => {
         await lockLive(transaction, artifactId);
+        const {
+          rows: [budget],
+        } = await sql<{ count: number; existing: boolean | null }>`
+          select count(*)::int as count, bool_or(slot_name = ${slotName}) as existing
+          from shelf_live_slots where artifact_id = ${artifactId}
+        `.execute(transaction);
+        if (budget && !budget.existing && budget.count >= LIVE_SNAPSHOT_PAYLOAD_FILE_LIMIT) {
+          throw new ShelfCoreError(
+            'LIVE_STATE_TOO_LARGE',
+            `A live artifact can declare at most ${LIVE_SNAPSHOT_PAYLOAD_FILE_LIMIT} slots.`,
+            { retryable: false },
+          );
+        }
         const result = await sql<LiveSlot>`
           insert into shelf_live_slots (artifact_id, slot_name, schema, mode, row_cap, retain_versions)
           values (${artifactId}, ${slotName}, ${JSON.stringify(schema)}::jsonb, ${mode}, ${rowCap}, ${retainVersions})
@@ -138,6 +152,19 @@ export function liveSlots(database: ShelfPostgresDatabase): LiveSlotRepository {
         await pruneSlotVersions(transaction, slot);
         return slot;
       });
+    },
+    async findUndeclaredSlot(artifactId, slotNames) {
+      if (slotNames.length === 0) return undefined;
+      const {
+        rows: [missing],
+      } = await sql<{ name: string }>`
+        select name from unnest(${slotNames}::text[]) as requested(name)
+        where not exists (
+          select 1 from shelf_live_slots where artifact_id = ${artifactId} and slot_name = name
+        )
+        limit 1
+      `.execute(database);
+      return missing?.name;
     },
     getSlot(input) {
       return getSlot(database, input);

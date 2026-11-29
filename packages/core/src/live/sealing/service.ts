@@ -1,6 +1,10 @@
 import { createHash } from 'node:crypto';
 
-import { FOLDER_LIMITS, LIVE_LIMITS } from '@shelf/contracts';
+import {
+  LIVE_LIMITS,
+  LIVE_SNAPSHOT_FILES,
+  LIVE_SNAPSHOT_PAYLOAD_FILE_LIMIT,
+} from '@shelf/contracts';
 
 import { ShelfCoreError } from '../../errors.js';
 import { sealFolderManifest } from '../../folders/publish.js';
@@ -16,7 +20,10 @@ import type { LiveInitialSeal } from '../access/initial-seal.js';
 import type { LiveGroup, LiveRepositories } from '../model.js';
 import type { LiveSnapshot, LiveSnapshotSource, StoredLiveSnapshot } from './ports.js';
 
-export { FOLDER_MANIFEST_VERSION as LIVE_SNAPSHOT_VERSION } from '@shelf/contracts';
+export {
+  FOLDER_MANIFEST_VERSION as LIVE_SNAPSHOT_VERSION,
+  LIVE_SNAPSHOT_PAYLOAD_FILE_LIMIT,
+} from '@shelf/contracts';
 // Live revisions keep the media type required by existing database constraints.
 export const LIVE_SNAPSHOT_MEDIA_TYPE = 'application/vnd.shelf.live-snapshot+json';
 
@@ -181,7 +188,14 @@ async function writeFile({
 }
 
 export function assertLiveSnapshotLimits(stateBytes: number, payloadFiles: number): void {
-  if (stateBytes > LIVE_LIMITS.stateBytes || payloadFiles + 3 > FOLDER_LIMITS.maxFiles) {
+  if (payloadFiles > LIVE_SNAPSHOT_PAYLOAD_FILE_LIMIT) {
+    throw new ShelfCoreError(
+      'LIVE_STATE_TOO_LARGE',
+      `A live snapshot can contain at most ${LIVE_SNAPSHOT_PAYLOAD_FILE_LIMIT} payload files. Remove slot bindings or assets before sealing.`,
+      { retryable: false },
+    );
+  }
+  if (stateBytes > LIVE_LIMITS.stateBytes) {
     throw new ShelfCoreError('LIVE_STATE_TOO_LARGE', 'The live snapshot exceeds its limits.', {
       retryable: false,
     });
@@ -217,9 +231,9 @@ async function writeSnapshot(
     }),
   );
   const files = [
-    jsonFile(contentStore, 'content.json', snapshot.content),
-    jsonFile(contentStore, 'state.bin', snapshot.state, 'application/octet-stream'),
-    jsonFile(contentStore, 'slots.json', encode(slotIndex)),
+    jsonFile(contentStore, LIVE_SNAPSHOT_FILES.content, snapshot.content),
+    jsonFile(contentStore, LIVE_SNAPSHOT_FILES.state, snapshot.state, 'application/octet-stream'),
+    jsonFile(contentStore, LIVE_SNAPSHOT_FILES.slots, encode(slotIndex)),
     ...slotFiles,
   ];
   for (const path of snapshot.assets) {

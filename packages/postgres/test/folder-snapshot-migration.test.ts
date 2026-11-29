@@ -82,6 +82,7 @@ describePostgres('folder snapshot migration', () => {
         { migrationName: '0021_live_restores', status: 'Success' },
         { migrationName: '0022_live_cleanup', status: 'Success' },
         { migrationName: '0023_live_edit_plans', status: 'Success' },
+        { migrationName: '0024_live_retention', status: 'Success' },
       ]);
       const artifact = await sql<{ kind: string }>`
         select kind from shelf_artifacts where artifact_id = 'art_AAAAAAAAAAAAAAAAAAAAAA'

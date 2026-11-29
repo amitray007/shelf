@@ -2,7 +2,8 @@ import { type Static, Type } from 'typebox';
 
 import { LIVE_LIMITS } from './model.js';
 
-export const LiveSlotNameSchema = Type.String({ pattern: '^[A-Za-z0-9][A-Za-z0-9_-]{0,127}$' });
+export const LIVE_SLOT_NAME_PATTERN = '^[A-Za-z0-9][A-Za-z0-9_-]{0,127}$';
+export const LiveSlotNameSchema = Type.String({ pattern: LIVE_SLOT_NAME_PATTERN });
 export const LiveSlotModeSchema = Type.Union([Type.Literal('replace'), Type.Literal('append')]);
 export const LiveSlotRowSchema = Type.Record(Type.String(), Type.Unknown());
 export const LiveIdempotencyKeySchema = Type.String({
