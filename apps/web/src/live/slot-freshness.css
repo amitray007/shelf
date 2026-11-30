@@ -22,6 +22,10 @@
   outline-offset: 1px;
 }
 
+:root[data-mode='light'] .slot-freshness > output {
+  --text-color-kumo-warning: var(--text-color-kumo-badge-orange-subtle);
+}
+
 .slot-freshness > output:empty {
   position: absolute;
 }
