@@ -136,6 +136,7 @@ export async function runCli(
     .name('shelf')
     .description('Publish, version, inspect, and share Shelf artifacts')
     .version(CLI_VERSION, '--version', 'Print the CLI version')
+    .enablePositionalOptions()
     .showHelpAfterError(false)
     .showSuggestionAfterError(false)
     .exitOverride()
@@ -468,6 +469,8 @@ Examples:
     .option('--sort <created|updated>', 'sort field; defaults to updated')
     .option('--order <asc|desc>', 'sort direction; defaults to desc')
     .option('--search <text>', 'search title, description, filename, or artifact name')
+    .option('--kind <live|static>', 'filter by artifact kind')
+    .option('--live-type <type>', 'filter by live type (doc, sheet, slides, data, board)')
     .option('--allow-insecure-loopback', 'allow HTTP only for loopback development')
     .addHelpText(
       'after',
@@ -1247,7 +1250,9 @@ Examples:
     schemaTarget?.command.options.some(
       (option) => option.long === SCHEMA_FLAG && option.required,
     ) &&
-    (schemaToken !== SCHEMA_FLAG || (following !== undefined && !following.startsWith('-')));
+    (schemaToken !== SCHEMA_FLAG ||
+      following === '-' ||
+      (following !== undefined && !following.startsWith('-')));
 
   const registerSchemaFlag = (command: Command): void => {
     if (!command.options.some((option) => option.long === SCHEMA_FLAG)) {

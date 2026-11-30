@@ -417,15 +417,7 @@ export class MemoryRevisionRepository
     return { status: 'committed', result, revisionNumber };
   }
 
-  async listArtifacts(request: {
-    installationId: string;
-    workspaceId: string;
-    limit: number;
-    sort: 'created' | 'updated';
-    order: 'asc' | 'desc';
-    search?: string;
-    after?: { timestamp: string; artifactId: string };
-  }) {
+  async listArtifacts(request: Parameters<ArtifactCatalogRepository['listArtifacts']>[0]) {
     const timestamp = (artifact: StoredArtifact) =>
       request.sort === 'created' ? artifact.createdAt : artifact.updatedAt;
     const direction = request.order === 'asc' ? 1 : -1;
@@ -435,6 +427,9 @@ export class MemoryRevisionRepository
           this.#isActive(artifact.artifactId) &&
           artifact.installationId === request.installationId &&
           artifact.workspaceId === request.workspaceId &&
+          (request.kind === undefined ||
+            (artifact.kind === 'live' ? 'live' : 'static') === request.kind) &&
+          (request.liveType === undefined || artifact.liveType === request.liveType) &&
           (request.search === undefined ||
             [
               artifact.artifactId,

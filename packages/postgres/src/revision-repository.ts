@@ -1177,15 +1177,7 @@ export class PostgresRevisionRepository
     return row === undefined ? undefined : storedArtifact(row);
   }
 
-  async listArtifacts(request: {
-    installationId: string;
-    workspaceId: string;
-    limit: number;
-    sort: 'created' | 'updated';
-    order: 'asc' | 'desc';
-    search?: string;
-    after?: { timestamp: string; artifactId: string };
-  }) {
+  async listArtifacts(request: Parameters<ArtifactCatalogRepository['listArtifacts']>[0]) {
     const sortColumn =
       request.sort === 'created'
         ? ('artifact.created_at' as const)
@@ -1215,6 +1207,14 @@ export class PostgresRevisionRepository
       .where('artifact.installation_id', '=', request.installationId)
       .where('artifact.workspace_id', '=', request.workspaceId);
     query = query.where('artifact.deleted_at', 'is', null);
+    if (request.kind !== undefined)
+      query = query.where('artifact.kind', request.kind === 'live' ? '=' : '!=', 'live');
+    const liveType = request.liveType;
+    if (liveType !== undefined)
+      query = query.where(sql<boolean>`exists (
+        select 1 from shelf_live_artifacts
+        where artifact_id = artifact.artifact_id and live_type = ${liveType}
+      )`);
     if (request.search !== undefined) {
       const escaped = request.search.replace(/[\\%_]/gu, '\\$&');
       const pattern = `%${escaped}%`;

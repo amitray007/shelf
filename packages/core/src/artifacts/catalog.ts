@@ -1,5 +1,6 @@
 import {
   type Artifact,
+  type ArtifactListKind,
   type ArtifactPage,
   type ArtifactRetentionMode,
   type ArtifactRevision,
@@ -74,6 +75,8 @@ export interface ArtifactCatalogRepository {
     sort: ArtifactSort;
     order: ArtifactSortOrder;
     search?: string;
+    kind?: ArtifactListKind;
+    liveType?: LiveType;
     after?: { timestamp: string; artifactId: string };
   }): Promise<{ items: StoredArtifact[]; next?: { timestamp: string; artifactId: string } }>;
   listArtifactRevisions(request: {
@@ -130,6 +133,8 @@ function artifactCursor(
   sort: ArtifactSort,
   order: ArtifactSortOrder,
   search: string | undefined,
+  kind: ArtifactListKind | undefined,
+  liveType: LiveType | undefined,
 ) {
   if (value === undefined) return undefined;
   const cursor = decodeCursor(value, 'artifacts');
@@ -139,6 +144,8 @@ function artifactCursor(
     cursor.sort !== sort ||
     cursor.order !== order ||
     cursor.search !== search ||
+    cursor.artifactKind !== kind ||
+    cursor.liveType !== liveType ||
     typeof cursor.timestamp !== 'string' ||
     !Number.isFinite(timestamp) ||
     new Date(timestamp).toISOString() !== cursor.timestamp ||
@@ -308,6 +315,8 @@ export function createArtifactCatalogService(dependencies: {
       sort?: ArtifactSort;
       order?: ArtifactSortOrder;
       search?: string;
+      kind?: ArtifactListKind;
+      liveType?: LiveType;
       cursor?: string;
       signal?: AbortSignal;
     }): Promise<ArtifactPage> {
@@ -315,7 +324,14 @@ export function createArtifactCatalogService(dependencies: {
       const sort = artifactSort(request.sort);
       const order = artifactSortOrder(request.order);
       const search = artifactSearch(request.search);
-      const after = artifactCursor(request.cursor, sort, order, search);
+      const after = artifactCursor(
+        request.cursor,
+        sort,
+        order,
+        search,
+        request.kind,
+        request.liveType,
+      );
       await dependencies.authorizer.authorize(
         {
           installationId: request.installationId,
@@ -338,6 +354,8 @@ export function createArtifactCatalogService(dependencies: {
           sort,
           order,
           ...(search === undefined ? {} : { search }),
+          ...(request.kind === undefined ? {} : { kind: request.kind }),
+          ...(request.liveType === undefined ? {} : { liveType: request.liveType }),
           ...(after === undefined ? {} : { after }),
         });
       } catch (error) {
@@ -367,6 +385,8 @@ export function createArtifactCatalogService(dependencies: {
                 sort,
                 order,
                 ...(search === undefined ? {} : { search }),
+                artifactKind: request.kind,
+                liveType: request.liveType,
                 ...page.next,
               }),
       };

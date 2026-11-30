@@ -11160,6 +11160,1539 @@
         }
       }
     },
+    "/api/v1/live/artifacts/{id}": {
+      "get": {
+        "operationId": "showLiveArtifactV1",
+        "parameters": [
+          {
+            "schema": {
+              "type": "string",
+              "pattern": "^art_[A-Za-z0-9_-]{22}$"
+            },
+            "in": "path",
+            "name": "id",
+            "required": true,
+            "description": "Opaque artifact identifier containing 128 bits of entropy."
+          }
+        ],
+        "security": [
+          {
+            "bearerAuth": []
+          },
+          {
+            "cookieAuth": []
+          }
+        ],
+        "responses": {
+          "200": {
+            "description": "Default Response",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "type": "object",
+                  "required": [
+                    "apiVersion",
+                    "artifactId",
+                    "kind",
+                    "liveType",
+                    "editMode",
+                    "epoch",
+                    "title",
+                    "latestSealedRevisionId",
+                    "openGroup",
+                    "slots"
+                  ],
+                  "properties": {
+                    "apiVersion": {
+                      "type": "string",
+                      "enum": ["v1"]
+                    },
+                    "artifactId": {
+                      "type": "string",
+                      "pattern": "^art_[A-Za-z0-9_-]{22}$",
+                      "description": "Opaque artifact identifier containing 128 bits of entropy."
+                    },
+                    "kind": {
+                      "type": "string",
+                      "enum": ["live"]
+                    },
+                    "liveType": {
+                      "anyOf": [
+                        {
+                          "type": "string",
+                          "enum": ["doc"]
+                        },
+                        {
+                          "type": "string",
+                          "enum": ["sheet"]
+                        },
+                        {
+                          "type": "string",
+                          "enum": ["slides"]
+                        },
+                        {
+                          "type": "string",
+                          "enum": ["data"]
+                        },
+                        {
+                          "type": "string",
+                          "enum": ["board"]
+                        }
+                      ]
+                    },
+                    "editMode": {
+                      "anyOf": [
+                        {
+                          "type": "string",
+                          "enum": ["open"]
+                        },
+                        {
+                          "type": "string",
+                          "enum": ["locked"]
+                        }
+                      ]
+                    },
+                    "epoch": {
+                      "type": "integer",
+                      "minimum": 0,
+                      "maximum": 9007199254740991
+                    },
+                    "title": {
+                      "type": "string"
+                    },
+                    "latestSealedRevisionId": {
+                      "anyOf": [
+                        {
+                          "type": "string",
+                          "pattern": "^rev_[A-Za-z0-9_-]{22}$",
+                          "description": "Opaque revision identifier containing 128 bits of entropy."
+                        },
+                        {
+                          "type": "null"
+                        }
+                      ]
+                    },
+                    "openGroup": {
+                      "anyOf": [
+                        {
+                          "type": "object",
+                          "required": ["groupId", "openedAt", "lastEditAt"],
+                          "properties": {
+                            "groupId": {
+                              "type": "string"
+                            },
+                            "openedAt": {
+                              "type": "string"
+                            },
+                            "lastEditAt": {
+                              "type": "string"
+                            },
+                            "throughSequence": {
+                              "type": "integer",
+                              "minimum": 0,
+                              "maximum": 9007199254740991
+                            }
+                          }
+                        },
+                        {
+                          "type": "null"
+                        }
+                      ]
+                    },
+                    "slots": {
+                      "type": "array",
+                      "items": {
+                        "type": "object",
+                        "required": [
+                          "slotName",
+                          "mode",
+                          "rowCap",
+                          "retainVersions",
+                          "latestVersion"
+                        ],
+                        "properties": {
+                          "slotName": {
+                            "type": "string",
+                            "pattern": "^[A-Za-z0-9][A-Za-z0-9_-]{0,127}$"
+                          },
+                          "mode": {
+                            "anyOf": [
+                              {
+                                "type": "string",
+                                "enum": ["replace"]
+                              },
+                              {
+                                "type": "string",
+                                "enum": ["append"]
+                              }
+                            ]
+                          },
+                          "rowCap": {
+                            "type": "integer",
+                            "minimum": 1
+                          },
+                          "retainVersions": {
+                            "type": "integer",
+                            "minimum": 1
+                          },
+                          "latestVersion": {
+                            "anyOf": [
+                              {
+                                "type": "object",
+                                "required": ["version", "rowCount"],
+                                "properties": {
+                                  "version": {
+                                    "type": "integer",
+                                    "minimum": 1,
+                                    "maximum": 9007199254740991
+                                  },
+                                  "rowCount": {
+                                    "type": "integer",
+                                    "minimum": 0,
+                                    "maximum": 9007199254740991
+                                  }
+                                }
+                              },
+                              {
+                                "type": "null"
+                              }
+                            ]
+                          }
+                        },
+                        "additionalProperties": true
+                      }
+                    }
+                  },
+                  "additionalProperties": false
+                }
+              }
+            }
+          },
+          "4XX": {
+            "description": "Default Response",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "type": "object",
+                  "required": ["error"],
+                  "properties": {
+                    "error": {
+                      "type": "object",
+                      "required": ["code", "message", "retryable", "requestId"],
+                      "properties": {
+                        "code": {
+                          "type": "string",
+                          "enum": [
+                            "AUTHENTICATION_REQUIRED",
+                            "AUTHORIZATION_DENIED",
+                            "INVALID_REQUEST",
+                            "IDEMPOTENCY_CONFLICT",
+                            "ARTIFACT_NOT_FOUND",
+                            "ARTIFACT_RECOVERY_EXPIRED",
+                            "REVISION_NOT_FOUND",
+                            "SHARE_NOT_FOUND",
+                            "ACCESS_CREDENTIAL_NOT_FOUND",
+                            "WORKSPACE_ALREADY_EXISTS",
+                            "WORKSPACE_NOT_EMPTY",
+                            "RANGE_NOT_SATISFIABLE",
+                            "MULTI_RANGE_UNSUPPORTED",
+                            "REQUEST_CANCELLED",
+                            "CONTENT_UNAVAILABLE",
+                            "SERVICE_UNAVAILABLE",
+                            "LIVE_TYPE_UNAVAILABLE",
+                            "LIVE_ARTIFACT_LOCKED",
+                            "LIVE_EDIT_CONFLICT",
+                            "LIVE_STATE_TOO_LARGE",
+                            "INTERNAL_ERROR"
+                          ]
+                        },
+                        "message": {
+                          "type": "string",
+                          "minLength": 1,
+                          "maxLength": 512
+                        },
+                        "retryable": {
+                          "type": "boolean"
+                        },
+                        "requestId": {
+                          "type": "string",
+                          "minLength": 1,
+                          "maxLength": 128
+                        },
+                        "committedProgress": {
+                          "type": "integer",
+                          "minimum": 0,
+                          "maximum": 9007199254740991
+                        },
+                        "details": {
+                          "type": "array",
+                          "items": {
+                            "type": "object",
+                            "required": ["reason"],
+                            "properties": {
+                              "field": {
+                                "type": "string",
+                                "minLength": 1,
+                                "maxLength": 128
+                              },
+                              "reason": {
+                                "type": "string",
+                                "minLength": 1,
+                                "maxLength": 256
+                              }
+                            },
+                            "additionalProperties": false
+                          },
+                          "maxItems": 32
+                        }
+                      },
+                      "additionalProperties": false
+                    }
+                  },
+                  "additionalProperties": false
+                }
+              }
+            }
+          },
+          "5XX": {
+            "description": "Default Response",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "type": "object",
+                  "required": ["error"],
+                  "properties": {
+                    "error": {
+                      "type": "object",
+                      "required": ["code", "message", "retryable", "requestId"],
+                      "properties": {
+                        "code": {
+                          "type": "string",
+                          "enum": [
+                            "AUTHENTICATION_REQUIRED",
+                            "AUTHORIZATION_DENIED",
+                            "INVALID_REQUEST",
+                            "IDEMPOTENCY_CONFLICT",
+                            "ARTIFACT_NOT_FOUND",
+                            "ARTIFACT_RECOVERY_EXPIRED",
+                            "REVISION_NOT_FOUND",
+                            "SHARE_NOT_FOUND",
+                            "ACCESS_CREDENTIAL_NOT_FOUND",
+                            "WORKSPACE_ALREADY_EXISTS",
+                            "WORKSPACE_NOT_EMPTY",
+                            "RANGE_NOT_SATISFIABLE",
+                            "MULTI_RANGE_UNSUPPORTED",
+                            "REQUEST_CANCELLED",
+                            "CONTENT_UNAVAILABLE",
+                            "SERVICE_UNAVAILABLE",
+                            "LIVE_TYPE_UNAVAILABLE",
+                            "LIVE_ARTIFACT_LOCKED",
+                            "LIVE_EDIT_CONFLICT",
+                            "LIVE_STATE_TOO_LARGE",
+                            "INTERNAL_ERROR"
+                          ]
+                        },
+                        "message": {
+                          "type": "string",
+                          "minLength": 1,
+                          "maxLength": 512
+                        },
+                        "retryable": {
+                          "type": "boolean"
+                        },
+                        "requestId": {
+                          "type": "string",
+                          "minLength": 1,
+                          "maxLength": 128
+                        },
+                        "committedProgress": {
+                          "type": "integer",
+                          "minimum": 0,
+                          "maximum": 9007199254740991
+                        },
+                        "details": {
+                          "type": "array",
+                          "items": {
+                            "type": "object",
+                            "required": ["reason"],
+                            "properties": {
+                              "field": {
+                                "type": "string",
+                                "minLength": 1,
+                                "maxLength": 128
+                              },
+                              "reason": {
+                                "type": "string",
+                                "minLength": 1,
+                                "maxLength": 256
+                              }
+                            },
+                            "additionalProperties": false
+                          },
+                          "maxItems": 32
+                        }
+                      },
+                      "additionalProperties": false
+                    }
+                  },
+                  "additionalProperties": false
+                }
+              }
+            }
+          }
+        }
+      }
+    },
+    "/api/v1/live/artifacts/{id}/slots": {
+      "get": {
+        "operationId": "listLiveSlotsV1",
+        "parameters": [
+          {
+            "schema": {
+              "type": "string",
+              "pattern": "^art_[A-Za-z0-9_-]{22}$"
+            },
+            "in": "path",
+            "name": "id",
+            "required": true,
+            "description": "Opaque artifact identifier containing 128 bits of entropy."
+          }
+        ],
+        "security": [
+          {
+            "bearerAuth": []
+          },
+          {
+            "cookieAuth": []
+          }
+        ],
+        "responses": {
+          "200": {
+            "description": "Default Response",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "type": "object",
+                  "required": ["apiVersion", "artifactId", "items"],
+                  "properties": {
+                    "apiVersion": {
+                      "type": "string",
+                      "enum": ["v1"]
+                    },
+                    "artifactId": {
+                      "type": "string",
+                      "pattern": "^art_[A-Za-z0-9_-]{22}$",
+                      "description": "Opaque artifact identifier containing 128 bits of entropy."
+                    },
+                    "items": {
+                      "type": "array",
+                      "items": {
+                        "type": "object",
+                        "required": [
+                          "slotName",
+                          "mode",
+                          "rowCap",
+                          "retainVersions",
+                          "latestVersion"
+                        ],
+                        "properties": {
+                          "slotName": {
+                            "type": "string",
+                            "pattern": "^[A-Za-z0-9][A-Za-z0-9_-]{0,127}$"
+                          },
+                          "mode": {
+                            "anyOf": [
+                              {
+                                "type": "string",
+                                "enum": ["replace"]
+                              },
+                              {
+                                "type": "string",
+                                "enum": ["append"]
+                              }
+                            ]
+                          },
+                          "rowCap": {
+                            "type": "integer",
+                            "minimum": 1
+                          },
+                          "retainVersions": {
+                            "type": "integer",
+                            "minimum": 1
+                          },
+                          "latestVersion": {
+                            "anyOf": [
+                              {
+                                "type": "object",
+                                "required": ["version", "rowCount"],
+                                "properties": {
+                                  "version": {
+                                    "type": "integer",
+                                    "minimum": 1,
+                                    "maximum": 9007199254740991
+                                  },
+                                  "rowCount": {
+                                    "type": "integer",
+                                    "minimum": 0,
+                                    "maximum": 9007199254740991
+                                  }
+                                }
+                              },
+                              {
+                                "type": "null"
+                              }
+                            ]
+                          }
+                        },
+                        "additionalProperties": true
+                      }
+                    }
+                  },
+                  "additionalProperties": false
+                }
+              }
+            }
+          },
+          "4XX": {
+            "description": "Default Response",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "type": "object",
+                  "required": ["error"],
+                  "properties": {
+                    "error": {
+                      "type": "object",
+                      "required": ["code", "message", "retryable", "requestId"],
+                      "properties": {
+                        "code": {
+                          "type": "string",
+                          "enum": [
+                            "AUTHENTICATION_REQUIRED",
+                            "AUTHORIZATION_DENIED",
+                            "INVALID_REQUEST",
+                            "IDEMPOTENCY_CONFLICT",
+                            "ARTIFACT_NOT_FOUND",
+                            "ARTIFACT_RECOVERY_EXPIRED",
+                            "REVISION_NOT_FOUND",
+                            "SHARE_NOT_FOUND",
+                            "ACCESS_CREDENTIAL_NOT_FOUND",
+                            "WORKSPACE_ALREADY_EXISTS",
+                            "WORKSPACE_NOT_EMPTY",
+                            "RANGE_NOT_SATISFIABLE",
+                            "MULTI_RANGE_UNSUPPORTED",
+                            "REQUEST_CANCELLED",
+                            "CONTENT_UNAVAILABLE",
+                            "SERVICE_UNAVAILABLE",
+                            "LIVE_TYPE_UNAVAILABLE",
+                            "LIVE_ARTIFACT_LOCKED",
+                            "LIVE_EDIT_CONFLICT",
+                            "LIVE_STATE_TOO_LARGE",
+                            "INTERNAL_ERROR"
+                          ]
+                        },
+                        "message": {
+                          "type": "string",
+                          "minLength": 1,
+                          "maxLength": 512
+                        },
+                        "retryable": {
+                          "type": "boolean"
+                        },
+                        "requestId": {
+                          "type": "string",
+                          "minLength": 1,
+                          "maxLength": 128
+                        },
+                        "committedProgress": {
+                          "type": "integer",
+                          "minimum": 0,
+                          "maximum": 9007199254740991
+                        },
+                        "details": {
+                          "type": "array",
+                          "items": {
+                            "type": "object",
+                            "required": ["reason"],
+                            "properties": {
+                              "field": {
+                                "type": "string",
+                                "minLength": 1,
+                                "maxLength": 128
+                              },
+                              "reason": {
+                                "type": "string",
+                                "minLength": 1,
+                                "maxLength": 256
+                              }
+                            },
+                            "additionalProperties": false
+                          },
+                          "maxItems": 32
+                        }
+                      },
+                      "additionalProperties": false
+                    }
+                  },
+                  "additionalProperties": false
+                }
+              }
+            }
+          },
+          "5XX": {
+            "description": "Default Response",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "type": "object",
+                  "required": ["error"],
+                  "properties": {
+                    "error": {
+                      "type": "object",
+                      "required": ["code", "message", "retryable", "requestId"],
+                      "properties": {
+                        "code": {
+                          "type": "string",
+                          "enum": [
+                            "AUTHENTICATION_REQUIRED",
+                            "AUTHORIZATION_DENIED",
+                            "INVALID_REQUEST",
+                            "IDEMPOTENCY_CONFLICT",
+                            "ARTIFACT_NOT_FOUND",
+                            "ARTIFACT_RECOVERY_EXPIRED",
+                            "REVISION_NOT_FOUND",
+                            "SHARE_NOT_FOUND",
+                            "ACCESS_CREDENTIAL_NOT_FOUND",
+                            "WORKSPACE_ALREADY_EXISTS",
+                            "WORKSPACE_NOT_EMPTY",
+                            "RANGE_NOT_SATISFIABLE",
+                            "MULTI_RANGE_UNSUPPORTED",
+                            "REQUEST_CANCELLED",
+                            "CONTENT_UNAVAILABLE",
+                            "SERVICE_UNAVAILABLE",
+                            "LIVE_TYPE_UNAVAILABLE",
+                            "LIVE_ARTIFACT_LOCKED",
+                            "LIVE_EDIT_CONFLICT",
+                            "LIVE_STATE_TOO_LARGE",
+                            "INTERNAL_ERROR"
+                          ]
+                        },
+                        "message": {
+                          "type": "string",
+                          "minLength": 1,
+                          "maxLength": 512
+                        },
+                        "retryable": {
+                          "type": "boolean"
+                        },
+                        "requestId": {
+                          "type": "string",
+                          "minLength": 1,
+                          "maxLength": 128
+                        },
+                        "committedProgress": {
+                          "type": "integer",
+                          "minimum": 0,
+                          "maximum": 9007199254740991
+                        },
+                        "details": {
+                          "type": "array",
+                          "items": {
+                            "type": "object",
+                            "required": ["reason"],
+                            "properties": {
+                              "field": {
+                                "type": "string",
+                                "minLength": 1,
+                                "maxLength": 128
+                              },
+                              "reason": {
+                                "type": "string",
+                                "minLength": 1,
+                                "maxLength": 256
+                              }
+                            },
+                            "additionalProperties": false
+                          },
+                          "maxItems": 32
+                        }
+                      },
+                      "additionalProperties": false
+                    }
+                  },
+                  "additionalProperties": false
+                }
+              }
+            }
+          }
+        }
+      }
+    },
+    "/api/v1/live/artifacts/{id}/slots/{slot}/settings": {
+      "get": {
+        "operationId": "showLiveSlotV1",
+        "parameters": [
+          {
+            "schema": {
+              "type": "string",
+              "pattern": "^art_[A-Za-z0-9_-]{22}$"
+            },
+            "in": "path",
+            "name": "id",
+            "required": true,
+            "description": "Opaque artifact identifier containing 128 bits of entropy."
+          },
+          {
+            "schema": {
+              "type": "string",
+              "pattern": "^[A-Za-z0-9][A-Za-z0-9_-]{0,127}$"
+            },
+            "in": "path",
+            "name": "slot",
+            "required": true
+          }
+        ],
+        "security": [
+          {
+            "bearerAuth": []
+          },
+          {
+            "cookieAuth": []
+          }
+        ],
+        "responses": {
+          "200": {
+            "description": "Default Response",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "type": "object",
+                  "required": ["apiVersion", "artifactId", "slot"],
+                  "properties": {
+                    "apiVersion": {
+                      "type": "string",
+                      "enum": ["v1"]
+                    },
+                    "artifactId": {
+                      "type": "string",
+                      "pattern": "^art_[A-Za-z0-9_-]{22}$",
+                      "description": "Opaque artifact identifier containing 128 bits of entropy."
+                    },
+                    "slot": {
+                      "type": "object",
+                      "required": [
+                        "slotName",
+                        "mode",
+                        "rowCap",
+                        "retainVersions",
+                        "latestVersion",
+                        "schema"
+                      ],
+                      "properties": {
+                        "slotName": {
+                          "type": "string",
+                          "pattern": "^[A-Za-z0-9][A-Za-z0-9_-]{0,127}$"
+                        },
+                        "mode": {
+                          "anyOf": [
+                            {
+                              "type": "string",
+                              "enum": ["replace"]
+                            },
+                            {
+                              "type": "string",
+                              "enum": ["append"]
+                            }
+                          ]
+                        },
+                        "rowCap": {
+                          "type": "integer",
+                          "minimum": 1
+                        },
+                        "retainVersions": {
+                          "type": "integer",
+                          "minimum": 1
+                        },
+                        "latestVersion": {
+                          "anyOf": [
+                            {
+                              "type": "object",
+                              "required": ["version", "rowCount"],
+                              "properties": {
+                                "version": {
+                                  "type": "integer",
+                                  "minimum": 1,
+                                  "maximum": 9007199254740991
+                                },
+                                "rowCount": {
+                                  "type": "integer",
+                                  "minimum": 0,
+                                  "maximum": 9007199254740991
+                                }
+                              }
+                            },
+                            {
+                              "type": "null"
+                            }
+                          ]
+                        },
+                        "schema": {
+                          "type": "object",
+                          "additionalProperties": {}
+                        }
+                      },
+                      "additionalProperties": true
+                    }
+                  },
+                  "additionalProperties": false
+                }
+              }
+            }
+          },
+          "4XX": {
+            "description": "Default Response",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "type": "object",
+                  "required": ["error"],
+                  "properties": {
+                    "error": {
+                      "type": "object",
+                      "required": ["code", "message", "retryable", "requestId"],
+                      "properties": {
+                        "code": {
+                          "type": "string",
+                          "enum": [
+                            "AUTHENTICATION_REQUIRED",
+                            "AUTHORIZATION_DENIED",
+                            "INVALID_REQUEST",
+                            "IDEMPOTENCY_CONFLICT",
+                            "ARTIFACT_NOT_FOUND",
+                            "ARTIFACT_RECOVERY_EXPIRED",
+                            "REVISION_NOT_FOUND",
+                            "SHARE_NOT_FOUND",
+                            "ACCESS_CREDENTIAL_NOT_FOUND",
+                            "WORKSPACE_ALREADY_EXISTS",
+                            "WORKSPACE_NOT_EMPTY",
+                            "RANGE_NOT_SATISFIABLE",
+                            "MULTI_RANGE_UNSUPPORTED",
+                            "REQUEST_CANCELLED",
+                            "CONTENT_UNAVAILABLE",
+                            "SERVICE_UNAVAILABLE",
+                            "LIVE_TYPE_UNAVAILABLE",
+                            "LIVE_ARTIFACT_LOCKED",
+                            "LIVE_EDIT_CONFLICT",
+                            "LIVE_STATE_TOO_LARGE",
+                            "INTERNAL_ERROR"
+                          ]
+                        },
+                        "message": {
+                          "type": "string",
+                          "minLength": 1,
+                          "maxLength": 512
+                        },
+                        "retryable": {
+                          "type": "boolean"
+                        },
+                        "requestId": {
+                          "type": "string",
+                          "minLength": 1,
+                          "maxLength": 128
+                        },
+                        "committedProgress": {
+                          "type": "integer",
+                          "minimum": 0,
+                          "maximum": 9007199254740991
+                        },
+                        "details": {
+                          "type": "array",
+                          "items": {
+                            "type": "object",
+                            "required": ["reason"],
+                            "properties": {
+                              "field": {
+                                "type": "string",
+                                "minLength": 1,
+                                "maxLength": 128
+                              },
+                              "reason": {
+                                "type": "string",
+                                "minLength": 1,
+                                "maxLength": 256
+                              }
+                            },
+                            "additionalProperties": false
+                          },
+                          "maxItems": 32
+                        }
+                      },
+                      "additionalProperties": false
+                    }
+                  },
+                  "additionalProperties": false
+                }
+              }
+            }
+          },
+          "5XX": {
+            "description": "Default Response",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "type": "object",
+                  "required": ["error"],
+                  "properties": {
+                    "error": {
+                      "type": "object",
+                      "required": ["code", "message", "retryable", "requestId"],
+                      "properties": {
+                        "code": {
+                          "type": "string",
+                          "enum": [
+                            "AUTHENTICATION_REQUIRED",
+                            "AUTHORIZATION_DENIED",
+                            "INVALID_REQUEST",
+                            "IDEMPOTENCY_CONFLICT",
+                            "ARTIFACT_NOT_FOUND",
+                            "ARTIFACT_RECOVERY_EXPIRED",
+                            "REVISION_NOT_FOUND",
+                            "SHARE_NOT_FOUND",
+                            "ACCESS_CREDENTIAL_NOT_FOUND",
+                            "WORKSPACE_ALREADY_EXISTS",
+                            "WORKSPACE_NOT_EMPTY",
+                            "RANGE_NOT_SATISFIABLE",
+                            "MULTI_RANGE_UNSUPPORTED",
+                            "REQUEST_CANCELLED",
+                            "CONTENT_UNAVAILABLE",
+                            "SERVICE_UNAVAILABLE",
+                            "LIVE_TYPE_UNAVAILABLE",
+                            "LIVE_ARTIFACT_LOCKED",
+                            "LIVE_EDIT_CONFLICT",
+                            "LIVE_STATE_TOO_LARGE",
+                            "INTERNAL_ERROR"
+                          ]
+                        },
+                        "message": {
+                          "type": "string",
+                          "minLength": 1,
+                          "maxLength": 512
+                        },
+                        "retryable": {
+                          "type": "boolean"
+                        },
+                        "requestId": {
+                          "type": "string",
+                          "minLength": 1,
+                          "maxLength": 128
+                        },
+                        "committedProgress": {
+                          "type": "integer",
+                          "minimum": 0,
+                          "maximum": 9007199254740991
+                        },
+                        "details": {
+                          "type": "array",
+                          "items": {
+                            "type": "object",
+                            "required": ["reason"],
+                            "properties": {
+                              "field": {
+                                "type": "string",
+                                "minLength": 1,
+                                "maxLength": 128
+                              },
+                              "reason": {
+                                "type": "string",
+                                "minLength": 1,
+                                "maxLength": 256
+                              }
+                            },
+                            "additionalProperties": false
+                          },
+                          "maxItems": 32
+                        }
+                      },
+                      "additionalProperties": false
+                    }
+                  },
+                  "additionalProperties": false
+                }
+              }
+            }
+          }
+        }
+      }
+    },
+    "/api/v1/live/artifacts/{id}/slots/{slot}/versions": {
+      "get": {
+        "operationId": "listLiveSlotVersionsV1",
+        "parameters": [
+          {
+            "schema": {
+              "type": "integer",
+              "minimum": 1,
+              "maximum": 100
+            },
+            "in": "query",
+            "name": "limit",
+            "required": false
+          },
+          {
+            "schema": {
+              "type": "string",
+              "pattern": "^[A-Za-z0-9_-]{1,2048}$"
+            },
+            "in": "query",
+            "name": "cursor",
+            "required": false
+          },
+          {
+            "schema": {
+              "type": "string",
+              "pattern": "^art_[A-Za-z0-9_-]{22}$"
+            },
+            "in": "path",
+            "name": "id",
+            "required": true,
+            "description": "Opaque artifact identifier containing 128 bits of entropy."
+          },
+          {
+            "schema": {
+              "type": "string",
+              "pattern": "^[A-Za-z0-9][A-Za-z0-9_-]{0,127}$"
+            },
+            "in": "path",
+            "name": "slot",
+            "required": true
+          }
+        ],
+        "security": [
+          {
+            "bearerAuth": []
+          },
+          {
+            "cookieAuth": []
+          }
+        ],
+        "responses": {
+          "200": {
+            "description": "Default Response",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "type": "object",
+                  "required": ["apiVersion", "artifactId", "slotName", "items", "nextCursor"],
+                  "properties": {
+                    "apiVersion": {
+                      "type": "string",
+                      "enum": ["v1"]
+                    },
+                    "artifactId": {
+                      "type": "string",
+                      "pattern": "^art_[A-Za-z0-9_-]{22}$",
+                      "description": "Opaque artifact identifier containing 128 bits of entropy."
+                    },
+                    "slotName": {
+                      "type": "string",
+                      "pattern": "^[A-Za-z0-9][A-Za-z0-9_-]{0,127}$"
+                    },
+                    "items": {
+                      "type": "array",
+                      "items": {
+                        "type": "object",
+                        "required": ["version", "rowCount", "actorId", "createdAt"],
+                        "properties": {
+                          "version": {
+                            "type": "integer",
+                            "minimum": 1,
+                            "maximum": 9007199254740991
+                          },
+                          "rowCount": {
+                            "type": "integer",
+                            "minimum": 0,
+                            "maximum": 9007199254740991
+                          },
+                          "actorId": {
+                            "type": "string"
+                          },
+                          "createdAt": {
+                            "type": "string"
+                          }
+                        }
+                      }
+                    },
+                    "nextCursor": {
+                      "anyOf": [
+                        {
+                          "type": "string"
+                        },
+                        {
+                          "type": "null"
+                        }
+                      ]
+                    }
+                  },
+                  "additionalProperties": false
+                }
+              }
+            }
+          },
+          "4XX": {
+            "description": "Default Response",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "type": "object",
+                  "required": ["error"],
+                  "properties": {
+                    "error": {
+                      "type": "object",
+                      "required": ["code", "message", "retryable", "requestId"],
+                      "properties": {
+                        "code": {
+                          "type": "string",
+                          "enum": [
+                            "AUTHENTICATION_REQUIRED",
+                            "AUTHORIZATION_DENIED",
+                            "INVALID_REQUEST",
+                            "IDEMPOTENCY_CONFLICT",
+                            "ARTIFACT_NOT_FOUND",
+                            "ARTIFACT_RECOVERY_EXPIRED",
+                            "REVISION_NOT_FOUND",
+                            "SHARE_NOT_FOUND",
+                            "ACCESS_CREDENTIAL_NOT_FOUND",
+                            "WORKSPACE_ALREADY_EXISTS",
+                            "WORKSPACE_NOT_EMPTY",
+                            "RANGE_NOT_SATISFIABLE",
+                            "MULTI_RANGE_UNSUPPORTED",
+                            "REQUEST_CANCELLED",
+                            "CONTENT_UNAVAILABLE",
+                            "SERVICE_UNAVAILABLE",
+                            "LIVE_TYPE_UNAVAILABLE",
+                            "LIVE_ARTIFACT_LOCKED",
+                            "LIVE_EDIT_CONFLICT",
+                            "LIVE_STATE_TOO_LARGE",
+                            "INTERNAL_ERROR"
+                          ]
+                        },
+                        "message": {
+                          "type": "string",
+                          "minLength": 1,
+                          "maxLength": 512
+                        },
+                        "retryable": {
+                          "type": "boolean"
+                        },
+                        "requestId": {
+                          "type": "string",
+                          "minLength": 1,
+                          "maxLength": 128
+                        },
+                        "committedProgress": {
+                          "type": "integer",
+                          "minimum": 0,
+                          "maximum": 9007199254740991
+                        },
+                        "details": {
+                          "type": "array",
+                          "items": {
+                            "type": "object",
+                            "required": ["reason"],
+                            "properties": {
+                              "field": {
+                                "type": "string",
+                                "minLength": 1,
+                                "maxLength": 128
+                              },
+                              "reason": {
+                                "type": "string",
+                                "minLength": 1,
+                                "maxLength": 256
+                              }
+                            },
+                            "additionalProperties": false
+                          },
+                          "maxItems": 32
+                        }
+                      },
+                      "additionalProperties": false
+                    }
+                  },
+                  "additionalProperties": false
+                }
+              }
+            }
+          },
+          "5XX": {
+            "description": "Default Response",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "type": "object",
+                  "required": ["error"],
+                  "properties": {
+                    "error": {
+                      "type": "object",
+                      "required": ["code", "message", "retryable", "requestId"],
+                      "properties": {
+                        "code": {
+                          "type": "string",
+                          "enum": [
+                            "AUTHENTICATION_REQUIRED",
+                            "AUTHORIZATION_DENIED",
+                            "INVALID_REQUEST",
+                            "IDEMPOTENCY_CONFLICT",
+                            "ARTIFACT_NOT_FOUND",
+                            "ARTIFACT_RECOVERY_EXPIRED",
+                            "REVISION_NOT_FOUND",
+                            "SHARE_NOT_FOUND",
+                            "ACCESS_CREDENTIAL_NOT_FOUND",
+                            "WORKSPACE_ALREADY_EXISTS",
+                            "WORKSPACE_NOT_EMPTY",
+                            "RANGE_NOT_SATISFIABLE",
+                            "MULTI_RANGE_UNSUPPORTED",
+                            "REQUEST_CANCELLED",
+                            "CONTENT_UNAVAILABLE",
+                            "SERVICE_UNAVAILABLE",
+                            "LIVE_TYPE_UNAVAILABLE",
+                            "LIVE_ARTIFACT_LOCKED",
+                            "LIVE_EDIT_CONFLICT",
+                            "LIVE_STATE_TOO_LARGE",
+                            "INTERNAL_ERROR"
+                          ]
+                        },
+                        "message": {
+                          "type": "string",
+                          "minLength": 1,
+                          "maxLength": 512
+                        },
+                        "retryable": {
+                          "type": "boolean"
+                        },
+                        "requestId": {
+                          "type": "string",
+                          "minLength": 1,
+                          "maxLength": 128
+                        },
+                        "committedProgress": {
+                          "type": "integer",
+                          "minimum": 0,
+                          "maximum": 9007199254740991
+                        },
+                        "details": {
+                          "type": "array",
+                          "items": {
+                            "type": "object",
+                            "required": ["reason"],
+                            "properties": {
+                              "field": {
+                                "type": "string",
+                                "minLength": 1,
+                                "maxLength": 128
+                              },
+                              "reason": {
+                                "type": "string",
+                                "minLength": 1,
+                                "maxLength": 256
+                              }
+                            },
+                            "additionalProperties": false
+                          },
+                          "maxItems": 32
+                        }
+                      },
+                      "additionalProperties": false
+                    }
+                  },
+                  "additionalProperties": false
+                }
+              }
+            }
+          }
+        }
+      },
+      "post": {
+        "operationId": "pushLiveSlotVersionV1",
+        "requestBody": {
+          "required": true,
+          "content": {
+            "application/json": {
+              "schema": {
+                "type": "object",
+                "required": ["rows", "idempotencyKey"],
+                "properties": {
+                  "rows": {
+                    "type": "array",
+                    "items": {
+                      "type": "object",
+                      "additionalProperties": {}
+                    }
+                  },
+                  "idempotencyKey": {
+                    "type": "string",
+                    "minLength": 1,
+                    "maxLength": 128,
+                    "pattern": "\\S"
+                  }
+                },
+                "additionalProperties": false
+              }
+            }
+          }
+        },
+        "parameters": [
+          {
+            "schema": {
+              "type": "string",
+              "pattern": "^art_[A-Za-z0-9_-]{22}$"
+            },
+            "in": "path",
+            "name": "id",
+            "required": true,
+            "description": "Opaque artifact identifier containing 128 bits of entropy."
+          },
+          {
+            "schema": {
+              "type": "string",
+              "pattern": "^[A-Za-z0-9][A-Za-z0-9_-]{0,127}$"
+            },
+            "in": "path",
+            "name": "slot",
+            "required": true
+          }
+        ],
+        "security": [
+          {
+            "bearerAuth": []
+          },
+          {
+            "cookieAuth": []
+          }
+        ],
+        "responses": {
+          "200": {
+            "description": "Default Response",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "type": "object",
+                  "required": [
+                    "apiVersion",
+                    "artifactId",
+                    "slotName",
+                    "version",
+                    "rowCount",
+                    "replayed"
+                  ],
+                  "properties": {
+                    "apiVersion": {
+                      "type": "string",
+                      "enum": ["v1"]
+                    },
+                    "artifactId": {
+                      "type": "string",
+                      "pattern": "^art_[A-Za-z0-9_-]{22}$",
+                      "description": "Opaque artifact identifier containing 128 bits of entropy."
+                    },
+                    "slotName": {
+                      "type": "string",
+                      "pattern": "^[A-Za-z0-9][A-Za-z0-9_-]{0,127}$"
+                    },
+                    "version": {
+                      "type": "integer",
+                      "minimum": 1,
+                      "maximum": 9007199254740991
+                    },
+                    "rowCount": {
+                      "type": "integer",
+                      "minimum": 0,
+                      "maximum": 9007199254740991
+                    },
+                    "replayed": {
+                      "type": "boolean"
+                    }
+                  },
+                  "additionalProperties": false
+                }
+              }
+            }
+          },
+          "4XX": {
+            "description": "Default Response",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "type": "object",
+                  "required": ["error"],
+                  "properties": {
+                    "error": {
+                      "type": "object",
+                      "required": ["code", "message", "retryable", "requestId"],
+                      "properties": {
+                        "code": {
+                          "type": "string",
+                          "enum": [
+                            "AUTHENTICATION_REQUIRED",
+                            "AUTHORIZATION_DENIED",
+                            "INVALID_REQUEST",
+                            "IDEMPOTENCY_CONFLICT",
+                            "ARTIFACT_NOT_FOUND",
+                            "ARTIFACT_RECOVERY_EXPIRED",
+                            "REVISION_NOT_FOUND",
+                            "SHARE_NOT_FOUND",
+                            "ACCESS_CREDENTIAL_NOT_FOUND",
+                            "WORKSPACE_ALREADY_EXISTS",
+                            "WORKSPACE_NOT_EMPTY",
+                            "RANGE_NOT_SATISFIABLE",
+                            "MULTI_RANGE_UNSUPPORTED",
+                            "REQUEST_CANCELLED",
+                            "CONTENT_UNAVAILABLE",
+                            "SERVICE_UNAVAILABLE",
+                            "LIVE_TYPE_UNAVAILABLE",
+                            "LIVE_ARTIFACT_LOCKED",
+                            "LIVE_EDIT_CONFLICT",
+                            "LIVE_STATE_TOO_LARGE",
+                            "INTERNAL_ERROR"
+                          ]
+                        },
+                        "message": {
+                          "type": "string",
+                          "minLength": 1,
+                          "maxLength": 512
+                        },
+                        "retryable": {
+                          "type": "boolean"
+                        },
+                        "requestId": {
+                          "type": "string",
+                          "minLength": 1,
+                          "maxLength": 128
+                        },
+                        "committedProgress": {
+                          "type": "integer",
+                          "minimum": 0,
+                          "maximum": 9007199254740991
+                        },
+                        "details": {
+                          "type": "array",
+                          "items": {
+                            "type": "object",
+                            "required": ["reason"],
+                            "properties": {
+                              "field": {
+                                "type": "string",
+                                "minLength": 1,
+                                "maxLength": 128
+                              },
+                              "reason": {
+                                "type": "string",
+                                "minLength": 1,
+                                "maxLength": 256
+                              }
+                            },
+                            "additionalProperties": false
+                          },
+                          "maxItems": 32
+                        }
+                      },
+                      "additionalProperties": false
+                    }
+                  },
+                  "additionalProperties": false
+                }
+              }
+            }
+          },
+          "5XX": {
+            "description": "Default Response",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "type": "object",
+                  "required": ["error"],
+                  "properties": {
+                    "error": {
+                      "type": "object",
+                      "required": ["code", "message", "retryable", "requestId"],
+                      "properties": {
+                        "code": {
+                          "type": "string",
+                          "enum": [
+                            "AUTHENTICATION_REQUIRED",
+                            "AUTHORIZATION_DENIED",
+                            "INVALID_REQUEST",
+                            "IDEMPOTENCY_CONFLICT",
+                            "ARTIFACT_NOT_FOUND",
+                            "ARTIFACT_RECOVERY_EXPIRED",
+                            "REVISION_NOT_FOUND",
+                            "SHARE_NOT_FOUND",
+                            "ACCESS_CREDENTIAL_NOT_FOUND",
+                            "WORKSPACE_ALREADY_EXISTS",
+                            "WORKSPACE_NOT_EMPTY",
+                            "RANGE_NOT_SATISFIABLE",
+                            "MULTI_RANGE_UNSUPPORTED",
+                            "REQUEST_CANCELLED",
+                            "CONTENT_UNAVAILABLE",
+                            "SERVICE_UNAVAILABLE",
+                            "LIVE_TYPE_UNAVAILABLE",
+                            "LIVE_ARTIFACT_LOCKED",
+                            "LIVE_EDIT_CONFLICT",
+                            "LIVE_STATE_TOO_LARGE",
+                            "INTERNAL_ERROR"
+                          ]
+                        },
+                        "message": {
+                          "type": "string",
+                          "minLength": 1,
+                          "maxLength": 512
+                        },
+                        "retryable": {
+                          "type": "boolean"
+                        },
+                        "requestId": {
+                          "type": "string",
+                          "minLength": 1,
+                          "maxLength": 128
+                        },
+                        "committedProgress": {
+                          "type": "integer",
+                          "minimum": 0,
+                          "maximum": 9007199254740991
+                        },
+                        "details": {
+                          "type": "array",
+                          "items": {
+                            "type": "object",
+                            "required": ["reason"],
+                            "properties": {
+                              "field": {
+                                "type": "string",
+                                "minLength": 1,
+                                "maxLength": 128
+                              },
+                              "reason": {
+                                "type": "string",
+                                "minLength": 1,
+                                "maxLength": 256
+                              }
+                            },
+                            "additionalProperties": false
+                          },
+                          "maxItems": 32
+                        }
+                      },
+                      "additionalProperties": false
+                    }
+                  },
+                  "additionalProperties": false
+                }
+              }
+            }
+          }
+        }
+      }
+    },
     "/api/v1/live/artifacts/{id}/slots/{slot}": {
       "get": {
         "operationId": "readLiveSlotV1",
@@ -11560,6 +13093,323 @@
                     }
                   },
                   "additionalProperties": false
+                }
+              }
+            }
+          },
+          "4XX": {
+            "description": "Default Response",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "type": "object",
+                  "required": ["error"],
+                  "properties": {
+                    "error": {
+                      "type": "object",
+                      "required": ["code", "message", "retryable", "requestId"],
+                      "properties": {
+                        "code": {
+                          "type": "string",
+                          "enum": [
+                            "AUTHENTICATION_REQUIRED",
+                            "AUTHORIZATION_DENIED",
+                            "INVALID_REQUEST",
+                            "IDEMPOTENCY_CONFLICT",
+                            "ARTIFACT_NOT_FOUND",
+                            "ARTIFACT_RECOVERY_EXPIRED",
+                            "REVISION_NOT_FOUND",
+                            "SHARE_NOT_FOUND",
+                            "ACCESS_CREDENTIAL_NOT_FOUND",
+                            "WORKSPACE_ALREADY_EXISTS",
+                            "WORKSPACE_NOT_EMPTY",
+                            "RANGE_NOT_SATISFIABLE",
+                            "MULTI_RANGE_UNSUPPORTED",
+                            "REQUEST_CANCELLED",
+                            "CONTENT_UNAVAILABLE",
+                            "SERVICE_UNAVAILABLE",
+                            "LIVE_TYPE_UNAVAILABLE",
+                            "LIVE_ARTIFACT_LOCKED",
+                            "LIVE_EDIT_CONFLICT",
+                            "LIVE_STATE_TOO_LARGE",
+                            "INTERNAL_ERROR"
+                          ]
+                        },
+                        "message": {
+                          "type": "string",
+                          "minLength": 1,
+                          "maxLength": 512
+                        },
+                        "retryable": {
+                          "type": "boolean"
+                        },
+                        "requestId": {
+                          "type": "string",
+                          "minLength": 1,
+                          "maxLength": 128
+                        },
+                        "committedProgress": {
+                          "type": "integer",
+                          "minimum": 0,
+                          "maximum": 9007199254740991
+                        },
+                        "details": {
+                          "type": "array",
+                          "items": {
+                            "type": "object",
+                            "required": ["reason"],
+                            "properties": {
+                              "field": {
+                                "type": "string",
+                                "minLength": 1,
+                                "maxLength": 128
+                              },
+                              "reason": {
+                                "type": "string",
+                                "minLength": 1,
+                                "maxLength": 256
+                              }
+                            },
+                            "additionalProperties": false
+                          },
+                          "maxItems": 32
+                        }
+                      },
+                      "additionalProperties": false
+                    }
+                  },
+                  "additionalProperties": false
+                }
+              }
+            }
+          },
+          "5XX": {
+            "description": "Default Response",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "type": "object",
+                  "required": ["error"],
+                  "properties": {
+                    "error": {
+                      "type": "object",
+                      "required": ["code", "message", "retryable", "requestId"],
+                      "properties": {
+                        "code": {
+                          "type": "string",
+                          "enum": [
+                            "AUTHENTICATION_REQUIRED",
+                            "AUTHORIZATION_DENIED",
+                            "INVALID_REQUEST",
+                            "IDEMPOTENCY_CONFLICT",
+                            "ARTIFACT_NOT_FOUND",
+                            "ARTIFACT_RECOVERY_EXPIRED",
+                            "REVISION_NOT_FOUND",
+                            "SHARE_NOT_FOUND",
+                            "ACCESS_CREDENTIAL_NOT_FOUND",
+                            "WORKSPACE_ALREADY_EXISTS",
+                            "WORKSPACE_NOT_EMPTY",
+                            "RANGE_NOT_SATISFIABLE",
+                            "MULTI_RANGE_UNSUPPORTED",
+                            "REQUEST_CANCELLED",
+                            "CONTENT_UNAVAILABLE",
+                            "SERVICE_UNAVAILABLE",
+                            "LIVE_TYPE_UNAVAILABLE",
+                            "LIVE_ARTIFACT_LOCKED",
+                            "LIVE_EDIT_CONFLICT",
+                            "LIVE_STATE_TOO_LARGE",
+                            "INTERNAL_ERROR"
+                          ]
+                        },
+                        "message": {
+                          "type": "string",
+                          "minLength": 1,
+                          "maxLength": 512
+                        },
+                        "retryable": {
+                          "type": "boolean"
+                        },
+                        "requestId": {
+                          "type": "string",
+                          "minLength": 1,
+                          "maxLength": 128
+                        },
+                        "committedProgress": {
+                          "type": "integer",
+                          "minimum": 0,
+                          "maximum": 9007199254740991
+                        },
+                        "details": {
+                          "type": "array",
+                          "items": {
+                            "type": "object",
+                            "required": ["reason"],
+                            "properties": {
+                              "field": {
+                                "type": "string",
+                                "minLength": 1,
+                                "maxLength": 128
+                              },
+                              "reason": {
+                                "type": "string",
+                                "minLength": 1,
+                                "maxLength": 256
+                              }
+                            },
+                            "additionalProperties": false
+                          },
+                          "maxItems": 32
+                        }
+                      },
+                      "additionalProperties": false
+                    }
+                  },
+                  "additionalProperties": false
+                }
+              }
+            }
+          }
+        }
+      }
+    },
+    "/api/v1/live/artifacts/{id}/slots/{slot}/rows": {
+      "get": {
+        "operationId": "listLiveSlotRowsV1",
+        "parameters": [
+          {
+            "schema": {
+              "type": "integer",
+              "minimum": 1,
+              "maximum": 9007199254740991
+            },
+            "in": "query",
+            "name": "version",
+            "required": false
+          },
+          {
+            "schema": {
+              "type": "integer",
+              "minimum": 1,
+              "maximum": 1000
+            },
+            "in": "query",
+            "name": "limit",
+            "required": false
+          },
+          {
+            "schema": {
+              "type": "string",
+              "pattern": "^[A-Za-z0-9_-]{1,2048}$"
+            },
+            "in": "query",
+            "name": "cursor",
+            "required": false
+          },
+          {
+            "schema": {
+              "type": "string",
+              "pattern": "^art_[A-Za-z0-9_-]{22}$"
+            },
+            "in": "path",
+            "name": "id",
+            "required": true,
+            "description": "Opaque artifact identifier containing 128 bits of entropy."
+          },
+          {
+            "schema": {
+              "type": "string",
+              "pattern": "^[A-Za-z0-9][A-Za-z0-9_-]{0,127}$"
+            },
+            "in": "path",
+            "name": "slot",
+            "required": true
+          }
+        ],
+        "security": [
+          {
+            "bearerAuth": []
+          },
+          {
+            "cookieAuth": []
+          }
+        ],
+        "responses": {
+          "200": {
+            "description": "Default Response",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "type": "object",
+                  "required": [
+                    "apiVersion",
+                    "artifactId",
+                    "slotName",
+                    "version",
+                    "createdAt",
+                    "rowCount",
+                    "rows",
+                    "nextCursor"
+                  ],
+                  "properties": {
+                    "apiVersion": {
+                      "type": "string",
+                      "enum": ["v1"]
+                    },
+                    "artifactId": {
+                      "type": "string",
+                      "pattern": "^art_[A-Za-z0-9_-]{22}$",
+                      "description": "Opaque artifact identifier containing 128 bits of entropy."
+                    },
+                    "slotName": {
+                      "type": "string",
+                      "pattern": "^[A-Za-z0-9][A-Za-z0-9_-]{0,127}$"
+                    },
+                    "version": {
+                      "anyOf": [
+                        {
+                          "type": "integer",
+                          "minimum": 1,
+                          "maximum": 9007199254740991
+                        },
+                        {
+                          "type": "null"
+                        }
+                      ]
+                    },
+                    "createdAt": {
+                      "anyOf": [
+                        {
+                          "type": "string"
+                        },
+                        {
+                          "type": "null"
+                        }
+                      ]
+                    },
+                    "rowCount": {
+                      "type": "integer",
+                      "minimum": 0,
+                      "maximum": 9007199254740991
+                    },
+                    "rows": {
+                      "type": "array",
+                      "items": {
+                        "type": "object",
+                        "additionalProperties": {}
+                      }
+                    },
+                    "nextCursor": {
+                      "anyOf": [
+                        {
+                          "type": "string"
+                        },
+                        {
+                          "type": "null"
+                        }
+                      ]
+                    }
+                  },
+                  "additionalProperties": true
                 }
               }
             }
@@ -13107,288 +14957,6 @@
         }
       }
     },
-    "/api/v1/live/artifacts/{id}/slots/{slot}/versions": {
-      "post": {
-        "operationId": "pushLiveSlotVersionV1",
-        "requestBody": {
-          "required": true,
-          "content": {
-            "application/json": {
-              "schema": {
-                "type": "object",
-                "required": ["rows", "idempotencyKey"],
-                "properties": {
-                  "rows": {
-                    "type": "array",
-                    "items": {
-                      "type": "object",
-                      "additionalProperties": {}
-                    }
-                  },
-                  "idempotencyKey": {
-                    "type": "string",
-                    "minLength": 1,
-                    "maxLength": 128,
-                    "pattern": "\\S"
-                  }
-                },
-                "additionalProperties": false
-              }
-            }
-          }
-        },
-        "parameters": [
-          {
-            "schema": {
-              "type": "string",
-              "pattern": "^art_[A-Za-z0-9_-]{22}$"
-            },
-            "in": "path",
-            "name": "id",
-            "required": true,
-            "description": "Opaque artifact identifier containing 128 bits of entropy."
-          },
-          {
-            "schema": {
-              "type": "string",
-              "pattern": "^[A-Za-z0-9][A-Za-z0-9_-]{0,127}$"
-            },
-            "in": "path",
-            "name": "slot",
-            "required": true
-          }
-        ],
-        "security": [
-          {
-            "bearerAuth": []
-          },
-          {
-            "cookieAuth": []
-          }
-        ],
-        "responses": {
-          "200": {
-            "description": "Default Response",
-            "content": {
-              "application/json": {
-                "schema": {
-                  "type": "object",
-                  "required": [
-                    "apiVersion",
-                    "artifactId",
-                    "slotName",
-                    "version",
-                    "rowCount",
-                    "replayed"
-                  ],
-                  "properties": {
-                    "apiVersion": {
-                      "type": "string",
-                      "enum": ["v1"]
-                    },
-                    "artifactId": {
-                      "type": "string",
-                      "pattern": "^art_[A-Za-z0-9_-]{22}$",
-                      "description": "Opaque artifact identifier containing 128 bits of entropy."
-                    },
-                    "slotName": {
-                      "type": "string",
-                      "pattern": "^[A-Za-z0-9][A-Za-z0-9_-]{0,127}$"
-                    },
-                    "version": {
-                      "type": "integer",
-                      "minimum": 1,
-                      "maximum": 9007199254740991
-                    },
-                    "rowCount": {
-                      "type": "integer",
-                      "minimum": 0,
-                      "maximum": 9007199254740991
-                    },
-                    "replayed": {
-                      "type": "boolean"
-                    }
-                  },
-                  "additionalProperties": false
-                }
-              }
-            }
-          },
-          "4XX": {
-            "description": "Default Response",
-            "content": {
-              "application/json": {
-                "schema": {
-                  "type": "object",
-                  "required": ["error"],
-                  "properties": {
-                    "error": {
-                      "type": "object",
-                      "required": ["code", "message", "retryable", "requestId"],
-                      "properties": {
-                        "code": {
-                          "type": "string",
-                          "enum": [
-                            "AUTHENTICATION_REQUIRED",
-                            "AUTHORIZATION_DENIED",
-                            "INVALID_REQUEST",
-                            "IDEMPOTENCY_CONFLICT",
-                            "ARTIFACT_NOT_FOUND",
-                            "ARTIFACT_RECOVERY_EXPIRED",
-                            "REVISION_NOT_FOUND",
-                            "SHARE_NOT_FOUND",
-                            "ACCESS_CREDENTIAL_NOT_FOUND",
-                            "WORKSPACE_ALREADY_EXISTS",
-                            "WORKSPACE_NOT_EMPTY",
-                            "RANGE_NOT_SATISFIABLE",
-                            "MULTI_RANGE_UNSUPPORTED",
-                            "REQUEST_CANCELLED",
-                            "CONTENT_UNAVAILABLE",
-                            "SERVICE_UNAVAILABLE",
-                            "LIVE_TYPE_UNAVAILABLE",
-                            "LIVE_ARTIFACT_LOCKED",
-                            "LIVE_EDIT_CONFLICT",
-                            "LIVE_STATE_TOO_LARGE",
-                            "INTERNAL_ERROR"
-                          ]
-                        },
-                        "message": {
-                          "type": "string",
-                          "minLength": 1,
-                          "maxLength": 512
-                        },
-                        "retryable": {
-                          "type": "boolean"
-                        },
-                        "requestId": {
-                          "type": "string",
-                          "minLength": 1,
-                          "maxLength": 128
-                        },
-                        "committedProgress": {
-                          "type": "integer",
-                          "minimum": 0,
-                          "maximum": 9007199254740991
-                        },
-                        "details": {
-                          "type": "array",
-                          "items": {
-                            "type": "object",
-                            "required": ["reason"],
-                            "properties": {
-                              "field": {
-                                "type": "string",
-                                "minLength": 1,
-                                "maxLength": 128
-                              },
-                              "reason": {
-                                "type": "string",
-                                "minLength": 1,
-                                "maxLength": 256
-                              }
-                            },
-                            "additionalProperties": false
-                          },
-                          "maxItems": 32
-                        }
-                      },
-                      "additionalProperties": false
-                    }
-                  },
-                  "additionalProperties": false
-                }
-              }
-            }
-          },
-          "5XX": {
-            "description": "Default Response",
-            "content": {
-              "application/json": {
-                "schema": {
-                  "type": "object",
-                  "required": ["error"],
-                  "properties": {
-                    "error": {
-                      "type": "object",
-                      "required": ["code", "message", "retryable", "requestId"],
-                      "properties": {
-                        "code": {
-                          "type": "string",
-                          "enum": [
-                            "AUTHENTICATION_REQUIRED",
-                            "AUTHORIZATION_DENIED",
-                            "INVALID_REQUEST",
-                            "IDEMPOTENCY_CONFLICT",
-                            "ARTIFACT_NOT_FOUND",
-                            "ARTIFACT_RECOVERY_EXPIRED",
-                            "REVISION_NOT_FOUND",
-                            "SHARE_NOT_FOUND",
-                            "ACCESS_CREDENTIAL_NOT_FOUND",
-                            "WORKSPACE_ALREADY_EXISTS",
-                            "WORKSPACE_NOT_EMPTY",
-                            "RANGE_NOT_SATISFIABLE",
-                            "MULTI_RANGE_UNSUPPORTED",
-                            "REQUEST_CANCELLED",
-                            "CONTENT_UNAVAILABLE",
-                            "SERVICE_UNAVAILABLE",
-                            "LIVE_TYPE_UNAVAILABLE",
-                            "LIVE_ARTIFACT_LOCKED",
-                            "LIVE_EDIT_CONFLICT",
-                            "LIVE_STATE_TOO_LARGE",
-                            "INTERNAL_ERROR"
-                          ]
-                        },
-                        "message": {
-                          "type": "string",
-                          "minLength": 1,
-                          "maxLength": 512
-                        },
-                        "retryable": {
-                          "type": "boolean"
-                        },
-                        "requestId": {
-                          "type": "string",
-                          "minLength": 1,
-                          "maxLength": 128
-                        },
-                        "committedProgress": {
-                          "type": "integer",
-                          "minimum": 0,
-                          "maximum": 9007199254740991
-                        },
-                        "details": {
-                          "type": "array",
-                          "items": {
-                            "type": "object",
-                            "required": ["reason"],
-                            "properties": {
-                              "field": {
-                                "type": "string",
-                                "minLength": 1,
-                                "maxLength": 128
-                              },
-                              "reason": {
-                                "type": "string",
-                                "minLength": 1,
-                                "maxLength": 256
-                              }
-                            },
-                            "additionalProperties": false
-                          },
-                          "maxItems": 32
-                        }
-                      },
-                      "additionalProperties": false
-                    }
-                  },
-                  "additionalProperties": false
-                }
-              }
-            }
-          }
-        }
-      }
-    },
     "/api/v1/live/artifacts/{id}/restore": {
       "post": {
         "operationId": "restoreLiveArtifactV1",
@@ -14012,18 +15580,38 @@
           "content": {
             "application/json": {
               "schema": {
-                "anyOf": [
-                  {
-                    "type": "object",
-                    "required": ["liveType", "operations"],
-                    "properties": {
-                      "liveType": {
+                "type": "object",
+                "required": ["operations"],
+                "properties": {
+                  "liveType": {
+                    "anyOf": [
+                      {
                         "type": "string",
                         "enum": ["doc"]
                       },
-                      "operations": {
-                        "type": "array",
-                        "items": {
+                      {
+                        "type": "string",
+                        "enum": ["sheet"]
+                      },
+                      {
+                        "type": "string",
+                        "enum": ["slides"]
+                      },
+                      {
+                        "type": "string",
+                        "enum": ["data"]
+                      },
+                      {
+                        "type": "string",
+                        "enum": ["board"]
+                      }
+                    ]
+                  },
+                  "operations": {
+                    "type": "array",
+                    "items": {
+                      "anyOf": [
+                        {
                           "anyOf": [
                             {
                               "type": "object",
@@ -14118,32 +15706,7 @@
                             }
                           ]
                         },
-                        "minItems": 1
-                      },
-                      "status": {
-                        "type": "string",
-                        "maxLength": 128
-                      },
-                      "idempotencyKey": {
-                        "type": "string",
-                        "minLength": 1,
-                        "maxLength": 128,
-                        "pattern": "\\S"
-                      }
-                    },
-                    "additionalProperties": false
-                  },
-                  {
-                    "type": "object",
-                    "required": ["liveType", "operations"],
-                    "properties": {
-                      "liveType": {
-                        "type": "string",
-                        "enum": ["slides"]
-                      },
-                      "operations": {
-                        "type": "array",
-                        "items": {
+                        {
                           "anyOf": [
                             {
                               "type": "object",
@@ -14243,32 +15806,7 @@
                             }
                           ]
                         },
-                        "minItems": 1
-                      },
-                      "status": {
-                        "type": "string",
-                        "maxLength": 128
-                      },
-                      "idempotencyKey": {
-                        "type": "string",
-                        "minLength": 1,
-                        "maxLength": 128,
-                        "pattern": "\\S"
-                      }
-                    },
-                    "additionalProperties": false
-                  },
-                  {
-                    "type": "object",
-                    "required": ["liveType", "operations"],
-                    "properties": {
-                      "liveType": {
-                        "type": "string",
-                        "enum": ["sheet"]
-                      },
-                      "operations": {
-                        "type": "array",
-                        "items": {
+                        {
                           "anyOf": [
                             {
                               "type": "object",
@@ -14434,32 +15972,7 @@
                             }
                           ]
                         },
-                        "minItems": 1
-                      },
-                      "status": {
-                        "type": "string",
-                        "maxLength": 128
-                      },
-                      "idempotencyKey": {
-                        "type": "string",
-                        "minLength": 1,
-                        "maxLength": 128,
-                        "pattern": "\\S"
-                      }
-                    },
-                    "additionalProperties": false
-                  },
-                  {
-                    "type": "object",
-                    "required": ["liveType", "operations"],
-                    "properties": {
-                      "liveType": {
-                        "type": "string",
-                        "enum": ["data"]
-                      },
-                      "operations": {
-                        "type": "array",
-                        "items": {
+                        {
                           "anyOf": [
                             {
                               "type": "object",
@@ -14517,32 +16030,7 @@
                             }
                           ]
                         },
-                        "minItems": 1
-                      },
-                      "status": {
-                        "type": "string",
-                        "maxLength": 128
-                      },
-                      "idempotencyKey": {
-                        "type": "string",
-                        "minLength": 1,
-                        "maxLength": 128,
-                        "pattern": "\\S"
-                      }
-                    },
-                    "additionalProperties": false
-                  },
-                  {
-                    "type": "object",
-                    "required": ["liveType", "operations"],
-                    "properties": {
-                      "liveType": {
-                        "type": "string",
-                        "enum": ["board"]
-                      },
-                      "operations": {
-                        "type": "array",
-                        "items": {
+                        {
                           "anyOf": [
                             {
                               "type": "object",
@@ -14657,24 +16145,23 @@
                               "additionalProperties": false
                             }
                           ]
-                        },
-                        "minItems": 1,
-                        "maxItems": 500
-                      },
-                      "status": {
-                        "type": "string",
-                        "maxLength": 128
-                      },
-                      "idempotencyKey": {
-                        "type": "string",
-                        "minLength": 1,
-                        "maxLength": 128,
-                        "pattern": "\\S"
-                      }
+                        }
+                      ]
                     },
-                    "additionalProperties": false
+                    "minItems": 1
+                  },
+                  "status": {
+                    "type": "string",
+                    "maxLength": 128
+                  },
+                  "idempotencyKey": {
+                    "type": "string",
+                    "minLength": 1,
+                    "maxLength": 128,
+                    "pattern": "\\S"
                   }
-                ]
+                },
+                "additionalProperties": false
               }
             }
           }
@@ -15361,6 +16848,52 @@
             },
             "in": "query",
             "name": "search",
+            "required": false
+          },
+          {
+            "schema": {
+              "anyOf": [
+                {
+                  "type": "string",
+                  "enum": ["live"]
+                },
+                {
+                  "type": "string",
+                  "enum": ["static"]
+                }
+              ]
+            },
+            "in": "query",
+            "name": "kind",
+            "required": false
+          },
+          {
+            "schema": {
+              "anyOf": [
+                {
+                  "type": "string",
+                  "enum": ["doc"]
+                },
+                {
+                  "type": "string",
+                  "enum": ["sheet"]
+                },
+                {
+                  "type": "string",
+                  "enum": ["slides"]
+                },
+                {
+                  "type": "string",
+                  "enum": ["data"]
+                },
+                {
+                  "type": "string",
+                  "enum": ["board"]
+                }
+              ]
+            },
+            "in": "query",
+            "name": "liveType",
             "required": false
           },
           {

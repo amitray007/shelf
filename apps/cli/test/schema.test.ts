@@ -100,6 +100,11 @@ describe('shelf schema', () => {
       'artifacts show',
       'artifacts resolve',
       'artifacts history',
+      'live show',
+      'live slots list',
+      'live slots show',
+      'live slots versions',
+      'live slots rows',
       'artifacts delete',
       'artifacts recover',
       'artifacts retention set',
@@ -158,6 +163,12 @@ describe('shelf schema', () => {
     expect(loopback.flags).toBe('--allow-insecure-loopback');
 
     const list = commandAt(document, 'artifacts list');
+    expect(optionAt(list, '--kind').required).toBeUndefined();
+    expect(optionAt(list, '--live-type').required).toBeUndefined();
+    expect(optionAt(commandAt(document, 'live edit'), '--type').required).toBeUndefined();
+    const rows = commandAt(document, 'live slots rows');
+    for (const flag of ['--version', '--limit', '--cursor'])
+      expect(optionAt(rows, flag).required).toBeUndefined();
     expect((list.options ?? []).every((option) => option.required === undefined)).toBe(true);
     expect((list.options ?? []).map((option) => option.flags)).toContain('--search <text>');
   });

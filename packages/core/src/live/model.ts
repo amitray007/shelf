@@ -11,6 +11,11 @@ export interface LiveSettings {
   epoch: number;
 }
 
+export interface LiveArtifactHeader {
+  title: string;
+  latestSealedRevisionId: string | null;
+}
+
 export interface LiveEpoch {
   artifactId: string;
   epoch: number;
@@ -89,10 +94,18 @@ export type LiveSlotPush = LiveSlotKey & {
 };
 
 export type LiveSlotVersion = LiveSlotPush & { version: number; createdAt: Date };
+export type LiveSlotVersionSummary = Pick<
+  LiveSlotVersion,
+  'version' | 'rowCount' | 'actorId' | 'createdAt'
+>;
+export type LiveSlotSummary = Omit<LiveSlot, 'artifactId' | 'schema'> & {
+  latestVersion: Pick<LiveSlotVersion, 'version' | 'rowCount'> | null;
+};
 
 export interface LiveSettingsRepository {
   initialize(input: Omit<LiveSettings, 'epoch'> & { state: Uint8Array }): Promise<LiveSettings>;
   getSettings(artifactId: string): Promise<LiveSettings | undefined>;
+  getArtifactHeader(artifactId: string): Promise<LiveArtifactHeader | undefined>;
   setEditMode(input: LiveEpoch & { editMode: LiveEditMode }): Promise<LiveSettings>;
 }
 
@@ -145,6 +158,10 @@ export interface LiveSlotRepository {
   declareSlot(input: LiveSlotKey & LiveSlotDeclaration): Promise<LiveSlot>;
   findUndeclaredSlot(artifactId: string, slotNames: readonly string[]): Promise<string | undefined>;
   getSlot(input: LiveSlotKey): Promise<LiveSlot | undefined>;
+  listSlotSummaries(artifactId: string, slotName?: string): Promise<LiveSlotSummary[]>;
+  listSlotVersions(
+    input: LiveSlotKey & { before?: number; limit: number },
+  ): Promise<LiveSlotVersionSummary[]>;
   pushSlotVersion(input: LiveSlotPush): Promise<{ version: LiveSlotVersion; replayed: boolean }>;
   findSlotPush(
     input: Pick<
@@ -199,5 +216,12 @@ export interface LiveRepositories
 
 export type LiveSlotReadRepositories = Pick<
   LiveRepositories,
-  'getSettings' | 'readState' | 'getSlot' | 'readSlotVersion'
+  | 'getSettings'
+  | 'getArtifactHeader'
+  | 'getOpenGroup'
+  | 'readState'
+  | 'getSlot'
+  | 'listSlotSummaries'
+  | 'listSlotVersions'
+  | 'readSlotVersion'
 >;

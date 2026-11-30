@@ -109,6 +109,12 @@ shelf profiles remove staging --yes
 | Share public, short URL | `shelf shares create --artifact art_... --access public --expires-in 24hr --idempotency-key k` |
 | Share Latest with bounded revision navigation | `shelf shares create --artifact art_... --revision-access shared-history --idempotency-key k` |
 | Get the two prepared Latest links | `shelf shares defaults --artifact art_...` |
+| Find a live artifact by type | `shelf artifacts list --kind live --live-type data` |
+| Inspect live working metadata | `shelf live show --artifact art_...` |
+| Find slots in a live artifact | `shelf live slots list --artifact art_...` |
+| Inspect a slot schema | `shelf live slots show --artifact art_... --slot revenue` |
+| Check when a feed pushed | `shelf live slots versions --artifact art_... --slot revenue` |
+| Read rows from a chart slot | `shelf live slots rows --artifact art_... --slot revenue` |
 | Find something I published earlier | `shelf artifacts list --search "notes" --sort updated` |
 | Resolve an artifact from a share link | `shelf artifacts resolve --from '<share-link>'` |
 | Inspect one artifact | `shelf artifacts show --artifact art_...` |
@@ -233,6 +239,10 @@ and is never sent to the server.
 
 `shelf revisions compare` diffs two revisions without reading content bytes.
 
+Use `--kind live` for live artifacts or `--kind static` for file and folder artifacts.
+Use `--live-type` to filter by `doc`, `sheet`, `slides`, `data`, or `board`.
+Keep the filters the same when paging.
+
 ### Read content back
 
 ```sh
@@ -318,7 +328,7 @@ A live artifact has a working state and sealed revisions. Use `live read` for th
 | --- | --- |
 | Create | `shelf live create --type doc --title "Weekly report" --description "Team update"` |
 | Read | `shelf live read --artifact art_... --format markdown` |
-| Edit | `shelf live edit --artifact art_... --type doc --ops ./ops.json --status "Updating the summary" --idempotency-key summary-update` |
+| Edit | `shelf live edit --artifact art_... --ops ./ops.json --status "Updating the summary" --idempotency-key summary-update` |
 | Seal the open group | `shelf live checkpoint --artifact art_...` |
 | Export | `shelf live export --artifact art_... --format docx --output ./report.docx` |
 | Turn off browser editing | `shelf live lock --artifact art_...` |
@@ -370,7 +380,8 @@ Use `--overwrite` to replace a file.
 
 ### Edit
 
-Pass a JSON array of operations to `--ops`. Set `--type` to the artifact type. The default is `doc`.
+Pass a JSON array of operations to `--ops`. Shelf uses the artifact's live type.
+If you pass `--type` and it differs from the artifact type, the command exits `5`.
 Use stable IDs from a read. Use `null` for the first position in a document or deck.
 Sheet cell addresses use A1 notation. Sheet row and column deletion is reserved for a later release.
 Each board edit accepts up to 500 operations and 500 total shape changes. A connector counts as
@@ -405,6 +416,18 @@ Use the same key and operations when retrying an edit. If you omit the key, the 
 On `LIVE_EDIT_CONFLICT`, read the working state and check `error.committedProgress` before sending
 changed operations with a new key. It counts operations already committed.
 
+### Debug a broken data feed
+
+1. Run `shelf live slots list --artifact art_...` to find the slot and its latest version.
+2. Run `shelf live slots versions --artifact art_... --slot revenue` to check who pushed each version and when.
+3. Run `shelf live slots rows --artifact art_... --slot revenue` to check the latest rows. Pass `--version <id>` to inspect a retained version.
+
+Pass the previous page's `nextCursor` to `--cursor` for more versions or rows.
+Raw rows are available for slots referenced by a live doc, slide deck, or data dashboard.
+Use `live read` to inspect the evaluated cells in a sheet.
+Use `live slots show` to check the declared JSON Schema and `live show` to check the edit mode,
+epoch, open group, and latest sealed revision.
+
 ### Slots, history, and access
 
 A slot has a JSON Schema for each row. `slots set` also accepts `--row-cap` and
@@ -412,6 +435,10 @@ A slot has a JSON Schema for each row. `slots set` also accepts `--row-cap` and
 `--idempotency-key`. Without a key, the publish journal records one against the target and input.
 Run the identical command after an interruption or retryable failure to reuse that key.
 A completed push clears the journal. A later invocation starts a new push.
+
+Use `-` with `live push --file`, `live edit --ops`, `live slots set --schema`, or
+`live create --slots` to read JSON from stdin. Only one input per command can use stdin.
+When retrying a journaled command, pipe the same bytes to reuse the journal entry.
 
 `live checkpoint` returns the sealed revision ID, or `null` when no revision is sealed.
 History uses `items` and `nextCursor`. Live pages also carry `liveGroups` by revision ID, with
@@ -421,7 +448,7 @@ If live groups remain after three seal passes, restore returns retryable `LIVE_E
 Committed edits stay in history or in pending groups. Retry with the same idempotency key.
 
 Create, edit, checkpoint, lock, unlock, restore, and slot declaration require `live.edit`.
-Push requires `live.push` or `live.edit`. Read, export, and history require `revision.read`.
+Push requires `live.push` or `live.edit`. Read, inspect, export, and history require `revision.read`.
 A lock blocks new pushes from browser sessions. Agent credentials can still push.
 
 | Live error (exit `5`) | Meaning |
@@ -437,6 +464,7 @@ Launch `shelf mcp serve [--profile <name>]` as an MCP client subprocess. It uses
 profile or `default`. Stdout carries MCP stdio messages and tool errors carry the Shelf error envelope.
 Use `tools/list` to discover input schemas and edit examples.
 
+- `live_show`, `live_slots_list`, `live_slots_show`, `live_slots_versions`, `live_slots_rows`
 - `live_create`, `live_read`, `live_edit`, `live_checkpoint`, `live_export`, `live_history`
 - `live_lock`, `live_unlock`, `live_restore`, `live_slots_set`, `live_push`
 - `artifacts_list`, `artifacts_show`

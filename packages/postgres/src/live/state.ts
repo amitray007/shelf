@@ -1,4 +1,5 @@
 import {
+  type LiveArtifactHeader,
   type LiveSettings,
   type LiveSettingsRepository,
   type LiveState,
@@ -59,6 +60,19 @@ export function liveSettings(database: ShelfPostgresDatabase): LiveSettingsRepos
         select ${settingsColumns} from shelf_live_artifacts where artifact_id = ${artifactId}
       `.execute(database);
       return result.rows[0];
+    },
+    async getArtifactHeader(artifactId) {
+      const {
+        rows: [header],
+      } = await sql<LiveArtifactHeader>`
+        select coalesce(revision.publisher_metadata ->> 'title', artifact.name) as title,
+          artifact.latest_revision_id as "latestSealedRevisionId"
+        from shelf_artifacts as artifact
+        left join shelf_revisions as revision on revision.revision_id = artifact.latest_revision_id
+        where artifact.artifact_id = ${artifactId} and artifact.kind = 'live'
+          and artifact.deleted_at is null
+      `.execute(database);
+      return header;
     },
     setEditMode(input) {
       return writeLive(database, input, async (transaction) => {
