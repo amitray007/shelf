@@ -6,6 +6,7 @@ import { tmpdir } from 'node:os';
 import { join } from 'node:path';
 
 import { type Browser, chromium, expect as expectBrowser } from '@playwright/test';
+import type { LiveBoardOperation } from '@shelf/contracts';
 import type { DashboardAccessService } from '@shelf/auth';
 import {
   createLiveGroupingService,
@@ -22,8 +23,11 @@ import { LocalContentStorage } from '@shelf/storage';
 import { InMemorySyncStorage } from '@tldraw/sync-core';
 import {
   createUserId,
+  defaultShapeSchemas,
+  isShape,
   InstancePresenceRecordType,
   PageRecordType,
+  toRichText,
   type TLRecord,
   UserRecordType,
 } from '@tldraw/tlschema';
@@ -47,7 +51,7 @@ import {
   stageBoardAgentBatch,
 } from '../src/live/engines/tldraw/agent-steps.js';
 import { boardSchema, decodeBoardSnapshot } from '../src/live/engines/tldraw/snapshot.js';
-import { validateOperations } from '../src/live/engines/tldraw/operations.js';
+import { stageOperations, validateOperations } from '../src/live/engines/tldraw/operations.js';
 import { checkBoardCrashRecovery } from './fixtures/board-crash-check.js';
 import { connectHeadlessBoardPeer } from './fixtures/board-headless-peer.js';
 
@@ -69,6 +73,113 @@ const page = PageRecordType.create({
   id: PageRecordType.createId('page2'),
   name: 'Second page',
   index: 'a2' as never,
+});
+
+function testBoard() {
+  const storage = new InMemorySyncStorage<TLRecord>({
+    snapshot: decodeBoardSnapshot(emptyBoardSnapshot()),
+  });
+  return {
+    edit(...operations: LiveBoardOperation[]) {
+      storage.transaction((tx) => stageOperations(tx, operations));
+    },
+    shapes: () =>
+      storage
+        .getSnapshot()
+        .documents.map(({ state }) => state)
+        .filter(isShape),
+  };
+}
+
+it('creates every built-in shape with schema-valid defaults and no caller props', () => {
+  const board = testBoard();
+  const types = Object.keys(defaultShapeSchemas);
+  board.edit({
+    op: 'createShapes',
+    shapes: types.map((type) => ({ shapeId: type, shape: { type } })),
+  });
+  const shapes = board.shapes();
+  expect(shapes.map(({ type }) => type).toSorted()).toEqual(types.toSorted());
+  for (const shape of shapes) expect(boardSchema.types.shape.validate(shape)).toEqual(shape);
+});
+
+it('creates and edits board labels with plain text and merges partial props', () => {
+  const board = testBoard();
+  board.edit({
+    op: 'createShapes',
+    shapes: [
+      { shapeId: 'geo', shape: { type: 'geo', props: { w: 220, h: 120, text: 'Review' } } },
+      { shapeId: 'note', shape: { type: 'note', props: { text: 'Next step' } } },
+      { shapeId: 'text', shape: { type: 'text', props: { text: 'Agenda' } } },
+      { shapeId: 'arrow', shape: { type: 'arrow', props: { end: { x: 40, y: 60 } } } },
+    ],
+  });
+  expect(board.shapes()).toEqual(
+    expect.arrayContaining([
+      expect.objectContaining({
+        id: 'shape:geo',
+        props: expect.objectContaining({
+          geo: 'rectangle',
+          w: 220,
+          h: 120,
+          richText: toRichText('Review'),
+        }),
+      }),
+      expect.objectContaining({
+        id: 'shape:note',
+        props: expect.objectContaining({ scale: 1, richText: toRichText('Next step') }),
+      }),
+      expect.objectContaining({
+        id: 'shape:text',
+        props: expect.objectContaining({ autoSize: true, richText: toRichText('Agenda') }),
+      }),
+    ]),
+  );
+  board.edit({
+    op: 'updateShapes',
+    shapes: [
+      { shapeId: 'geo', shape: { props: { color: 'orange' } } },
+      { shapeId: 'note', shape: { props: { text: 'Done' } } },
+      { shapeId: 'arrow', shape: { props: { end: { x: 80 } } } },
+    ],
+  });
+  const byId = new Map(board.shapes().map((shape) => [shape.id as string, shape]));
+  expect(byId.get('shape:geo')?.props).toMatchObject({
+    w: 220,
+    h: 120,
+    color: 'orange',
+    richText: toRichText('Review'),
+  });
+  expect(byId.get('shape:note')?.props).toMatchObject({ richText: toRichText('Done') });
+  expect(byId.get('shape:arrow')?.props).toMatchObject({ end: { x: 80, y: 60 } });
+});
+
+it('reports a board validation path and rejects conflicting rich text on create or update', () => {
+  const board = testBoard();
+  const input = (props: Record<string, unknown>) => ({
+    shapeId: 'geo',
+    shape: { type: 'geo', props },
+  });
+  expect(() => board.edit({ op: 'createShapes', shapes: [input({ w: 'wide' })] })).toThrow(
+    expect.objectContaining({
+      code: 'INVALID_REQUEST',
+      details: [{ field: 'props.w', reason: expect.stringContaining('number') }],
+    }),
+  );
+  const ambiguous = input({ text: 'Plain text', richText: toRichText('Rich text') });
+  expect(() => board.edit({ op: 'createShapes', shapes: [ambiguous] })).toThrow(
+    expect.objectContaining({
+      code: 'INVALID_REQUEST',
+      details: [{ field: 'props.text', reason: 'Use either text or richText.' }],
+    }),
+  );
+  board.edit({ op: 'createShapes', shapes: [input({})] });
+  expect(() => board.edit({ op: 'updateShapes', shapes: [ambiguous] })).toThrow(
+    expect.objectContaining({
+      code: 'INVALID_REQUEST',
+      details: [{ field: 'props.text', reason: 'Use either text or richText.' }],
+    }),
+  );
 });
 
 it('scans siblings once when planning and staging a 500-shape agent edit', () => {

@@ -503,7 +503,10 @@ const examples = [
   {
     liveType: 'board',
     operations: [
-      { op: 'createShapes', shapes: [{ shapeId: 'box', shape: { type: 'group', props: {} } }] },
+      {
+        op: 'createShapes',
+        shapes: [{ shapeId: 'box', shape: { type: 'geo', props: { text: 'Review' } } }],
+      },
     ],
     format: 'tldr',
     content: { tldrawFileFormatVersion: 1, schema: { schemaVersion: 2 }, records: [] },
@@ -838,7 +841,7 @@ async function requestBody(request: IncomingMessage): Promise<Record<string, unk
   return chunks.length === 0 ? {} : JSON.parse(Buffer.concat(chunks).toString('utf8'));
 }
 
-it('serves all five live types and the added tools over MCP stdio', async () => {
+it('serves live edits, artifact and share tools over MCP stdio', async () => {
   const directory = await temporaryDir();
   const path = '/api/v1/live/artifacts';
   const member = `${path}/${artifactId}`;
@@ -850,7 +853,55 @@ it('serves all five live types and the added tools over MCP stdio', async () => 
     staleAfter: 60,
   };
   let active: (typeof examples)[number] = examples[0];
+  const sharePath = `/api/v1/workspaces/${workspaceId}/shares`;
+  const artifactSharePath = `/api/v1/workspaces/${workspaceId}/artifacts/${artifactId}/shares`;
+  const shareId = 'shr_AAAAAAAAAAAAAAAAAAAAAA';
+  const protectedShare = {
+    apiVersion: 'v1',
+    workspaceId,
+    artifactId,
+    shareId,
+    visibility: 'unlisted',
+    target: { mode: 'latest' },
+    accessType: 'protected',
+    createdAt: '2026-11-30T00:00:00.000Z',
+    expiresAt: null,
+    revokedAt: null,
+    status: 'active',
+    maxSessions: null,
+    sessionsUsed: 0,
+    sessionsRemaining: null,
+    url: `/s/${shareId}#${'a'.repeat(43)}`,
+  };
+  const publicShare = {
+    apiVersion: 'v1',
+    workspaceId,
+    artifactId,
+    shareId: 'shr_BBBBBBBBBBBBBBBBBBBBBB',
+    visibility: 'unlisted',
+    target: { mode: 'latest' },
+    accessType: 'public',
+    publicCode: 'PublicCode12',
+    createdAt: protectedShare.createdAt,
+    expiresAt: null,
+    revokedAt: null,
+    status: 'active',
+    url: '/s/PublicCode12',
+  };
   const replies = {
+    [`POST ${artifactSharePath}/defaults`]: {
+      apiVersion: 'v1',
+      workspaceId,
+      artifactId,
+      protected: protectedShare,
+      public: publicShare,
+    },
+    [`GET ${sharePath}?limit=1&cursor=shares_page`]: {
+      apiVersion: 'v1',
+      workspaceId,
+      items: [protectedShare],
+      nextCursor: 'next',
+    },
     [`GET ${member}`]: showResult,
     [`GET ${member}/slots`]: slotList,
     [`GET ${member}/slots/revenue/settings`]: slotShow,
@@ -891,6 +942,13 @@ it('serves all five live types and the added tools over MCP stdio', async () => 
           editMode: 'open',
           epoch: 1,
         }),
+      );
+      return;
+    }
+    if (url === artifactSharePath && method === 'POST') {
+      response.writeHead(201);
+      response.end(
+        JSON.stringify({ ...protectedShare, requestId: 'create-share', replayed: false }),
       );
       return;
     }
@@ -961,6 +1019,7 @@ it('serves all five live types and the added tools over MCP stdio', async () => 
     };
     const edit = (await client.listTools()).tools.find(({ name }) => name === 'live_edit');
     expect(edit?.description).toContain('"op":"bindRange"');
+    expect(edit?.description).toContain('"text":"Review"');
     expect(edit?.inputSchema.properties).toHaveProperty('operations.items.anyOf');
     for (const example of examples) {
       active = example;
@@ -1005,6 +1064,21 @@ it('serves all five live types and the added tools over MCP stdio', async () => 
     ).toEqual(rowPage);
     expect(await call('artifacts_list', { kind: 'live', liveType: 'sheet' })).toMatchObject({
       items: [],
+    });
+    const profileOrigin = `http://127.0.0.1:${address.port}`;
+    const protectedUrl = profileOrigin + protectedShare.url;
+    expect(await call('shares_defaults', { artifactId })).toMatchObject({
+      protected: { url: protectedUrl },
+      public: { url: `${profileOrigin}/s/PublicCode12` },
+    });
+    const input = { accessType: 'protected', target: { mode: 'latest' } };
+    expect(
+      await call('shares_create', { artifactId, input, idempotencyKey: 'create-share' }),
+    ).toMatchObject({ url: protectedUrl });
+    expect(requests.at(-1)?.body).toEqual(input);
+    expect(await call('shares_list', { limit: 1, cursor: 'shares_page' })).toMatchObject({
+      items: [{ url: protectedUrl }],
+      nextCursor: 'next',
     });
     const mismatched = await client.callTool({
       name: 'live_edit',

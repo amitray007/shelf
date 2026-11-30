@@ -803,7 +803,8 @@ Comments:
   --comments accepts off, private, or shared. New links default to Off; omission leaves a
   prepared link unchanged, and explicit off disables comments on that link.
 
-Targets default to Latest. Add --revision to pin the link to one immutable revision.
+The result includes an absolute URL. Targets default to Latest. Add --revision to pin the link
+to one immutable revision.
 Use either --expires-in or --expires-at, never both.
 
 Idempotency:
@@ -830,8 +831,8 @@ Examples:
     .addHelpText(
       'after',
       `
-Returns both prepared links. Protected URLs contain confidential capability material; Public
-URLs are short and non-confidential. Missing or revoked defaults are repaired automatically.
+Returns absolute URLs for both prepared links. Keep Protected URLs confidential.
+Missing or revoked defaults are repaired automatically.
 
 Example:
   shelf shares defaults --url <url> --workspace <id> --artifact <artifact-id>
@@ -852,8 +853,7 @@ Example:
     .addHelpText(
       'after',
       `
-Lists reusable links with lifecycle state and usage counts. Protected capability secrets are
-never printed.
+Lists absolute URLs with lifecycle state and usage counts. Keep Protected URLs confidential.
 
 Examples:
   shelf shares list --profile default
@@ -896,9 +896,8 @@ Example:
     .addHelpText(
       'after',
       `
-Updates one existing share. This requires workspace-scoped authentication and returns the
-canonical share management summary, including its current comment policy. It does not print or
-accept protected capability secrets.
+Updates one existing share and returns its comment policy and absolute URL.
+This requires workspace-scoped authentication. Keep Protected URLs confidential.
 
 Examples:
   shelf shares comments --url https://shelf.example --workspace <id> --share shr_<id> --comments shared

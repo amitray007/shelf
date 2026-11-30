@@ -152,7 +152,7 @@ shelf publish ./site \
   --metadata run=ci-4821 --metadata branch=feat/new-hero
 ```
 
-The output JSON has `operation: "publish"`, `status: "complete"`, `publish` (artifact and revision IDs), `share`, and a `urls` object with `artifact`, `revision`, and `share`.
+The output JSON has `operation: "publish"`, `status: "complete"`, `publish` (artifact and revision IDs), `share`, and a `urls` object with `artifact`, `revision`, and `share`. With `--share`, both `share.url` and `urls.share` contain the same absolute link.
 
 `shelf folders publish` is the explicit folder command. It requires `--directory` and `--idempotency-key`. Positional `shelf publish ./dir` covers the same ground with less ceremony, so use it unless you specifically need to supply your own key with `--url`/`--workspace` context.
 
@@ -179,6 +179,9 @@ shelf publish ./report.md --artifact art_9fK2xQ1bTn7Lp0RcZsVe4W \
 ### Share protected vs public
 
 Both link types can follow Latest or pin one exact revision with `--revision`. Both are excluded from search-engine indexing.
+
+CLI and MCP share results return absolute `url` values using the installation origin.
+Keep Protected links confidential.
 
 Revision access defaults to `target-only`. A Latest link with `--revision-access shared-history` lets a visitor move from the revision current when the link was created through later revisions. It never exposes earlier revisions. Pinned links remain exact and reject `shared-history`.
 
@@ -400,10 +403,12 @@ one shape change.
 | `data` | `{"op":"upsertTile","tileId":"sales","tile":{"type":"kpi","title":"Sales","slot":"revenue","field":"amount","aggregate":"sum"}}` |
 | `data` | `{"op":"deleteTile","tileId":"sales"}` |
 | `data` | `{"op":"setLayout","layout":{"sales":{"x":0,"y":0,"w":4,"h":2}}}` |
-| `board` | `{"op":"createShapes","shapes":[{"shapeId":"box","shape":{"type":"group","x":0,"y":0,"props":{}}}]}` |
-| `board` | `{"op":"updateShapes","shapes":[{"shapeId":"box","shape":{"x":32}}]}` |
-| `board` | `{"op":"deleteShapes","shapeIds":["box"]}` |
+| `board` | `{"op":"createShapes","shapes":[{"shapeId":"box","shape":{"type":"geo","x":0,"y":0,"props":{"w":220,"h":120,"text":"Review"}}}]}` |
+| `board` | `{"op":"createShapes","shapes":[{"shapeId":"note","shape":{"type":"note","x":280,"y":0,"props":{"text":"Next step"}}}]}` |
+| `board` | `{"op":"createShapes","shapes":[{"shapeId":"heading","shape":{"type":"text","x":0,"y":-60,"props":{"text":"Release checklist"}}}]}` |
+| `board` | `{"op":"updateShapes","shapes":[{"shapeId":"box","shape":{"props":{"text":"Ready for review","color":"orange"}}}]}` |
 | `board` | `{"op":"connect","connectorId":"arrow","fromShapeId":"box","toShapeId":"note"}` |
+| `board` | `{"op":"deleteShapes","shapeIds":["box"]}` |
 | `sheet` | `{"op":"setCells","cells":[{"cell":"B2","input":"=A1*2"}]}` |
 | `sheet` | `{"op":"insertRows","before":"A3","count":2}` |
 | `sheet` | `{"op":"insertColumns","before":"C1","count":1}` |
@@ -411,6 +416,12 @@ one shape change.
 | `sheet` | `{"op":"deleteRows","before":"A3","count":2}` |
 | `sheet` | `{"op":"deleteColumns","before":"C1","count":1}` |
 
+
+Board creation fills in missing tldraw props. Supported types are `arrow`, `bookmark`, `draw`,
+`embed`, `frame`, `geo`, `group`, `highlight`, `image`, `line`, `note`, `text`, and `video`.
+On `arrow`, `geo`, `note`, and `text`, use a plain string in `props.text` or supply
+`props.richText`. Supply only one. Board updates merge partial props into the stored shape.
+If a shape is invalid, check `error.details` for the failing field and reason.
 
 Use the same key and operations when retrying an edit. If you omit the key, the CLI journals it.
 On `LIVE_EDIT_CONFLICT`, read the working state and check `error.committedProgress` before sending
@@ -475,10 +486,14 @@ Use `tools/list` to discover input schemas and edit examples.
 - `live_create`, `live_read`, `live_edit`, `live_checkpoint`, `live_export`, `live_history`
 - `live_lock`, `live_unlock`, `live_restore`, `live_slots_set`, `live_push`
 - `artifacts_list`, `artifacts_show`
+- `shares_defaults`, `shares_create`, `shares_list`
 
 `live_create` requires `liveType` and a stable `idempotencyKey`. It accepts optional declarations
 in `slots` and import content as `importContent: { format, content }`. Use base64 for XLSX content.
 `live_edit` takes `operations` and a stable `idempotencyKey`. `live_push` also requires a key.
+`shares_create` takes an `artifactId`, a stable `idempotencyKey`, and an `input` object
+with the access policy and target, such as `{"accessType":"public","target":{"mode":"latest"}}`.
+`shares_defaults` takes an `artifactId`. `shares_list` accepts a `limit` and `cursor`.
 For `live_export`, supply the destination as `output` within the MCP server's starting working
 directory. It returns the absolute path, media type, and byte count. Use `overwrite: true` to
 replace an existing file.

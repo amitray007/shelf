@@ -19,8 +19,10 @@ import {
   type TLShapeId,
 } from '@tldraw/tlschema';
 import { getIndexAbove } from '@tldraw/utils';
+import { T } from '@tldraw/validate';
 import { Value } from 'typebox/value';
 
+import { boardShapeDefaults } from './shape-defaults.js';
 import { boardSchema } from './snapshot.js';
 
 type Transaction = Pick<TLSyncStorageTransaction<TLRecord>, 'get' | 'set' | 'delete' | 'values'>;
@@ -36,10 +38,48 @@ export function boardConflict(message: string): ShelfCoreError {
   });
 }
 
-function invalidShape(): ShelfCoreError {
+function invalidShape(field: string, reason: string): ShelfCoreError {
   return new ShelfCoreError('INVALID_REQUEST', 'Invalid tldraw shape payload.', {
     retryable: false,
+    details: [{ field: field.slice(0, 128), reason: reason.slice(0, 256) }],
   });
+}
+
+function isPropsObject(value: unknown): value is Record<string, unknown> {
+  return value !== null && typeof value === 'object' && !Array.isArray(value);
+}
+
+function shapeProps(input: unknown): Record<string, unknown> {
+  if (input === undefined) return {};
+  if (!isPropsObject(input)) throw invalidShape('props', 'Expected an object.');
+  if (!Object.hasOwn(input, 'text')) return input;
+
+  const { text, ...props } = input;
+  if (Object.hasOwn(props, 'richText'))
+    throw invalidShape('props.text', 'Use either text or richText.');
+  if (typeof text !== 'string') throw invalidShape('props.text', 'Expected a string.');
+  return { ...props, richText: toRichText(text) };
+}
+
+function mergeProps(
+  current: Record<string, unknown>,
+  changes: Record<string, unknown>,
+): Record<string, unknown> {
+  return {
+    ...current,
+    ...Object.fromEntries(
+      Object.entries(changes).map(([key, value]) => {
+        const previous = Object.hasOwn(current, key) ? current[key] : undefined;
+        // Rich text is a whole document. Replacing it also clears old document attributes.
+        return [
+          key,
+          key !== 'richText' && isPropsObject(previous) && isPropsObject(value)
+            ? mergeProps(previous, value)
+            : value,
+        ];
+      }),
+    ),
+  };
 }
 
 export function validateOperations(operations: readonly LiveBoardOperation[]): void {
@@ -155,24 +195,30 @@ function pagePosition(tx: Transaction, shape: TLShape) {
   let parent = tx.get(shape.parentId);
   const visited = new Set<string>([shape.id]);
   while (isShape(parent)) {
-    if (visited.has(parent.id)) throw invalidShape();
+    if (visited.has(parent.id)) throw invalidShape('parentId', 'Shape parenting is cyclic.');
     visited.add(parent.id);
     const sin = Math.sin(parent.rotation);
     const cos = Math.cos(parent.rotation);
     [x, y] = [parent.x + x * cos - y * sin, parent.y + x * sin + y * cos];
     parent = tx.get(parent.parentId);
   }
-  if (parent?.typeName !== 'page') throw invalidShape();
+  if (parent?.typeName !== 'page')
+    throw invalidShape('parentId', 'Expected a board page or shape.');
   return { x, y, pageId: parent.id };
 }
 
 function putShape(tx: Transaction, shape: TLShape): void {
   pagePosition(tx, shape);
+  let validated: TLRecord;
   try {
-    tx.set(shape.id, boardSchema.types.shape.validate(shape));
-  } catch {
-    throw invalidShape();
+    validated = boardSchema.types.shape.validate(shape);
+  } catch (error) {
+    if (!(error instanceof T.ValidationError)) throw error;
+    const path = error.path[0] === 'shape' ? error.path.slice(1) : error.path;
+    const field = path.filter((part) => part !== `(type = ${shape.type})`).join('.');
+    throw invalidShape(field || 'shape', error.rawMessage);
   }
+  tx.set(shape.id, validated);
 }
 
 function createShape(
@@ -183,8 +229,12 @@ function createShape(
 ): void {
   const key = shapeId(id);
   if (tx.get(key) !== undefined) throw boardConflict('The shape already exists.');
+  const type = shape.type;
+  if (typeof type !== 'string' || !Object.hasOwn(boardShapeDefaults, type))
+    throw invalidShape('type', 'Expected a supported tldraw shape type.');
+  const defaults = boardShapeDefaults[type as keyof typeof boardShapeDefaults];
   const parentId = shape.parentId ?? index.page;
-  if (typeof parentId !== 'string') throw invalidShape();
+  if (typeof parentId !== 'string') throw invalidShape('parentId', 'Expected a string.');
   putShape(tx, {
     x: 0,
     y: 0,
@@ -197,6 +247,7 @@ function createShape(
     id: key,
     typeName: 'shape',
     parentId,
+    props: { ...structuredClone(defaults), ...shapeProps(shape.props) },
   } as TLShape);
 }
 
@@ -207,15 +258,10 @@ function updateShape(
   plannedIndex?: TLShape['index'],
 ): void {
   const existing = requireShape(tx, shapeId(id));
-  if (shape.type !== undefined && shape.type !== existing.type) throw invalidShape();
-  if (
-    shape.props !== undefined &&
-    (shape.props === null || typeof shape.props !== 'object' || Array.isArray(shape.props))
-  ) {
-    throw invalidShape();
-  }
+  if (shape.type !== undefined && shape.type !== existing.type)
+    throw invalidShape('type', 'A shape update cannot change its type.');
   const parentId = shape.parentId === undefined ? existing.parentId : shape.parentId;
-  if (typeof parentId !== 'string') throw invalidShape();
+  if (typeof parentId !== 'string') throw invalidShape('parentId', 'Expected a string.');
   const moved = parentId !== existing.parentId;
   putShape(tx, {
     ...existing,
@@ -225,7 +271,7 @@ function updateShape(
     ...(shape.index === undefined && moved
       ? { index: index.nextIndex(parentId as TLShape['parentId'], plannedIndex) }
       : {}),
-    props: { ...existing.props, ...shape.props },
+    props: mergeProps({ ...existing.props }, shapeProps(shape.props)),
   } as TLShape);
 }
 
@@ -256,24 +302,10 @@ function connect(
     throw boardConflict('Connector endpoints must be different shapes on the same page.');
   }
   const key = shapeId(operation.connectorId);
-  const props: TLArrowShape['props'] = {
-    kind: 'arc',
-    labelColor: 'black',
-    color: 'black',
-    fill: 'none',
+  const props = {
     dash: 'solid',
-    size: 'm',
-    arrowheadStart: 'none',
-    arrowheadEnd: 'arrow',
-    font: 'draw',
-    start: { x: 0, y: 0 },
     end: { x: end.x - start.x, y: end.y - start.y },
-    bend: 0,
-    richText: toRichText(''),
-    labelPosition: 0.5,
-    scale: 1,
-    elbowMidPoint: 0.5,
-  };
+  } satisfies Partial<TLArrowShape['props']>;
   createShape(
     tx,
     {

@@ -8,6 +8,7 @@ const ids = {
   revision: 'rev_BBBBBBBBBBBBBBBBBBBBBB',
   share: 'shr_CCCCCCCCCCCCCCCCCCCCCC',
 };
+const origin = 'https://shelf.example';
 const capabilityUrl = `/s/${ids.share}#${'s'.repeat(43)}`;
 
 const summary = {
@@ -93,7 +94,7 @@ describe('shelf shares', () => {
     );
 
     expect(exitCode).toBe(0);
-    expect(JSON.parse(output.stdout.value())).toEqual(result);
+    expect(JSON.parse(output.stdout.value())).toEqual({ ...result, url: origin + capabilityUrl });
     expect(
       output.stdout.value().match(new RegExp(capabilityUrl.replaceAll('/', '\\/'), 'gu')),
     ).toHaveLength(1);
@@ -450,7 +451,11 @@ describe('shelf shares', () => {
     );
 
     expect(exitCode).toBe(0);
-    expect(JSON.parse(output.stdout.value())).toEqual(defaults);
+    expect(JSON.parse(output.stdout.value())).toEqual({
+      ...defaults,
+      protected: { ...summary, url: origin + capabilityUrl },
+      public: { ...defaults.public, url: `${origin}/s/PublicCode12` },
+    });
     expect(fetch.mock.calls[0]?.[0].toString()).toBe(
       `https://shelf.example/api/v1/workspaces/workspace-main/artifacts/${ids.artifact}/shares/defaults`,
     );
@@ -486,8 +491,10 @@ describe('shelf shares', () => {
     );
 
     expect(exitCode).toBe(0);
-    expect(JSON.parse(output.stdout.value())).toEqual(page);
-    expect(output.stdout.value()).toContain(capabilityUrl);
+    expect(JSON.parse(output.stdout.value())).toEqual({
+      ...page,
+      items: [{ ...summary, url: origin + capabilityUrl }],
+    });
     expect(fetch.mock.calls[0]?.[0].toString()).toBe(
       'https://shelf.example/api/v1/workspaces/workspace-main/shares?limit=25&cursor=current-page',
     );
@@ -515,8 +522,10 @@ describe('shelf shares', () => {
     );
 
     expect(exitCode).toBe(0);
-    expect(JSON.parse(output.stdout.value())).toEqual(revoked);
-    expect(output.stdout.value()).toContain(capabilityUrl);
+    expect(JSON.parse(output.stdout.value())).toEqual({
+      ...revoked,
+      url: origin + capabilityUrl,
+    });
     expect(fetch.mock.calls[0]?.[0].toString()).toBe(
       `https://shelf.example/api/v1/workspaces/workspace-main/shares/${ids.share}`,
     );
@@ -644,7 +653,7 @@ describe('shelf shares', () => {
     );
 
     expect(exitCode).toBe(0);
-    expect(JSON.parse(output.stdout.value())).toEqual(result);
+    expect(JSON.parse(output.stdout.value())).toEqual({ ...result, url: origin + capabilityUrl });
     expect(fetch.mock.calls[0]?.[0].toString()).toBe(
       `https://shelf.example/api/v1/workspaces/workspace-main/shares/${ids.share}/comment-policy`,
     );

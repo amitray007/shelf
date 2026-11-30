@@ -241,6 +241,7 @@ describe('shelf artifacts', () => {
       ),
     ).toBe(0);
     expect(JSON.parse(stdout.value())).toEqual(trash);
+    const resolved = capture();
     const protectedUrl = `https://elsewhere.example${recoveryResult.recoveryShare.url}`;
     expect(
       await runCli(
@@ -256,9 +257,12 @@ describe('shelf artifacts', () => {
           '--from',
           protectedUrl,
         ],
-        { ...runtime, stdout() {} },
+        { ...runtime, stdout: resolved.write },
       ),
     ).toBe(0);
+    expect(JSON.parse(resolved.value())).toMatchObject({
+      url: `https://shelf.example${recoveryResult.recoveryShare.url}`,
+    });
     expect(fetch.mock.calls[1]?.[0].toString()).toBe(
       `https://shelf.example/api/v1/workspaces/workspace-main/shares/resolve?shareId=${recoveryResult.recoveryShare.shareId}`,
     );
@@ -832,7 +836,13 @@ describe('shelf artifacts', () => {
     );
 
     expect(exitCode).toBe(0);
-    expect(JSON.parse(stdout.value())).toEqual(recoveryResult);
+    expect(JSON.parse(stdout.value())).toEqual({
+      ...recoveryResult,
+      recoveryShare: {
+        ...recoveryResult.recoveryShare,
+        url: `https://shelf.example${recoveryResult.recoveryShare.url}`,
+      },
+    });
     expect(fetch.mock.calls[0]?.[0].toString()).toBe(
       `https://shelf.example/api/v1/artifacts/${artifact.artifactId}/recovery`,
     );

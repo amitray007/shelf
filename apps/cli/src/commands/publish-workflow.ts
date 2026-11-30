@@ -275,7 +275,7 @@ export async function executePublishWorkflow(
     urls: {
       artifact: urls.artifact,
       revision: urls.revision,
-      share: share === null ? null : new URL(share.url, origin).href,
+      share: share?.url ?? null,
     },
     ...warnings,
   };

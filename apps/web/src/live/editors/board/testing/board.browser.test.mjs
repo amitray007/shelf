@@ -411,8 +411,8 @@ describeBrowser(skipReason ?? 'Live board canvas on PostgreSQL', () => {
               op: 'createShapes',
               shapes: [
                 {
-                  shapeId: 'group',
-                  shape: { type: 'group', props: {}, x: 400, y: 280 },
+                  shapeId: 'review',
+                  shape: { type: 'geo', props: { text: 'Review' }, x: 400, y: 280 },
                 },
               ],
             },
@@ -455,6 +455,11 @@ describeBrowser(skipReason ?? 'Live board canvas on PostgreSQL', () => {
         agentCommit.resolve();
         await edit;
       }
+      await Promise.all(
+        [first, second, visitor].map((page) =>
+          browserExpect(geo(page).filter({ hasText: 'Review' })).toHaveCount(1),
+        ),
+      );
       await visitor.screenshot({ path: join(screenshots, 'visitor.png') });
 
       disabledApp = await createShelfApp(options);

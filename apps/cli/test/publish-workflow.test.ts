@@ -360,7 +360,7 @@ describe('profile-backed shelf publish', () => {
     expect(output).toMatchObject({
       status: 'complete',
       publish: { artifactId: publishResult.artifactId },
-      share: expiringShare,
+      share: { ...expiringShare, url: `https://shelf.example${expiringShare.url}` },
       urls: {
         share: `https://shelf.example${expiringShare.url}`,
       },
@@ -445,7 +445,9 @@ describe('profile-backed shelf publish', () => {
     expect(fetch.mock.calls[1]?.[0].toString()).toContain('/shares/defaults');
     expect(fetch.mock.calls[1]?.[1]).toMatchObject({ method: 'POST' });
     expect(new Headers(fetch.mock.calls[1]?.[1]?.headers).has('idempotency-key')).toBe(false);
-    expect(JSON.parse(stdout[0] ?? '{}')).toMatchObject({ share: defaults.public });
+    expect(JSON.parse(stdout[0] ?? '{}')).toMatchObject({
+      share: { ...defaults.public, url: 'https://shelf.example/s/PublicCode12' },
+    });
   });
 
   it('updates an Off prepared default when --share requests comments', async () => {
@@ -506,7 +508,9 @@ describe('profile-backed shelf publish', () => {
       method: 'PATCH',
       body: JSON.stringify({ commentPolicy: 'shared' }),
     });
-    expect(JSON.parse(stdout[0] ?? '{}')).toMatchObject({ share: updated });
+    expect(JSON.parse(stdout[0] ?? '{}')).toMatchObject({
+      share: { ...updated, url: `https://shelf.example${updated.url}` },
+    });
   });
 
   it('disables comments on a prepared default when --comments off is explicit', async () => {
@@ -569,7 +573,9 @@ describe('profile-backed shelf publish', () => {
       method: 'PATCH',
       body: JSON.stringify({ commentPolicy: 'off' }),
     });
-    expect(JSON.parse(stdout[0] ?? '{}')).toMatchObject({ share: updated });
+    expect(JSON.parse(stdout[0] ?? '{}')).toMatchObject({
+      share: { ...updated, url: `https://shelf.example${updated.url}` },
+    });
   });
 
   it('never emits success before local recovery cleanup has completed', async () => {
