@@ -838,7 +838,25 @@ describePostgres('tldraw board gateway on PostgreSQL', () => {
         contentReader: store,
         maxAssetBytes: image.byteLength,
       });
-      const exported = await adapter.read(settings, 'tldr', new AbortController().signal);
+      const exportBoard = () => adapter.read(settings, 'tldr', new AbortController().signal);
+      const unavailable = { code: 'CONTENT_UNAVAILABLE', retryable: true };
+      const readAsset = vi.spyOn(repositories, 'readLiveAsset').mockResolvedValueOnce(undefined);
+      const readBytes = vi.spyOn(store, 'read');
+      try {
+        await expect(exportBoard()).rejects.toMatchObject(unavailable);
+        readBytes.mockRejectedValueOnce(new Error('Image object is missing.'));
+        await expect(exportBoard()).rejects.toMatchObject(unavailable);
+        readBytes.mockResolvedValueOnce(
+          (async function* () {
+            yield image.subarray(0, 1);
+          })(),
+        );
+        await expect(exportBoard()).rejects.toMatchObject(unavailable);
+      } finally {
+        readAsset.mockRestore();
+        readBytes.mockRestore();
+      }
+      const exported = await exportBoard();
       const embedded = `data:image/png;base64,${image.toString('base64')}`;
       expect(exported.content).toMatchObject({
         records: expect.arrayContaining([

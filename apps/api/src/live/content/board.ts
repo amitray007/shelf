@@ -1,5 +1,6 @@
 import {
   ArtifactNotFoundError,
+  boundaryFailure,
   type ContentReader,
   type LiveRepositories,
   ShelfCoreError,
@@ -15,7 +16,14 @@ import {
   decodeBoardSnapshot,
   referencedBoardAssetIds,
 } from '../engines/tldraw/snapshot.js';
+import { readLiveBytes } from '../slots.js';
 import type { LiveContentAdapter } from './registry.js';
+
+const imageUnavailable = 'A board image is unavailable. Retry the export.';
+
+function unavailableImage() {
+  return new ShelfCoreError('CONTENT_UNAVAILABLE', imageUnavailable, { retryable: true });
+}
 
 async function portableBoard(
   room: RoomSnapshot,
@@ -26,32 +34,42 @@ async function portableBoard(
   signal: AbortSignal,
 ) {
   const records = room.documents.map(({ state }) => state as TLRecord);
-  const referenced = referencedBoardAssetIds(records);
+  const unresolved = new Set(referencedBoardAssetIds(records));
   const exported: TLRecord[] = [];
   const embedded = new Map<string, { src: string; byteCount: number }>();
   let remaining = maxAssetBytes;
   for (const record of records) {
-    const path = boardAssetPath(record, artifactId);
-    if (record.typeName !== 'asset' || path === undefined) {
+    if (record.typeName !== 'asset' || (record.type !== 'image' && record.type !== 'video')) {
       exported.push(record);
       continue;
     }
-    if (!referenced.has(record.id)) continue;
+    const referenced = unresolved.delete(record.id);
+    const path = boardAssetPath(record, artifactId);
+    if (path === undefined && record.props.src?.trim()) {
+      exported.push(record);
+      continue;
+    }
+    if (!referenced) continue;
     signal.throwIfAborted();
+    // tldraw can commit an image placeholder before it commits the upload URL.
+    if (path === undefined) throw unavailableImage();
     let data = embedded.get(path);
     if (data === undefined) {
       const file = await repository.readLiveAsset(artifactId, path);
-      if (file === undefined)
-        throw new ShelfCoreError('CONTENT_UNAVAILABLE', 'A board image is unavailable.', {
-          retryable: true,
-        });
+      if (file === undefined || file.content.byteCount === 0) throw unavailableImage();
       const { byteCount } = file.content;
       if (byteCount <= remaining) {
-        const chunks: Uint8Array[] = [];
-        for await (const chunk of await contentReader.read(file.content, { signal }))
-          chunks.push(chunk);
+        const bytes = await readLiveBytes(
+          contentReader,
+          file.content,
+          signal,
+          imageUnavailable,
+        ).catch((error: unknown) => {
+          signal.throwIfAborted();
+          throw boundaryFailure('CONTENT_UNAVAILABLE', imageUnavailable, error);
+        });
         data = {
-          src: `data:${file.mediaType};base64,${Buffer.concat(chunks).toString('base64')}`,
+          src: `data:${file.mediaType};base64,${bytes.toString('base64')}`,
           byteCount,
         };
         embedded.set(path, data);
@@ -68,6 +86,7 @@ async function portableBoard(
     remaining -= data.byteCount;
     exported.push({ ...record, props: { ...record.props, src: data.src } } as TLRecord);
   }
+  if (unresolved.size > 0) throw unavailableImage();
   return {
     tldrawFileFormatVersion: 1,
     schema: room.schema ?? boardSchema.serialize(),

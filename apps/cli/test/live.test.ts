@@ -351,6 +351,32 @@ describe('live imports and exports', () => {
       expect(String(url)).toBe(`${base}/${artifactId}/content?format=tldr`);
   });
 
+  it('returns exit 6 and leaves no file when a board image is unavailable', async () => {
+    const directory = await temporaryDir();
+    const error = {
+      code: 'CONTENT_UNAVAILABLE',
+      message: 'A board image is unavailable. Retry the export.',
+      retryable: true,
+      requestId: 'board-export',
+    };
+    const fetch = vi
+      .fn<typeof globalThis.fetch>()
+      .mockResolvedValue(Response.json({ error }, { status: 503 }));
+    const result = await run(fetch, [
+      'export',
+      '--artifact',
+      artifactId,
+      '--format',
+      'tldr',
+      '--output',
+      join(directory, 'board.tldr'),
+    ]);
+    expect(result.code).toBe(6);
+    expect(result.stdout).toBe('');
+    expect(JSON.parse(result.stderr)).toEqual({ error });
+    expect(await readdir(directory)).toEqual([]);
+  });
+
   it('reads a Markdown response above one MiB', async () => {
     const response = { ...common, format: 'markdown', content: 'line\n'.repeat(225_000) };
     const fetch = vi.fn<typeof globalThis.fetch>().mockResolvedValue(Response.json(response));

@@ -152,14 +152,31 @@ test('pinned board renders crisp text and revision-scoped images', async ({
   request,
 }, info) => {
   const board = await createFixture(request, 'board', 'Pinned release board');
+  const releaseUpload = Promise.withResolvers<undefined>();
+  const releaseImageUpdate = Promise.withResolvers<undefined>();
+  const saveStatus = page.getByLabel('Connection and save status');
+
+  await page.route('**/api/v1/live/*/assets', async (route) => {
+    await releaseUpload.promise;
+    await route.continue();
+  });
+  await page.routeWebSocket('**/api/v1/live/connect', (socket) => {
+    const server = socket.connectToServer();
+    socket.onMessage((message) => {
+      // Hold the upload URL at the socket so the editor can display it before it saves.
+      if (typeof message === 'string' && message.includes('/api/v1/live/')) {
+        void releaseImageUpdate.promise.then(() => server.send(message));
+      } else {
+        server.send(message);
+      }
+    });
+  });
   await signIn(page);
   await page.goto(board.editor);
   const canvas = page.locator('.tl-canvas');
   // tldraw renders its canvas only after the sync handshake. WebKit on a shared CI runner can take
   // more than the default 5 s to finish that bootstrap.
-  await expect(page.getByLabel('Connection and save status')).toHaveText('Connected', {
-    timeout: 20_000,
-  });
+  await expect(saveStatus).toHaveText('Connected', { timeout: 20_000 });
   await expect(canvas).toBeVisible({ timeout: 10_000 });
   await canvas.click({ position: { x: 160, y: 160 } });
   await page.keyboard.press('t');
@@ -167,9 +184,6 @@ test('pinned board renders crisp text and revision-scoped images', async ({
   await page.keyboard.insertText('Release plan');
   await page.keyboard.press('Escape');
   await expect(canvas.getByText('Release plan', { exact: true })).toBeVisible();
-  const upload = page.waitForResponse(
-    (response) => response.request().method() === 'POST' && response.url().endsWith('/assets'),
-  );
   await canvas.evaluate(async (element) => {
     const image = document.createElement('canvas');
     image.width = 160;
@@ -195,9 +209,43 @@ test('pinned board renders crisp text and revision-scoped images', async ({
       }),
     );
   });
-  expect((await upload).status()).toBe(201);
-  await expect(page.locator('img.tl-image[src^="/api/v1/live/"]:visible').first()).toBeVisible();
-  await expect(page.getByLabel('Connection and save status')).toHaveText('Saved');
+  try {
+    await test.step('board export retries while the visible image source is saving', async () => {
+      // Commit the placeholder before the upload proceeds.
+      await expect
+        .poll(async () => {
+          const response = await request.get(`${board.live}/content?format=json`, { headers });
+          return response.json();
+        })
+        .toMatchObject({
+          content: expect.arrayContaining([
+            expect.objectContaining({
+              typeName: 'asset',
+              type: 'image',
+              props: expect.objectContaining({ src: '' }),
+            }),
+          ]),
+        });
+      await expect(saveStatus).toHaveText('Saved');
+      const uploaded = page.waitForResponse(
+        (response) => response.request().method() === 'POST' && response.url().endsWith('/assets'),
+      );
+      releaseUpload.resolve(undefined);
+      expect((await uploaded).status()).toBe(201);
+      await expect(page.locator('img.tl-image[src^="/api/v1/live/"]:visible')).toBeVisible();
+      await expect(saveStatus).toHaveText('Saving…');
+
+      const response = await request.get(`${board.live}/content?format=tldr`, { headers });
+      expect(response.status(), await response.text()).toBe(503);
+      expect(await response.json()).toMatchObject({
+        error: { code: 'CONTENT_UNAVAILABLE', retryable: true },
+      });
+    });
+  } finally {
+    releaseUpload.resolve(undefined);
+    releaseImageUpdate.resolve(undefined);
+  }
+  await expect(saveStatus).toHaveText('Saved');
   const exported = await board.exportBoard();
   const source = exported.records.find((record) => record.typeName === 'asset')?.props?.src;
   expect(source).toMatch(/^data:image\/png;base64,/u);

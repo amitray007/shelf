@@ -167,13 +167,12 @@ export async function readLiveBytes(
   reader: ContentReader,
   content: SealedContent,
   signal: AbortSignal,
+  unavailableMessage = 'The slot payload is unavailable.',
 ): Promise<Buffer> {
   const bytes = Buffer.alloc(content.byteCount);
   let offset = 0;
   const unavailable = () =>
-    new ShelfCoreError('CONTENT_UNAVAILABLE', 'The slot payload is unavailable.', {
-      retryable: true,
-    });
+    new ShelfCoreError('CONTENT_UNAVAILABLE', unavailableMessage, { retryable: true });
   for await (const chunk of await reader.read(content, { signal })) {
     signal.throwIfAborted();
     if (offset + chunk.byteLength > bytes.byteLength) throw unavailable();
