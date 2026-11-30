@@ -38,7 +38,7 @@ interface Context extends PresencePeer {
   budget: ReturnType<typeof createFrameBudget>;
   invalidated: AbortController;
   ready: { connected: boolean };
-  saved?: number | undefined;
+  saved?: { sequence: number; saveId: number | undefined } | undefined;
 }
 
 function activeConnection({ context }: Connection<Context>, epoch: number): boolean {
@@ -196,19 +196,21 @@ export function createYjsEngine(options: YjsEngineOptions) {
           !('actorId' in authority)
         )
           return;
-        const { update, handshake } = message;
+        const { update, handshake, saveId } = message;
         write = context.agent?.write;
         if (context.agent !== undefined) {
           if (handshake && isEmptyYjsUpdate(update)) return;
-          if (write === undefined || handshake || !isEmptyYjsUpdate(update)) throw rejected;
+          if (write === undefined || handshake || !isEmptyYjsUpdate(update) || saveId !== undefined)
+            throw rejected;
         }
-        context.saved = await track(
+        const sequence = await track(
           withYjsRoom(room, () =>
             commitYjsUpdate(room, authority, update, journal, context.signal, write),
           ),
         );
         // A conflicted agent write must never reach the normal Hocuspocus apply path.
-        if (write !== undefined && context.saved === undefined) throw rejected;
+        if (write !== undefined && sequence === undefined) throw rejected;
+        if (sequence !== undefined) context.saved = { sequence, saveId };
       } catch (error) {
         write?.done.reject(error);
         if (
@@ -226,8 +228,11 @@ export function createYjsEngine(options: YjsEngineOptions) {
     async afterHandleMessage({ context, connection, update }) {
       context.budget.release(update.byteLength);
       if (context.saved !== undefined) {
-        connection.sendStateless(`saved: ${context.saved}`);
+        const { sequence, saveId } = context.saved;
         context.saved = undefined;
+        connection.sendStateless(
+          saveId === undefined ? `saved: ${sequence}` : `saved: ${sequence}/${saveId}`,
+        );
       }
     },
   });

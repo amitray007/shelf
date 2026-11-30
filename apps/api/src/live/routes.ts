@@ -2,6 +2,7 @@ import { randomBytes } from 'node:crypto';
 
 import {
   ErrorEnvelopeSchema,
+  LIVE_YJS_SAVE_IDS_HEADER,
   LiveArtifactParamsSchema,
   type LiveTicketRequest,
   LiveTicketRequestSchema,
@@ -141,6 +142,7 @@ export async function registerLiveRoutes(
         },
       );
     }
+    if (engine === 'yjs' && permission === 'edit') void reply.header(LIVE_YJS_SAVE_IDS_HEADER, '1');
     return result;
   }
 
