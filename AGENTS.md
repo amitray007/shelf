@@ -338,7 +338,9 @@ file for a sheet. A slot defaults to 10,000 rows and can be set to at most
 100,000 rows.
 
 XLSX imports accept up to 10 MiB before base64 encoding. The encoded workbook and its JSON
-fields must fit within the create request limit of 13,981,016 bytes plus 1 MiB.
+fields must fit within the create request limit of 13,981,016 bytes plus 1 MiB. A workbook that
+exceeds the import time limit returns `INVALID_REQUEST` and CLI exit `5`. Reduce the workbook
+before retrying.
 Markdown imports reject external image URLs.
 
 Sheet reads and exports allow 32 MiB of evaluated cell results, measured as UTF-8 JSON strings.

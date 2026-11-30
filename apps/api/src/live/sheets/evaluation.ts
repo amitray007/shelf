@@ -35,10 +35,15 @@ async function runSheetWorker<T extends SheetWorkResult>(work: SheetWork): Promi
   });
   const result = Promise.withResolvers<T>();
   const timer = setTimeout(() => {
+    const importing = work.kind === 'import';
     result.reject(
-      new ShelfCoreError('SERVICE_UNAVAILABLE', 'The sheet engine timed out.', {
-        retryable: work.kind !== 'import',
-      }),
+      new ShelfCoreError(
+        importing ? 'INVALID_REQUEST' : 'SERVICE_UNAVAILABLE',
+        importing
+          ? 'The XLSX workbook exceeded the import time limit.'
+          : 'The sheet engine timed out.',
+        { retryable: !importing },
+      ),
     );
   }, SHEET_JOB_TIMEOUT_MS);
   worker.once('message', (reply: { result: T } | { error: string; code?: unknown }) => {
