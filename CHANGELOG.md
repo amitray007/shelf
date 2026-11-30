@@ -1,5 +1,14 @@
 # Changelog
 
+## [0.1.9](https://github.com/amitray007/shelf/compare/v0.1.8...v0.1.9) (2026-11-30)
+
+
+### Features
+
+* **cli:** inspect live artifacts and slots, infer edit type, read stdin ([#55](https://github.com/amitray007/shelf/issues/55)) ([3f596ba](https://github.com/amitray007/shelf/commit/3f596ba08e874e60923837887cf44908a2ec6909))
+* live docs, sheets, slides, dashboards, and whiteboards that agents and people edit together ([#49](https://github.com/amitray007/shelf/issues/49)) ([d09e30b](https://github.com/amitray007/shelf/commit/d09e30bb57ea2daa334afd5007dcf11f073fae2c))
+* **live:** show slot data freshness and a stale badge ([#54](https://github.com/amitray007/shelf/issues/54)) ([fa1b951](https://github.com/amitray007/shelf/commit/fa1b951287f12395bb04f385f952aa8aa1553c14))
+
 ## [0.1.8](https://github.com/amitray007/shelf/compare/v0.1.7...v0.1.8) (2026-10-23)
 
 
