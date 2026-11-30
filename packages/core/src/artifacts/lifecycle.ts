@@ -131,6 +131,7 @@ export interface LiveArtifactLifecycleHooks {
     onError(error: unknown): void;
   };
   afterRecovery(boundary: LiveGroupBoundary): Promise<void>;
+  onRecoveryError(error: unknown, artifactId: string): void;
 }
 
 export interface RestoreIdempotencyNamespace {
@@ -453,8 +454,9 @@ export function createArtifactLifecycleService(dependencies: {
       if (outcome.liveBoundary !== undefined) {
         try {
           await dependencies.liveLifecycle?.afterRecovery(outcome.liveBoundary);
-        } catch {
+        } catch (error) {
           // Recovery is already committed. The sealing service owns retries.
+          dependencies.liveLifecycle?.onRecoveryError(error, request.artifactId);
         }
       }
       return storedArtifactToArtifact(outcome.artifact);

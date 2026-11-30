@@ -687,7 +687,9 @@ describe('recoverable artifact deletion', () => {
       },
     };
     const boundary = { artifactId: live.artifactId, epoch: 1, throughSequence: 2 };
-    const afterRecovery = vi.fn().mockRejectedValue(new Error('Seal storage unavailable'));
+    const error = new Error('Seal storage unavailable');
+    const afterRecovery = vi.fn().mockRejectedValue(error);
+    const onRecoveryError = vi.fn();
     const lifecycle = createArtifactLifecycleService({
       authorizer: { async authorize() {} },
       artifacts: {},
@@ -702,7 +704,11 @@ describe('recoverable artifact deletion', () => {
           return { status: 'recovered' as const, artifact: live, liveBoundary: boundary };
         },
       },
-      liveLifecycle: { beforeTrash: { seal: vi.fn(), onError: vi.fn() }, afterRecovery },
+      liveLifecycle: {
+        beforeTrash: { seal: vi.fn(), onError: vi.fn() },
+        afterRecovery,
+        onRecoveryError,
+      },
     });
     await expect(
       lifecycle.recoverArtifact({
@@ -713,6 +719,7 @@ describe('recoverable artifact deletion', () => {
       }),
     ).resolves.toMatchObject({ artifactId: live.artifactId, kind: 'live' });
     expect(afterRecovery).toHaveBeenCalledExactlyOnceWith(boundary);
+    expect(onRecoveryError).toHaveBeenCalledExactlyOnceWith(error, live.artifactId);
   });
 
   it('replays recovery by semantic key and rejects reuse for another artifact', async () => {

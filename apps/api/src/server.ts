@@ -365,12 +365,9 @@ export async function createShelfServer(
         checkpoint: grouping.checkpoint,
         lifecycle: {
           beforeTrash,
-          async afterRecovery(boundary) {
-            try {
-              await grouping.sealAfterRecovery(boundary);
-            } catch (error) {
-              reportError(error);
-            }
+          afterRecovery: grouping.sealAfterRecovery,
+          onRecoveryError(error, artifactId) {
+            app?.log.error({ err: error, artifactId }, 'Shelf post-recovery sealing failed.');
           },
         },
         boardEnabled: board !== undefined,
