@@ -1,5 +1,6 @@
 import { READ_REVISION_OPERATION } from '@shelf/contracts';
 import {
+  type AuthorizationPrincipal,
   createFolderEntryContentService,
   createReadRevisionService,
   type LiveRepositories,
@@ -9,7 +10,6 @@ import type { JSONContent } from '@shelf/core/live/slides';
 import { imageSize } from 'image-size';
 
 import type { ShelfAppDependencies } from '../app.js';
-import type { AuthenticationContext } from '../authenticate.js';
 
 const imageFormats = new Map<string, ExportImage['type']>([
   ['image/png', 'png'],
@@ -76,7 +76,7 @@ export function resolveShelfExportImage(
   dependencies: Pick<ShelfAppDependencies, 'authorizer' | 'revisionRepository' | 'contentReader'>,
   repositories: Pick<LiveRepositories, 'getSettings' | 'readLiveAsset'>,
   origin: string | undefined,
-  actor: Pick<AuthenticationContext, 'actorId' | 'installationId'>,
+  actor: AuthorizationPrincipal,
   signal: AbortSignal,
 ): ResolveExportImage {
   const readRevision = createReadRevisionService(dependencies);

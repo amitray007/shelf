@@ -20,10 +20,11 @@ import {
 import { LocalContentStorage } from '@shelf/storage';
 import type { FastifyInstance } from 'fastify';
 import { Pool } from 'pg';
-import { afterAll, beforeAll, describe, expect, it } from 'vitest';
+import { afterAll, beforeAll, describe, expect, it, onTestFinished } from 'vitest';
 import { createShelfApp } from '../src/app.js';
 import { createHybridAuthenticator, createShelfAuthorizer } from '../src/auth/runtime.js';
 import { createDashboardHtmlPreviewSettings } from '../src/html-preview-settings.js';
+import { resolveShelfExportImage } from '../src/live/export-images.js';
 
 const adminConnectionString = process.env.SHELF_TEST_POSTGRES_URL;
 const databaseName = `shelf_api_auth_test_${randomBytes(8).toString('hex')}`;
@@ -83,9 +84,11 @@ describePostgres('hybrid HTTP authentication', () => {
       secret: 'test-only-secret-with-more-than-thirty-two-characters',
     });
     const content = new LocalContentStorage({ root: contentRoot });
+    const authorizer = createShelfAuthorizer(credentials);
+    const revisionRepository = new PostgresRevisionRepository(database);
     const app = await createShelfApp({
       authenticator: createHybridAuthenticator({ humanAuth, credentials, actors: repository }),
-      authorizer: createShelfAuthorizer(credentials),
+      authorizer,
       dashboardAccess: createDashboardAccessService({ repository, credentials }),
       htmlPreviewSettings: createDashboardHtmlPreviewSettings({
         installationId: 'installation-main',
@@ -100,8 +103,9 @@ describePostgres('hybrid HTTP authentication', () => {
       humanAuth,
       contentStore: content,
       contentReader: content,
-      revisionRepository: new PostgresRevisionRepository(database),
+      revisionRepository,
     });
+    onTestFinished(() => close(app, humanAuth.close, database.destroy.bind(database)));
 
     const publicSignUp = await app.inject({
       method: 'POST',
@@ -270,6 +274,38 @@ describePostgres('hybrid HTTP authentication', () => {
     expect(downloaded.statusCode).toBe(200);
     expect(downloaded.body).toBe('authenticated shelf');
 
+    const reader = await credentials.rotate({
+      credentialId: agent.credentialId,
+      rotatedByActorId: owner.actorId,
+    });
+    const changed = await app.inject({
+      method: 'PATCH',
+      url: `/api/v1/access-credentials/${reader.credentialId}`,
+      headers: { cookie: sessionCookie },
+      payload: {
+        expectedGrants: [{ workspaceId: 'workspace-main', action: 'file.publish' }],
+        grants: [{ workspaceId: 'workspace-main', action: 'revision.read' }],
+      },
+    });
+    expect(changed.statusCode, changed.body).toBe(200);
+
+    // Live socket work runs outside the HTTP request scope. Rotated tokens share an actor.
+    const source = `/api/v1/revisions/${published.json().revisionId}/content`;
+    const resolveImage = (credentialId: string) =>
+      resolveShelfExportImage(
+        { authorizer, revisionRepository, contentReader: content },
+        { getSettings: async () => undefined, readLiveAsset: async () => undefined },
+        'http://127.0.0.1:3000',
+        { installationId: 'installation-main', actorId: agent.actorId, credentialId },
+        new AbortController().signal,
+      )(source);
+    await expect(resolveImage(reader.credentialId)).resolves.toMatchObject({
+      byteCount: Buffer.byteLength(downloaded.body),
+    });
+    await expect(resolveImage(agent.credentialId)).rejects.toMatchObject({
+      code: 'AUTHORIZATION_DENIED',
+    });
+
     await humanAuth.revokeCurrentSession(new Headers({ cookie: sessionCookie }));
     const revoked = await app.inject({
       method: 'GET',
@@ -293,8 +329,6 @@ describePostgres('hybrid HTTP authentication', () => {
       payload: body.payload,
     });
     expect(revokedAgent.statusCode).toBe(401);
-
-    await close(app, humanAuth.close, database.destroy.bind(database));
   });
 });
 

@@ -2,6 +2,7 @@ import { READ_REVISION_OPERATION } from '@shelf/contracts';
 
 import { boundaryFailure, ShelfCoreError } from '../errors.js';
 import type {
+  AuthorizationPrincipal,
   Authorizer,
   ContentByteRange,
   ContentReader,
@@ -9,9 +10,7 @@ import type {
   StoredRevision,
 } from '../publishing/ports.js';
 
-export interface ReadRevisionRequest {
-  installationId: string;
-  actorId: string;
+export interface ReadRevisionRequest extends AuthorizationPrincipal {
   revisionId: string;
   signal?: AbortSignal;
 }
@@ -97,6 +96,7 @@ export function createReadRevisionService(dependencies: ReadRevisionServiceDepen
         installationId: request.installationId,
         workspaceId: stored.workspaceId,
         actorId: request.actorId,
+        ...(request.credentialId === undefined ? {} : { credentialId: request.credentialId }),
         action: READ_REVISION_OPERATION,
       },
       request.signal,

@@ -5,11 +5,14 @@ import type {
   RESTORE_OPERATION,
 } from '@shelf/contracts';
 
-export interface AuthorizationRequest {
+export interface AuthorizationPrincipal {
   installationId: string;
-  workspaceId: string;
   actorId: string;
   credentialId?: string;
+}
+
+export interface AuthorizationRequest extends AuthorizationPrincipal {
+  workspaceId: string;
   action: DashboardCredentialAction;
 }
 

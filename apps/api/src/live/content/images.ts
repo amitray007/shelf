@@ -1,8 +1,8 @@
 import {
   assertLiveSnapshotLimits,
+  type AuthorizationPrincipal,
   ShelfCoreError,
   type LiveEpoch,
-  type LiveMemberAuthority,
   type LivePreparedImport,
   type LiveRepositories,
   type StoredFolderFileEntry,
@@ -117,7 +117,7 @@ export function createRichTextImageCapture(options: {
   return async (
     candidate: Y.Doc,
     introduced: ReadonlyMap<string, string>,
-    actor: Pick<LiveMemberAuthority, 'actorId' | 'installationId'>,
+    actor: AuthorizationPrincipal,
     signal: AbortSignal,
     placeholderKind?: 'doc' | 'slides',
   ) => {
@@ -239,7 +239,7 @@ export async function prepareImportedImages(
   state: Uint8Array,
   kind: 'doc' | 'slides',
   capture: RichTextImageCapture,
-  actor: Pick<LiveMemberAuthority, 'actorId' | 'installationId'>,
+  actor: AuthorizationPrincipal,
   signal: AbortSignal,
 ): Promise<LivePreparedImport | undefined> {
   const document = new Y.Doc();
