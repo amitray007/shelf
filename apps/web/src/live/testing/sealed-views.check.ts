@@ -537,6 +537,15 @@ test('Latest deck navigates to historical charts and their revision discussion',
   await page.getByRole('option', { name: 'Live', exact: true }).click();
   await expect(page).toHaveURL(new URL(link, origin).href);
   await expect(chartLabel(page, 'February')).toBeVisible();
+
+  // The live view syncs new data in place, so a newer sealed revision must not prompt a refresh.
+  await deck.push('March', 80);
+  await expect(chartLabel(page, 'March')).toBeVisible();
+  await deck.checkpoint();
+  const updateCheck = page.waitForResponse((response) => response.url().includes('/resolve'));
+  await page.evaluate(() => window.dispatchEvent(new Event('focus')));
+  await updateCheck;
+  await expect(page.getByText('A newer version is available')).toHaveCount(0);
   await expect(page.getByRole('complementary', { name: 'Discussion' })).toBeVisible();
 });
 
