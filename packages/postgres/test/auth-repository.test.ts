@@ -69,6 +69,7 @@ describePostgres('PostgresAuthRepository', () => {
     expect(downgrade.error).toBeUndefined();
     await expect(migratePostgresToLatest(firstDatabase)).resolves.toEqual([
       { migrationName: '0028_credential_grants', status: 'Success' },
+      { migrationName: '0029_human_live_grants', status: 'Success' },
     ]);
     await firstDatabase.destroy();
 
@@ -140,6 +141,87 @@ describePostgres('PostgresAuthRepository', () => {
       }),
     ).rejects.toMatchObject({ code: '23503' });
     await restartedDatabase.destroy();
+  });
+
+  it('backfills human publish workspaces and refuses to discard their live grants', async () => {
+    const database = createPostgresDatabase({ connectionString });
+    const repository = new PostgresAuthRepository(database);
+    const migrator = createPostgresMigrator(database);
+    const installationId = 'installation-migration';
+    const actorId = 'act_migration_owner';
+    const workspaceId = 'private';
+    const publish = { workspaceId, action: 'file.publish' } as const;
+    const read = { workspaceId: 'read-only', action: 'revision.read' } as const;
+    const createdAt = new Date('2026-08-18T00:00:00.000Z');
+    const grantsFor = (id: string) =>
+      database
+        .selectFrom('shelf_actor_grants')
+        .select(['workspace_id as workspaceId', 'action', 'granted_at as grantedAt'])
+        .where('actor_id', '=', id)
+        .orderBy('workspace_id')
+        .orderBy('action')
+        .execute();
+
+    try {
+      expect((await migrator.migrateTo('0028_credential_grants')).error).toBeUndefined();
+      await repository.createHumanActor({
+        installationId,
+        actorId,
+        actorName: 'Shelf Owner',
+        authUserId: 'better-auth-migration-owner',
+        createdAt,
+        grants: [publish, read],
+      });
+      const credential = await createAccessCredentialService({ repository }).issueAgent({
+        installationId,
+        actorName: 'Existing agent',
+        createdByActorId: actorId,
+        grants: [publish],
+      });
+      const originalActorGrants = await grantsFor(credential.actorId);
+      const originalCredential = await repository.findInstallationCredential(
+        installationId,
+        credential.credentialId,
+      );
+
+      await expect(migratePostgresToLatest(database)).resolves.toEqual([
+        { migrationName: '0029_human_live_grants', status: 'Success' },
+      ]);
+      const humanGrants = [
+        { ...publish, grantedAt: createdAt },
+        { workspaceId, action: 'live.edit', grantedAt: expect.any(Date) },
+        { workspaceId, action: 'live.push', grantedAt: expect.any(Date) },
+        { ...read, grantedAt: createdAt },
+      ];
+      await expect(grantsFor(actorId)).resolves.toEqual(humanGrants);
+      await expect(grantsFor(credential.actorId)).resolves.toEqual(originalActorGrants);
+      await expect(
+        repository.findInstallationCredential(installationId, credential.credentialId),
+      ).resolves.toEqual(originalCredential);
+
+      expect((await migrator.migrateTo('0028_credential_grants')).error).toMatchObject({
+        message: 'Cannot roll back the human live grant migration while those grants exist.',
+      });
+      await expect(grantsFor(actorId)).resolves.toEqual(humanGrants);
+
+      await database
+        .deleteFrom('shelf_actor_grants')
+        .where('actor_id', '=', actorId)
+        .where('action', 'in', ['live.edit', 'live.push'])
+        .execute();
+      expect((await migrator.migrateTo('0028_credential_grants')).error).toBeUndefined();
+      await expect(grantsFor(actorId)).resolves.toEqual([
+        { ...publish, grantedAt: createdAt },
+        { ...read, grantedAt: createdAt },
+      ]);
+      await expect(grantsFor(credential.actorId)).resolves.toEqual(originalActorGrants);
+      await expect(
+        repository.findInstallationCredential(installationId, credential.credentialId),
+      ).resolves.toEqual(originalCredential);
+      await migratePostgresToLatest(database);
+    } finally {
+      await database.destroy();
+    }
   });
 
   it('discovers actor workspaces and pages installation credentials without secret material', async () => {

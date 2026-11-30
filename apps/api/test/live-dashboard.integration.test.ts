@@ -108,9 +108,19 @@ it.skipIf(Boolean(skipReason)).each(Object.keys(suites) as (keyof typeof suites)
         '--grant',
         'workspace-main:file.publish',
         '--grant',
-        'workspace-main:live.edit',
-        '--grant',
         'workspace-main:revision.read',
+        ...(suite === 'dashboard'
+          ? [
+              '--grant',
+              'private:file.publish',
+              '--grant',
+              'private:revision.read',
+              '--grant',
+              'scaleup:file.publish',
+              '--grant',
+              'scaleup:revision.read',
+            ]
+          : []),
       ]);
       server = await createBuiltServer(
         { ...(await loadShelfServerConfig(env)), port },

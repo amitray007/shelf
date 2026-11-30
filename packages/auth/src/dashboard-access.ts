@@ -144,12 +144,24 @@ export function createDashboardAccessService(options: {
     },
 
     async updateGrants(input: ReplaceCredentialGrantsInput): Promise<ReplacedCredentialGrants> {
+      if (input.workspaceId === undefined && input.grants.length === 0) {
+        throw new InvalidCredentialGrantsError('Select at least one permission.');
+      }
       for (const grants of [input.grants, input.expectedGrants]) {
-        if (grants.length === 0 || new Set(grants.map(credentialGrantKey)).size !== grants.length) {
+        if (
+          input.workspaceId !== undefined &&
+          grants.some((grant) => grant.workspaceId !== input.workspaceId)
+        ) {
           throw new InvalidCredentialGrantsError(
-            'Select at least one permission and remove duplicates.',
+            'Select permissions only in the requested workspace.',
           );
         }
+        if (new Set(grants.map(credentialGrantKey)).size !== grants.length) {
+          throw new InvalidCredentialGrantsError('Remove duplicates.');
+        }
+      }
+      if (input.expectedGrants.length === 0) {
+        throw new InvalidCredentialGrantsError('The previous permissions are required.');
       }
       return options.repository.replaceCredentialGrants(input);
     },

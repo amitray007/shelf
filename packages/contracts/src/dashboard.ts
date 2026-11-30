@@ -79,7 +79,17 @@ const EditableGrantsSchema = Type.Array(DashboardCredentialGrantSchema, {
 });
 
 export const DashboardCredentialUpdateRequestSchema = Type.Object(
-  { grants: EditableGrantsSchema, expectedGrants: EditableGrantsSchema },
+  {
+    workspaceId: Type.Optional(
+      Type.String({
+        minLength: 1,
+        maxLength: 128,
+        description: 'Replace and compare only the grants in this workspace when supplied.',
+      }),
+    ),
+    grants: Type.Array(DashboardCredentialGrantSchema, { maxItems: 200, uniqueItems: true }),
+    expectedGrants: EditableGrantsSchema,
+  },
   { additionalProperties: false },
 );
 

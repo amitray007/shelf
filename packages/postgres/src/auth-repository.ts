@@ -831,8 +831,24 @@ export class PostgresAuthRepository implements AccessCredentialRepository {
       ) {
         throw new AccessCredentialNotFoundError();
       }
-      assertDashboardGrantsHeld(await this.listActorGrants(input, transaction), input.grants);
-      const previous = new Set(row.grants.map(credentialGrantKey));
+      const workspaceId = input.workspaceId;
+      const heldGrants = await this.listActorGrants(input, transaction);
+      if (
+        workspaceId !== undefined &&
+        !heldGrants.some((grant) => grant.workspaceId === workspaceId)
+      ) {
+        throw new DashboardGrantDeniedError();
+      }
+      assertDashboardGrantsHeld(heldGrants, input.grants);
+      const scopedGrants =
+        workspaceId === undefined
+          ? row.grants
+          : row.grants.filter((grant) => grant.workspaceId === workspaceId);
+      const untouchedGrants =
+        workspaceId === undefined
+          ? []
+          : row.grants.filter((grant) => grant.workspaceId !== workspaceId);
+      const previous = new Set(scopedGrants.map(credentialGrantKey));
       if (
         previous.size !== input.expectedGrants.length ||
         input.expectedGrants.some((grant) => !previous.has(credentialGrantKey(grant)))
@@ -842,24 +858,34 @@ export class PostgresAuthRepository implements AccessCredentialRepository {
         );
       }
       const next = new Set(input.grants.map(credentialGrantKey));
-      const removed = row.grants.some((grant) => !next.has(credentialGrantKey(grant)));
+      const removed = scopedGrants.some((grant) => !next.has(credentialGrantKey(grant)));
       if (!removed && next.size === previous.size)
         return { credential: credentialDetails(row), removed };
 
-      await transaction
+      const grants = [...untouchedGrants, ...input.grants];
+      if (grants.length === 0) {
+        throw new InvalidCredentialGrantsError('A credential must have at least one permission.');
+      }
+      if (grants.length > 200) {
+        throw new InvalidCredentialGrantsError('A credential can have at most 200 permissions.');
+      }
+      let deletion = transaction
         .deleteFrom('shelf_credential_grants')
-        .where('credential_id', '=', input.credentialId)
-        .execute();
-      await transaction
-        .insertInto('shelf_credential_grants')
-        .values(
-          input.grants.map((grant) => ({
-            credential_id: input.credentialId,
-            workspace_id: grant.workspaceId,
-            action: grant.action,
-          })),
-        )
-        .execute();
+        .where('credential_id', '=', input.credentialId);
+      if (workspaceId !== undefined) deletion = deletion.where('workspace_id', '=', workspaceId);
+      await deletion.execute();
+      if (input.grants.length > 0) {
+        await transaction
+          .insertInto('shelf_credential_grants')
+          .values(
+            input.grants.map((grant) => ({
+              credential_id: input.credentialId,
+              workspace_id: workspaceId ?? grant.workspaceId,
+              action: grant.action,
+            })),
+          )
+          .execute();
+      }
       await appendEvent(transaction, {
         eventType: 'access-credential.grants-updated',
         installationId: input.installationId,
@@ -869,7 +895,7 @@ export class PostgresAuthRepository implements AccessCredentialRepository {
         occurredAt: now,
       });
       return {
-        credential: { ...credentialDetails(row), grants: input.grants, grantsUpdatedAt: now },
+        credential: { ...credentialDetails(row), grants, grantsUpdatedAt: now },
         removed,
       };
     });

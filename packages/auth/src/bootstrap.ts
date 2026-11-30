@@ -1,4 +1,5 @@
 import { randomBytes } from 'node:crypto';
+import { PUBLISH_OPERATION } from '@shelf/contracts';
 import { hashPassword } from 'better-auth/crypto';
 
 import type {
@@ -7,6 +8,7 @@ import type {
   HumanActorIdentity,
 } from './access-credentials.js';
 import type { BootstrapOwnerInput, HumanAuth, HumanIdentity } from './human.js';
+import { OWNER_LIVE_ACTIONS } from './workspaces.js';
 
 export interface OwnerActorRepository {
   withOwnerBootstrapLock<T>(installationId: string, operation: () => Promise<T>): Promise<T>;
@@ -63,6 +65,18 @@ export async function bootstrapShelfOwner(
 
     const identity = await input.humanAuth.bootstrapOwner(input.identity);
     const actorId = `act_${randomBytes(16).toString('base64url')}`;
+    const grants = [...input.grants];
+    for (const { workspaceId, action } of input.grants) {
+      if (action !== PUBLISH_OPERATION) continue;
+      for (const liveAction of OWNER_LIVE_ACTIONS) {
+        if (
+          !grants.some((grant) => grant.workspaceId === workspaceId && grant.action === liveAction)
+        ) {
+          grants.push({ workspaceId, action: liveAction });
+        }
+      }
+    }
+
     try {
       await input.actors.createHumanActor({
         installationId: input.installationId,
@@ -70,7 +84,7 @@ export async function bootstrapShelfOwner(
         actorName: input.actorName,
         authUserId: identity.userId,
         createdAt: (input.now ?? (() => new Date()))(),
-        grants: input.grants,
+        grants,
       });
     } catch (error) {
       const owner = await input.actors.findHumanOwnerByInstallationId(input.installationId);

@@ -1,5 +1,11 @@
 import type { DashboardCredentialAction } from '@shelf/contracts';
-import { isWorkspaceId, PUBLISH_OPERATION, READ_REVISION_OPERATION } from '@shelf/contracts';
+import {
+  isWorkspaceId,
+  LIVE_EDIT_OPERATION,
+  LIVE_PUSH_OPERATION,
+  PUBLISH_OPERATION,
+  READ_REVISION_OPERATION,
+} from '@shelf/contracts';
 
 import type {
   CredentialAction,
@@ -7,7 +13,12 @@ import type {
   HumanActorIdentity,
 } from './access-credentials.js';
 
-export const OWNER_WORKSPACE_ACTIONS = [PUBLISH_OPERATION, READ_REVISION_OPERATION] as const;
+const WORKSPACE_DELETE_ACTIONS = [PUBLISH_OPERATION, READ_REVISION_OPERATION] as const;
+export const OWNER_LIVE_ACTIONS = [LIVE_EDIT_OPERATION, LIVE_PUSH_OPERATION] as const;
+export const OWNER_WORKSPACE_ACTIONS = [
+  ...WORKSPACE_DELETE_ACTIONS,
+  ...OWNER_LIVE_ACTIONS,
+] as const;
 
 export class WorkspaceAlreadyExistsError extends Error {
   constructor() {
@@ -100,7 +111,7 @@ export function createWorkspaceAdministrationService(options: {
       workspaceId: string;
     }): Promise<{ workspaceId: string; deleted: true; alreadyDeleted: boolean }> {
       if (!isWorkspaceId(input.workspaceId)) throw new InvalidWorkspaceIdError();
-      for (const action of OWNER_WORKSPACE_ACTIONS) {
+      for (const action of WORKSPACE_DELETE_ACTIONS) {
         const allowed = await options.repository.hasGrant({
           installationId: input.owner.installationId,
           actorId: input.owner.actorId,
