@@ -1,5 +1,17 @@
 # Changelog
 
+## [0.1.10](https://github.com/amitray007/shelf/compare/v0.1.9...v0.1.10) (2026-11-30)
+
+
+### Features
+
+* **live:** default board shape props and absolute share links ([#66](https://github.com/amitray007/shelf/issues/66)) ([8423365](https://github.com/amitray007/shelf/commit/8423365d98858fd1a693050591b7d11914b2f4a6))
+
+
+### Bug Fixes
+
+* **live:** never export a board image with an empty source ([#57](https://github.com/amitray007/shelf/issues/57)) ([225502f](https://github.com/amitray007/shelf/commit/225502f964e264b1e188047467c756facb78a078))
+
 ## [0.1.9](https://github.com/amitray007/shelf/compare/v0.1.8...v0.1.9) (2026-11-30)
 
 
