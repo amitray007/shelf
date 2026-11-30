@@ -2,7 +2,15 @@ import { getAssetUrlsByImport } from '@tldraw/assets/imports.vite.js';
 import { useSync } from '@tldraw/sync';
 import { useCallback, useEffect, useMemo, useState, type CSSProperties } from 'react';
 import { createRoot } from 'react-dom/client';
-import { atom, DEFAULT_THEME, Tldraw, useValue, type Editor, type TLComponents } from 'tldraw';
+import {
+  atom,
+  DEFAULT_THEME,
+  getDefaultUserPresence,
+  Tldraw,
+  useValue,
+  type Editor,
+  type TLComponents,
+} from 'tldraw';
 
 import { readShelfDesignTokens, tldrawTheme } from '../../../design/tokens.js';
 import { BoardSocket, trackBoardAssetCommits, trackBoardSaves } from '../../connection/board.js';
@@ -13,15 +21,35 @@ import type {
   LiveSyncSource,
   LiveSyncState,
 } from '../../editor-module.js';
+import { editorViewKey, viewStateWriter } from '../../view-state.js';
+import { readBoardView, watchBoardView, type BoardView } from './view.js';
 import { boardAssets } from './assets.js';
-import { BoardCursor } from './cursor.js';
+import { BoardCursor, BoardPeer } from './cursor.js';
 import { SealedBoard } from './preview.js';
 import 'tldraw/tldraw.css';
 import './editor.css';
 
 const assetUrls = getAssetUrlsByImport();
-const components: TLComponents = { CollaboratorCursor: BoardCursor };
-const noPresence = () => null;
+const components: TLComponents = { CollaboratorCursor: BoardCursor, PeopleMenuItem: BoardPeer };
+type GetPresence = typeof getDefaultUserPresence;
+
+function boardPresence(
+  active: boolean,
+  store: Parameters<GetPresence>[0],
+  user: Parameters<GetPresence>[1],
+) {
+  if (active) {
+    const presence = getDefaultUserPresence(store, user);
+    if (presence) return { ...presence, camera: null, screenBounds: null };
+  }
+  // Announce the collaborator on connect without broadcasting the restored page or camera.
+  const page = store.query
+    .records('page')
+    .get()
+    .toSorted((a, b) => (a.index < b.index ? -1 : Number(a.index > b.index)))[0];
+  if (!page) return null;
+  return { currentPageId: page.id, userId: user.id, userName: user.name, color: user.color };
+}
 // Shelf stamps peer identity on the gateway. A generated SDK user would try to write
 // an unauthorized user record, which closes the socket while an agent holds the write lock.
 const users = { currentUser: atom('whiteboard gateway identity', null) };
@@ -30,6 +58,8 @@ const videoTypes: string[] = [];
 
 function BoardSession({
   artifactId,
+  viewContext,
+  liveType,
   source,
   permission,
   licenseKey,
@@ -45,6 +75,29 @@ function BoardSession({
   resyncedWithLoss: boolean;
 }) {
   const [editor, setEditor] = useState<Editor>();
+  const active = useMemo(() => atom('whiteboard interaction', false), []);
+  const viewKey = editorViewKey({
+    artifactId,
+    liveType,
+    sync: source,
+    ...(viewContext ? { viewContext } : {}),
+  });
+  const mount = (current: Editor) => {
+    const saved = readBoardView(viewKey);
+    const page = current.getPages().find(({ id }) => id === saved?.pageId);
+    if (saved && page) {
+      current.setCurrentPage(page);
+      if (saved.camera) current.setCamera(saved.camera, { immediate: true });
+      if (saved.grid !== undefined) current.updateInstanceState({ isGridMode: saved.grid });
+    }
+    setEditor(current);
+    const writer = viewStateWriter<BoardView>(viewKey);
+    const unwatch = watchBoardView(current, writer.save);
+    return () => {
+      unwatch();
+      writer.dispose();
+    };
+  };
   const [saveState, setSaveState] = useState<Pick<LiveSyncState, 'save' | 'lostEdits'>>({
     save: { editedThrough: null, persistedThrough: null },
     lostEdits: false,
@@ -57,8 +110,9 @@ function BoardSession({
     [artifactId, source, assetCommits],
   );
   const connect = useMemo(
-    () => () =>
-      new BoardSocket({
+    () => () => {
+      active.set(false);
+      return new BoardSocket({
         source,
         artifactId,
         edit,
@@ -70,8 +124,9 @@ function BoardSession({
         onDisconnect: tracker.disconnected,
         onEpochChanged: () => onRestore(tracker.lostEdits()),
         onRoomChanged: () => onResync(tracker.lostEdits()),
-      }),
-    [artifactId, assetCommits, edit, onRestore, onResync, source, tracker],
+      });
+    },
+    [active, artifactId, assetCommits, edit, onRestore, onResync, source, tracker],
   );
   const store = useSync({
     connect,
@@ -81,7 +136,8 @@ function BoardSession({
       tracker.saved(message);
       assetCommits.saved(message);
     },
-    ...(edit ? {} : { getUserPresence: noPresence }),
+    getUserPresence: (roomStore, user) =>
+      edit ? boardPresence(active.get(), roomStore, user) : null,
   });
   const shelf = useMemo(() => tldrawTheme(readShelfDesignTokens()), []);
   const themes = useMemo(
@@ -133,7 +189,12 @@ function BoardSession({
   }, [edit, onSync, presence, readOnly, resyncedWithLoss, store, saveState]);
 
   return (
-    <div className="live-board" style={{ '--live-board-font': shelf.fontFamily } as CSSProperties}>
+    <div
+      className="live-board"
+      onPointerMoveCapture={() => active.set(true)}
+      onPointerDownCapture={() => active.set(true)}
+      style={{ '--live-board-font': shelf.fontFamily } as CSSProperties}
+    >
       <Tldraw
         acceptedImageMimeTypes={imageTypes}
         acceptedVideoMimeTypes={videoTypes}
@@ -141,7 +202,7 @@ function BoardSession({
         colorScheme="dark"
         components={components}
         licenseKey={licenseKey}
-        onMount={setEditor}
+        onMount={mount}
         store={store}
         themes={themes}
       />
@@ -174,6 +235,7 @@ function Board(props: LiveEditorProps) {
     return (
       <SealedBoard
         artifactId={props.artifactId}
+        viewKey={editorViewKey(props)}
         records={props.snapshot.records}
         licenseKey={props.boardLicenseKey}
         entryUrl={props.sealedSource.entryUrl}

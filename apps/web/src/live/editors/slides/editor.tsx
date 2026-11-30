@@ -20,6 +20,7 @@ import { createRoot } from 'react-dom/client';
 
 import { connectLiveYjs } from '../../connection/yjs.js';
 import type { LiveEditorModule, LiveEditorProps, LiveSyncState } from '../../editor-module.js';
+import { editorViewKey } from '../../view-state.js';
 import { editor as placeholder } from '../../placeholder-editor.js';
 import { renderLiveCaret } from '../doc/caret.js';
 import '../doc/editor.css';
@@ -33,6 +34,7 @@ import { type DataSlotSource, useSealedSlotSource } from '../data/slot-data.js';
 import { liveImageExtension } from '../doc/images.js';
 import { downloadDeck, downloadSlideExport, SlideFrame, SlidePreview } from './preview.js';
 import { DeckToolbar } from './toolbar.js';
+import { useSlideView } from './view.js';
 import './editor.css';
 
 interface Slide {
@@ -205,11 +207,13 @@ function Deck({
   author,
   source,
   artifactId,
+  viewKey,
   shareExportUrl,
   provider = null,
 }: {
   source: DataSlotSource | undefined;
   artifactId: string;
+  viewKey: string;
   shareExportUrl?: string | undefined;
   provider?: HocuspocusProvider | null;
   editor: Editor;
@@ -228,14 +232,13 @@ function Deck({
     slideChartSlots(doc.toJSON().content ?? []),
     provider,
   );
-  const [selection, setSelection] = useState<string>();
+  const { selected, select: setSelection } = useSlideView(viewKey, slides);
   const [presenting, setPresenting] = useState(false);
   const [exportError, setExportError] = useState(false);
   const pane = useRef<HTMLDialogElement>(null);
   const present = useRef<HTMLButtonElement>(null);
   const [deleteId, setDeleteId] = useState<string>();
   const cancelDelete = useRef<HTMLButtonElement>(null);
-  const selected = slides.find((slide) => slide.id === selection) ?? slides[0];
   const selectedId = selected?.id;
 
   useLayoutEffect(() => {
@@ -415,6 +418,7 @@ function Deck({
 function DeckEditor({
   provider,
   artifactId,
+  viewKey,
   source,
   author,
   editable,
@@ -422,6 +426,7 @@ function DeckEditor({
 }: {
   provider: HocuspocusProvider;
   artifactId: string;
+  viewKey: string;
   source: LiveEditorProps['sync'];
   author: boolean;
   editable: boolean;
@@ -473,6 +478,7 @@ function DeckEditor({
         author={author}
         provider={provider}
         artifactId={artifactId}
+        viewKey={viewKey}
         source={source}
         shareExportUrl={shareExportUrl}
       />
@@ -480,7 +486,8 @@ function DeckEditor({
   );
 }
 
-function ConnectedDeck({ artifactId, permission, sync, onSync, shareExportUrl }: LiveEditorProps) {
+function ConnectedDeck(props: LiveEditorProps) {
+  const { artifactId, permission, sync, onSync, shareExportUrl } = props;
   const [room, setRoom] = useState<{ provider: HocuspocusProvider; author: boolean }>();
   const [state, setState] = useState<LiveSyncState>();
   const [restored, setRestored] = useState(false);
@@ -529,6 +536,7 @@ function ConnectedDeck({ artifactId, permission, sync, onSync, shareExportUrl }:
         key={room.provider.document.clientID}
         provider={room.provider}
         artifactId={artifactId}
+        viewKey={editorViewKey(props)}
         source={sync}
         shareExportUrl={shareExportUrl}
         author={room.author}
@@ -541,11 +549,13 @@ function ConnectedDeck({ artifactId, permission, sync, onSync, shareExportUrl }:
 function SnapshotDeck({
   snapshot,
   artifactId,
+  viewKey,
   source,
   shareExportUrl,
 }: {
   snapshot: JSONContent;
   artifactId: string;
+  viewKey: string;
   source: LiveEditorProps['sealedSource'];
   shareExportUrl: string | undefined;
 }) {
@@ -578,6 +588,7 @@ function SnapshotDeck({
         editable={false}
         author={false}
         artifactId={artifactId}
+        viewKey={viewKey}
         source={slots}
         shareExportUrl={shareExportUrl}
       />
@@ -615,6 +626,7 @@ export const editor: LiveEditorModule = {
           <SnapshotDeck
             snapshot={snapshot}
             artifactId={next.artifactId}
+            viewKey={editorViewKey(next)}
             source={next.sealedSource}
             shareExportUrl={next.shareExportUrl}
           />

@@ -282,3 +282,33 @@ test('CLI creates CSV sheets, exports XLSX and imports that workbook', async ({
     value: '7',
   });
 });
+
+test('remembers the selected cell and sheet scroll on reload', async ({ page, request }) => {
+  expect((await request.post('/test/restore')).ok()).toBe(true);
+  await page.setExtraHTTPHeaders({ 'x-fixture-actor': 'Mira' });
+  await page.goto(path);
+  const grid = page.getByRole('grid');
+  await expect(grid).toBeVisible();
+  await grid.evaluate((element) => element.scrollTo(300, 520));
+  const cell = grid.locator('[aria-rowindex="18"] [role="gridcell"][aria-colindex="7"]');
+  await cell.click();
+  const initial = await grid.evaluate((element) => ({
+    top: element.scrollTop,
+    left: element.scrollLeft,
+    cell: element.getAttribute('aria-activedescendant'),
+  }));
+  expect(initial.cell).toBeTruthy();
+  expect(initial.cell).toBe(await cell.getAttribute('id'));
+  expect(initial.top).toBeGreaterThan(0);
+  expect(initial.left).toBeGreaterThan(0);
+  await page.reload();
+  await expect
+    .poll(() =>
+      grid.evaluate((element) => ({
+        top: element.scrollTop,
+        left: element.scrollLeft,
+        cell: element.getAttribute('aria-activedescendant'),
+      })),
+    )
+    .toEqual(initial);
+});

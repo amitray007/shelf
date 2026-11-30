@@ -134,3 +134,35 @@ test('syncs two owners and a visitor with agent presence, reordering, and presen
     await Promise.all([left.close(), right.close(), visitor.close()]);
   }
 });
+
+test('remembers a visitor’s slide and opens the slide named in a link', async ({
+  page,
+  request,
+}) => {
+  expect((await request.post('/test/restore')).ok()).toBe(true);
+  const added = await edit(request, randomUUID(), [
+    {
+      op: 'addSlide',
+      slideId: 'roadmap',
+      afterSlideId: 'summary',
+      slide: { content: '# Roadmap' },
+    },
+  ]);
+  expect(added.ok()).toBe(true);
+  const activeSlide = page.locator('.slides-canvas .shelf-slide:not([hidden])');
+  await page.goto(visitorPath);
+  await page.getByRole('button', { name: 'Slide 2: Roadmap' }).click();
+  await expect(activeSlide).toContainText('Roadmap');
+  await expect(page).toHaveURL(/#slide=roadmap$/u);
+  await page.reload();
+  await expect(activeSlide).toContainText('Roadmap');
+  await page.goto('about:blank');
+  await page.goto(visitorPath);
+  await expect(activeSlide).toContainText('Roadmap');
+
+  await page.goto(`${visitorPath}#slide=summary`);
+  await expect(activeSlide).toContainText('Original summary');
+  await page.goto(`${visitorPath}#slide=missing`);
+  await expect(activeSlide).toContainText('Original summary');
+  await expect(page).toHaveURL(/#slide=summary$/u);
+});

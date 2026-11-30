@@ -293,3 +293,23 @@ test('formats blocks and links with a keyboard-operated toolbar', async ({ page,
   await toolbar.getByRole('button', { name: 'Remove link' }).click();
   await expect(document.locator('a')).toHaveCount(0);
 });
+
+test('remembers the document scroll position after reload', async ({ page, request }) => {
+  await page.setExtraHTTPHeaders({ 'x-fixture-actor': 'Mira' });
+  const text = 'A paragraph with enough text to extend the document. '.repeat(1200);
+  expect((await request.post('/test/restore', { data: { text } })).ok()).toBe(true);
+  await page.goto(memberPath);
+  const stage = page.getByRole('region', { name: 'Artifact content' });
+  await expect(page.getByRole('textbox', { name: 'Document' })).toBeVisible();
+  await stage.evaluate((element) => {
+    element.scrollTop = 600;
+  });
+  await expect.poll(() => stage.evaluate((element) => element.scrollTop)).toBe(600);
+  await expect
+    .poll(() =>
+      stage.evaluate(() => Object.keys(localStorage).some((key) => key.endsWith(':doc:working'))),
+    )
+    .toBe(true);
+  await page.reload();
+  await expect.poll(() => stage.evaluate((element) => element.scrollTop)).toBe(600);
+});

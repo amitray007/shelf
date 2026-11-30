@@ -1,5 +1,14 @@
 import { RobotIcon } from '@phosphor-icons/react/Robot';
-import { DefaultCursor, useEditor, useValue, type TLCursorProps } from 'tldraw';
+import {
+  DefaultCursor,
+  TldrawUiButton,
+  TldrawUiIcon,
+  useEditor,
+  usePresence,
+  useValue,
+  type TLCursorProps,
+  type TLUiPeopleMenuItemProps,
+} from 'tldraw';
 
 // Match the doc caret's name-based collaborator colors.
 const humanColors = ['--action-ink', '--warning', '--danger', '--text-subtle'];
@@ -41,6 +50,25 @@ export function BoardCursor(props: TLCursorProps) {
           {props.chatMessage && <span>{props.chatMessage}</span>}
         </div>
       )}
+    </div>
+  );
+}
+
+// People can jump to a collaborator's cursor. Continuous follow needs their camera.
+export function BoardPeer({ userId }: TLUiPeopleMenuItemProps) {
+  const editor = useEditor();
+  const presence = usePresence(userId);
+  if (!presence) return null;
+  return (
+    <div className="tlui-people-menu__item">
+      <TldrawUiButton
+        type="menu"
+        className="tlui-people-menu__item__button"
+        onClick={() => editor.zoomToUser(userId)}
+      >
+        <TldrawUiIcon aria-hidden="true" icon="color" label="" color={presence.color} />
+        <div className="tlui-people-menu__name">{presence.userName}</div>
+      </TldrawUiButton>
     </div>
   );
 }
