@@ -26,14 +26,18 @@ import {
   LiveSlotSetResultSchema,
   LiveTypeSchema,
   OpaqueArtifactIdSchema,
+  ShareCreateInputSchema,
 } from '@shelf/contracts';
 import { Type, type Static, type TObject } from 'typebox';
 import { Value } from 'typebox/value';
 
 import {
+  createShare,
+  ensureArtifactDefaultShares,
   getArtifact,
   listArtifactRevisions,
   listArtifacts,
+  listShares,
   requestLiveArtifact,
 } from '../client.js';
 import {
@@ -410,6 +414,43 @@ function catalogTools(context: WorkspaceRemoteContext, fetch: CliRuntime['fetch'
   ];
 }
 
+function shareTools(context: WorkspaceRemoteContext, fetch: CliRuntime['fetch']) {
+  const dependencies = fetch === undefined ? undefined : { fetch };
+  return [
+    tool(
+      'shares_defaults',
+      'Get the prepared Latest Public and Protected links with absolute URLs. Keep Protected URLs confidential.',
+      Type.Object({ artifactId }, exact),
+      (input) => ensureArtifactDefaultShares({ ...context, ...input }, dependencies),
+    ),
+    tool(
+      'shares_create',
+      'Create a Public or Protected share and return its absolute URL. Keep Protected URLs confidential.',
+      Type.Object(
+        {
+          artifactId,
+          input: ShareCreateInputSchema,
+          idempotencyKey: Type.String({ minLength: 1, maxLength: 128 }),
+        },
+        exact,
+      ),
+      (input) => createShare({ ...context, ...input }, dependencies),
+    ),
+    tool(
+      'shares_list',
+      'List shares with absolute URLs. Pass nextCursor back as cursor. Keep Protected URLs confidential.',
+      Type.Object(
+        {
+          cursor: Type.Optional(Type.String({ minLength: 1, maxLength: 2048 })),
+          limit: Type.Optional(Type.Integer({ minimum: 1, maximum: 100 })),
+        },
+        exact,
+      ),
+      (input) => listShares({ ...context, ...input, limit: input.limit ?? 20 }, dependencies),
+    ),
+  ];
+}
+
 export async function serveMcp(
   context: WorkspaceRemoteContext,
   runtime: CliRuntime,
@@ -419,6 +460,7 @@ export async function serveMcp(
   const tools = [
     ...liveTools(context, runtime.fetch, exportRoot),
     ...catalogTools(context, runtime.fetch),
+    ...shareTools(context, runtime.fetch),
   ];
   const server = new Server({ name: 'shelf', version }, { capabilities: { tools: {} } });
   server.setRequestHandler(ListToolsRequestSchema, () => ({

@@ -463,7 +463,7 @@ async function requestApiJson<T>(
               ? {}
               : {
                   details: payload.error.details.map((detail) => ({
-                    ...detail,
+                    ...(detail.field === undefined ? {} : { field: redact(detail.field) }),
                     reason: redact(detail.reason),
                   })),
                 }),
@@ -706,17 +706,22 @@ export async function recoverArtifact(
     `/api/v1/artifacts/${encodeURIComponent(options.artifactId)}/recovery`,
     origin,
   );
-  return requestApiJson(
+  const result = await requestApiJson<ArtifactRecoveryResult>(
     url,
     {
       token: options.token,
       allowInsecureLoopback,
       method: 'POST',
       idempotencyKey: options.idempotencyKey,
+      redactShareCapabilities: true,
     },
     dependencies,
     isArtifactRecoveryResult,
   );
+  return {
+    ...result,
+    recoveryShare: withAbsoluteShareUrl(result.recoveryShare, origin),
+  };
 }
 
 export async function restoreArtifact(
@@ -934,6 +939,10 @@ export async function downloadFolderEntryContent(
   return requestContentStream(url, { token: options.token, allowInsecureLoopback }, dependencies);
 }
 
+function withAbsoluteShareUrl<T extends { url: string }>(share: T, origin: URL): T {
+  return { ...share, url: new URL(share.url, origin).href };
+}
+
 function isShareManagementSummary(value: unknown): value is ShareManagementSummary {
   if (typeof value !== 'object' || value === null || Array.isArray(value)) return false;
   const workspaceId = (value as Record<string, unknown>).workspaceId;
@@ -966,7 +975,7 @@ export async function createShare(
     `/api/v1/workspaces/${encodeURIComponent(options.workspaceId)}/artifacts/${encodeURIComponent(options.artifactId)}/shares`,
     origin,
   );
-  return requestApiJson(
+  const result = await requestApiJson<ShareCreateResult>(
     url,
     {
       token: options.token,
@@ -984,6 +993,7 @@ export async function createShare(
         artifactId: options.artifactId,
       }),
   );
+  return withAbsoluteShareUrl(result, origin);
 }
 
 export async function ensureArtifactDefaultShares(
@@ -996,7 +1006,7 @@ export async function ensureArtifactDefaultShares(
     `/api/v1/workspaces/${encodeURIComponent(options.workspaceId)}/artifacts/${encodeURIComponent(options.artifactId)}/shares/defaults`,
     origin,
   );
-  return requestApiJson(
+  const result = await requestApiJson<ArtifactDefaultShares>(
     url,
     {
       token: options.token,
@@ -1011,6 +1021,11 @@ export async function ensureArtifactDefaultShares(
       value.workspaceId === options.workspaceId &&
       value.artifactId === options.artifactId,
   );
+  return {
+    ...result,
+    protected: withAbsoluteShareUrl(result.protected, origin),
+    public: withAbsoluteShareUrl(result.public, origin),
+  };
 }
 
 export async function listShares(
@@ -1025,12 +1040,16 @@ export async function listShares(
   );
   url.searchParams.set('limit', String(options.limit));
   if (options.cursor !== undefined) url.searchParams.set('cursor', options.cursor);
-  return requestApiJson(
+  const result = await requestApiJson<SharePage>(
     url,
     { token: options.token, allowInsecureLoopback, redactShareCapabilities: true },
     dependencies,
     (value): value is SharePage => isSharePage(value) && value.workspaceId === options.workspaceId,
   );
+  return {
+    ...result,
+    items: result.items.map((share) => withAbsoluteShareUrl(share, origin)),
+  };
 }
 
 export async function resolveManagedShare(
@@ -1045,13 +1064,14 @@ export async function resolveManagedShare(
   );
   if (options.shareId !== undefined) url.searchParams.set('shareId', options.shareId);
   if (options.publicCode !== undefined) url.searchParams.set('publicCode', options.publicCode);
-  return requestApiJson(
+  const result = await requestApiJson<ShareManagementSummary>(
     url,
     { token: options.token, allowInsecureLoopback, redactShareCapabilities: true },
     dependencies,
     (value): value is ShareManagementSummary =>
       isShareManagementSummary(value) && value.workspaceId === options.workspaceId,
   );
+  return withAbsoluteShareUrl(result, origin);
 }
 
 export async function revokeShare(
@@ -1064,7 +1084,7 @@ export async function revokeShare(
     `/api/v1/workspaces/${encodeURIComponent(options.workspaceId)}/shares/${encodeURIComponent(options.shareId)}`,
     origin,
   );
-  return requestApiJson(
+  const result = await requestApiJson<ShareManagementSummary>(
     url,
     {
       token: options.token,
@@ -1078,6 +1098,7 @@ export async function revokeShare(
       value.workspaceId === options.workspaceId &&
       value.shareId === options.shareId,
   );
+  return withAbsoluteShareUrl(result, origin);
 }
 
 export async function setShareCommentPolicy(
@@ -1090,7 +1111,7 @@ export async function setShareCommentPolicy(
     `/api/v1/workspaces/${encodeURIComponent(options.workspaceId)}/shares/${encodeURIComponent(options.shareId)}/comment-policy`,
     origin,
   );
-  return requestApiJson(
+  const result = await requestApiJson<ShareManagementSummary>(
     url,
     {
       token: options.token,
@@ -1105,6 +1126,7 @@ export async function setShareCommentPolicy(
       value.workspaceId === options.workspaceId &&
       value.shareId === options.shareId,
   );
+  return withAbsoluteShareUrl(result, origin);
 }
 
 function isCommentPage(

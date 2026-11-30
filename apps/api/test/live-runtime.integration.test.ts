@@ -16,6 +16,7 @@ import {
 import { columnName, sheetCellId, sheetModel } from '@shelf/core/live/sheets';
 import { LocalContentStorage } from '@shelf/storage';
 import { JsonChunkAssembler, TLSyncErrorCloseEventCode } from '@tldraw/sync-core';
+import { toRichText } from '@tldraw/tlschema';
 import { Pool } from 'pg';
 import { expect, it, vi } from 'vitest';
 import { WebSocket } from 'ws';
@@ -771,12 +772,66 @@ it.skipIf(adminUrl === undefined)(
         '--idempotency-key',
         boardEdit.idempotencyKey,
       ];
-      const boardInput = { stdin: JSON.stringify(boardEdit.operations), token: editor.token };
+      const boardInput = {
+        stdin: JSON.stringify([
+          {
+            op: 'createShapes',
+            shapes: [
+              {
+                shapeId: 'review',
+                shape: { type: 'geo', x: 20, y: 40, props: { w: 220, h: 120, text: 'Review' } },
+              },
+              { shapeId: 'next', shape: { type: 'note', props: { text: 'Next step' } } },
+              { shapeId: 'agenda', shape: { type: 'text', props: { text: 'Agenda' } } },
+            ],
+          },
+          {
+            op: 'updateShapes',
+            shapes: [{ shapeId: 'review', shape: { props: { color: 'orange' } } }],
+          },
+          { op: 'updateShapes', shapes: [{ shapeId: 'next', shape: { props: { text: 'Done' } } }] },
+        ]),
+        token: editor.token,
+      };
       await expect(cli([...agentEdit, '--type', 'doc'], boardInput)).rejects.toMatchObject({
         code: 5,
         stderr: expect.stringContaining('The operation type does not match the artifact.'),
       });
-      expect(await cli(agentEdit, boardInput)).toMatchObject({ committedProgress: 1 });
+      await expect(
+        cli([...agentEdit.slice(0, -1), 'bad-board-props'], {
+          ...boardInput,
+          stdin: JSON.stringify([
+            {
+              op: 'createShapes',
+              shapes: [{ shapeId: 'bad', shape: { type: 'geo', props: { w: 'wide' } } }],
+            },
+          ]),
+        }),
+      ).rejects.toMatchObject({ code: 5, stderr: expect.stringContaining('"field":"props.w"') });
+      expect(await cli(agentEdit, boardInput)).toMatchObject({ committedProgress: 3 });
+      const readBoard = await cli(['live', 'read', '--artifact', agentBoard, '--format', 'tldr']);
+      expect(readBoard.content).toMatchObject({
+        records: expect.arrayContaining([
+          expect.objectContaining({
+            id: 'shape:review',
+            props: expect.objectContaining({
+              color: 'orange',
+              geo: 'rectangle',
+              w: 220,
+              h: 120,
+              richText: toRichText('Review'),
+            }),
+          }),
+          expect.objectContaining({
+            id: 'shape:next',
+            props: expect.objectContaining({ scale: 1, richText: toRichText('Done') }),
+          }),
+          expect.objectContaining({
+            id: 'shape:agenda',
+            props: expect.objectContaining({ autoSize: true, richText: toRichText('Agenda') }),
+          }),
+        ]),
+      });
       expect(await history(agentBoard)).toHaveLength(1);
       const agentCheckpoint = await cli(['live', 'checkpoint', '--artifact', agentBoard]);
       expect(agentCheckpoint.revisionId).toBe((await history(agentBoard))[0]?.revisionId);

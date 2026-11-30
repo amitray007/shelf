@@ -33,6 +33,9 @@ try {
     'live_slots_show',
     'live_slots_versions',
     'live_unlock',
+    'shares_create',
+    'shares_defaults',
+    'shares_list',
   ]);
   const call = (name, args) => client.callTool({ name, arguments: args });
   const result = (value) => {

@@ -30,7 +30,7 @@ const fields: Record<string, string> = {
   tile: 'Dashboard tile configuration, including its type.',
   layout: 'Grid positions keyed by tile ID, with x, y, w and h.',
   shapes:
-    'List of shapeId and shape objects. Create takes a tldraw shape, update takes changed fields.',
+    'List of shapeId and shape objects. Create fills missing tldraw props. Update merges changed props. Supply props.text or props.richText for labels.',
   shapeIds: 'Stable IDs of the shapes to delete.',
   connectorId: 'New stable ID for the connector.',
   fromShapeId: 'Stable ID of the source shape.',
@@ -69,9 +69,18 @@ const examples = {
   setLayout: { op: 'setLayout', layout: { sales: { x: 0, y: 0, w: 4, h: 2 } } },
   createShapes: {
     op: 'createShapes',
-    shapes: [{ shapeId: 'box', shape: { type: 'group', x: 0, y: 0, props: {} } }],
+    shapes: [
+      {
+        shapeId: 'box',
+        shape: { type: 'geo', x: 0, y: 0, props: { w: 220, h: 120, text: 'Review' } },
+      },
+      { shapeId: 'note', shape: { type: 'note', x: 280, y: 0, props: { text: 'Next step' } } },
+    ],
   },
-  updateShapes: { op: 'updateShapes', shapes: [{ shapeId: 'box', shape: { x: 32 } }] },
+  updateShapes: {
+    op: 'updateShapes',
+    shapes: [{ shapeId: 'box', shape: { props: { text: 'Ready for review' } } }],
+  },
   deleteShapes: { op: 'deleteShapes', shapeIds: ['box'] },
   connect: { op: 'connect', connectorId: 'arrow', fromShapeId: 'box', toShapeId: 'note' },
   setCells: { op: 'setCells', cells: [{ cell: 'B2', input: '=A1*2' }] },
