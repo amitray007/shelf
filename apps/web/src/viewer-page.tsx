@@ -22,7 +22,7 @@ import {
 import type { ViewerShareReference } from './capability.js';
 import { type ArtifactFileContent, ArtifactFileView } from './components/artifact-file-view.js';
 import type { FolderBrowserReview } from './components/folder-browser.js';
-import { LazyFolderBrowser as FolderBrowser } from './components/lazy-views.js';
+import { LazyFolderBrowser as FolderBrowser, LazyLiveShareView } from './components/lazy-views.js';
 import { RendererFrame } from './components/renderer-frame.js';
 import { DiscussionPanel } from './components/review/discussion-panel.js';
 import { readReviewValue, writeReviewValue } from './components/review/persistence.js';
@@ -85,6 +85,7 @@ function FileArtifact({
   );
   useEffect(() => {
     if (!payload.needsBytes) {
+      // oxlint-disable-next-line react/set-state-in-effect -- Reset content for the current payload before starting its request.
       setContent({
         status: 'ready',
         ...(payload.previewUrl === undefined ? {} : { previewUrl: payload.previewUrl }),
@@ -96,9 +97,12 @@ function FileArtifact({
     void recoverViewerOperation(
       () => loadViewerFileBytes(payload.resolution, payload.authority, controller.signal),
       controller.signal,
+      // oxlint-disable-next-line promise/prefer-catch -- The rejection handler must run only when the original promise rejects.
     ).then(
       (bytes) => {
         if (!controller.signal.aborted) setContent({ status: 'ready', bytes });
+
+        return undefined;
       },
       () => {
         if (!controller.signal.aborted) setContent({ status: 'failed' });
@@ -114,7 +118,7 @@ function FileArtifact({
         payload.resolution,
       );
     } catch {
-      return;
+      // The viewer keeps its current state when the browser rejects the download.
     }
   }, [payload.authority, payload.resolution]);
   return (
@@ -212,9 +216,9 @@ function FolderArtifact({
     loading: true,
   });
   const [retry, setRetry] = useState(0);
-  // biome-ignore lint/correctness/useExhaustiveDependencies: Retry explicitly restarts failed pagination.
   useEffect(() => {
     const controller = new AbortController();
+    // oxlint-disable-next-line react/set-state-in-effect -- Start a fresh tree for the current payload and pagination retry.
     setTree({
       payload,
       entries: [],
@@ -252,6 +256,7 @@ function FolderArtifact({
         setTree((current) => ({ ...current, failed: true, loading: false }));
     });
     return () => controller.abort();
+    // oxlint-disable-next-line react/exhaustive-effect-dependencies -- Retry explicitly restarts failed pagination.
   }, [payload, retry]);
   const currentTree =
     tree.payload === payload ? tree : { entries: [], failed: false, loading: true };
@@ -276,7 +281,7 @@ function FolderArtifact({
           payload.resolution,
         );
       } catch {
-        return;
+        // The viewer keeps its current state when the browser rejects the download.
       }
     },
     [payload.authority, payload.resolution],
@@ -324,6 +329,10 @@ function FolderArtifact({
 
 export function ViewerPage() {
   const payload = useLoaderData() as PublicSharePayload;
+  return <RevisionViewerPage payload={payload} />;
+}
+
+function RevisionViewerPage({ payload }: { payload: PublicSharePayload }) {
   const artifactTitle =
     payload.resolution.revision.publisherMetadata?.title?.trim() ||
     payload.resolution.revision.title?.trim() ||
@@ -343,6 +352,7 @@ export function ViewerPage() {
   });
   useEffect(() => {
     const latestRevision = shareLatestRevision(payload.resolution);
+    // oxlint-disable-next-line react/set-state-in-effect -- Clear or update the latest-revision notice when the payload changes.
     setLatestAvailable(
       payload.resolution.revision.revisionId === latestRevision.revisionId
         ? undefined
@@ -371,6 +381,7 @@ export function ViewerPage() {
         );
       } catch {
         // A failed background check must not replace content that is already open.
+        // oxlint-disable-next-line react/todo -- React Compiler skips functions with a finally clause.
       } finally {
         if (updateCheck.current === controller) {
           updateCheck.current = null;
@@ -381,6 +392,7 @@ export function ViewerPage() {
     [payload.authority, payload.resolution],
   );
   useEffect(() => {
+    // oxlint-disable-next-line react/set-state-in-effect -- Reset the update status before polling for the new payload.
     setCheckingUpdates(false);
     const checkWhenVisible = () => {
       if (document.visibilityState === 'visible') void checkForUpdates();
@@ -401,15 +413,26 @@ export function ViewerPage() {
   const selectRevision = useCallback(
     (revisionId: string | null) => {
       const next = new URLSearchParams(location.search);
-      if (revisionId === null) next.delete('revision');
-      else next.set('revision', revisionId);
+      next.delete('sealed');
+      next.delete('revision');
+      if (revisionId !== null) {
+        if (
+          payload.kind === 'live' &&
+          payload.resolution.target.mode === 'latest' &&
+          shareRevisionAccess(payload.resolution) === 'target-only'
+        ) {
+          next.set('sealed', '1');
+        } else {
+          next.set('revision', revisionId);
+        }
+      }
       next.delete('thread');
       void navigate(
         { pathname: location.pathname, search: next.size === 0 ? '' : `?${next}` },
         { replace: false },
       );
     },
-    [location.pathname, location.search, navigate],
+    [location.pathname, location.search, navigate, payload],
   );
   const handleRevisionMismatch = useCallback(
     (anchor: CommentAnchor) => {
@@ -426,28 +449,32 @@ export function ViewerPage() {
     payload.resolution.commentPolicy,
     handleRevisionMismatch,
   );
-  const [discussionOpen, setDiscussionOpen] = useState(() => {
-    return review.enabled && new URLSearchParams(location.search).has('thread')
+  const discussionEnabled = review.enabled;
+  const [discussionOpen, setDiscussionOpen] = useState(() =>
+    discussionEnabled && new URLSearchParams(location.search).has('thread')
       ? true
-      : readViewerSidebarOpen(payload.resolution);
-  });
-  const [folderMode, setFolderMode] = useState<ReviewSidebarMode>(() => {
-    return (review.enabled && new URLSearchParams(location.search).has('thread')) ||
-      readReviewValue(`${reviewPanelStorageKey(payload.resolution)}:mode`) === 'discussion'
+      : readViewerSidebarOpen(payload.resolution),
+  );
+  const [folderMode, setFolderMode] = useState<ReviewSidebarMode>(() =>
+    (review.enabled && new URLSearchParams(location.search).has('thread')) ||
+    readReviewValue(`${reviewPanelStorageKey(payload.resolution)}:mode`) === 'discussion'
       ? 'discussion'
-      : 'tree';
-  });
+      : 'tree',
+  );
   const [focusedLine, setFocusedLine] = useState<number>();
   const [focusRequestId, setFocusRequestId] = useState(0);
 
   useEffect(() => {
     const threadId = new URLSearchParams(window.location.search).get('thread');
-    if (threadId !== null && review.enabled) {
+    if (threadId !== null && discussionEnabled) {
+      // oxlint-disable-next-line react/exhaustive-effect-dependencies -- The effect tracks the thread route and review operations without depending on a fresh review object.
       review.selectThread(threadId);
+      // oxlint-disable-next-line react/set-state-in-effect -- Open the discussion panel when navigation requests a thread.
       setDiscussionOpen(true);
       if (payload.kind === 'folder') setFolderMode('discussion');
     }
-  }, [payload.kind, review.enabled, review.selectThread]);
+    // oxlint-disable-next-line react/exhaustive-deps -- Depend on stable review members so the effect does not rerun on every render.
+  }, [payload.kind, discussionEnabled, review.selectThread]);
 
   const setDiscussionVisibility = (open: boolean) => {
     setDiscussionOpen(open);
@@ -470,7 +497,7 @@ export function ViewerPage() {
         ),
       );
     }
-    if (payload.kind === 'file') setDiscussionVisibility(true);
+    if (payload.kind !== 'folder') setDiscussionVisibility(true);
     else if (threadId !== '') setMode('discussion');
   };
   const clearReviewNavigation = () => selectReviewThread('');
@@ -494,6 +521,7 @@ export function ViewerPage() {
   return (
     <ViewerControls
       key={payload.resolution.shareId}
+      board={payload.kind === 'live' && payload.liveType === 'board'}
       title={artifactTitle}
       metadata={payload.resolution.revision.publisherMetadata}
       revision={payload.resolution.revision}
@@ -503,6 +531,9 @@ export function ViewerPage() {
           checkingUpdates={checkingUpdates}
           onCheckUpdates={() => void checkForUpdates(true)}
           onRevisionSelect={selectRevision}
+          {...(payload.kind === 'live' && payload.resolution.target.mode === 'latest'
+            ? { liveWorking: !payload.sealed }
+            : {})}
           resolution={payload.resolution}
           {...(latestAvailable === undefined || hasNewUpdate ? {} : { latestAvailable })}
         />
@@ -514,7 +545,7 @@ export function ViewerPage() {
           onRefresh={() => selectRevision(null)}
         />
       ) : null}
-      {payload.kind === 'file' && review.enabled ? (
+      {payload.kind !== 'folder' && discussionEnabled ? (
         <ViewerSidebarLauncher
           controlsId="viewer-discussion-sidebar"
           discussion
@@ -524,29 +555,33 @@ export function ViewerPage() {
       ) : null}
       <main aria-busy={revisionLoading} className="viewer-main">
         {revisionLoading ? <ViewerRevisionLoadingState /> : null}
-        {payload.kind === 'file' ? (
-          review.enabled ? (
+        {payload.kind !== 'folder' ? (
+          discussionEnabled ? (
             <ViewerSidebarSplit
               content={
-                <FileArtifact
-                  key={payload.resolution.revision.revisionId}
-                  payload={payload}
-                  onOpenSidebar={() => setDiscussionVisibility(!discussionOpen)}
-                  review={{
-                    canCreateThread: review.writable,
-                    revisionId: payload.resolution.revision.revisionId,
-                    threads: review.threads,
-                    activeThreadId: review.activeThreadId,
-                    onCreateThread: review.createThread,
-                    onDeletePost: review.deletePost,
-                    onEditPost: review.editPost,
-                    focusLine: focusedLine,
-                    focusRequestId,
-                    onSelectThread: selectReviewThread,
-                    saving: review.saving,
-                  }}
-                  sidebarOpen={discussionOpen}
-                />
+                payload.kind === 'live' ? (
+                  <LazyLiveShareView payload={payload} />
+                ) : (
+                  <FileArtifact
+                    key={payload.resolution.revision.revisionId}
+                    payload={payload}
+                    onOpenSidebar={() => setDiscussionVisibility(!discussionOpen)}
+                    review={{
+                      canCreateThread: review.writable,
+                      revisionId: payload.resolution.revision.revisionId,
+                      threads: review.threads,
+                      activeThreadId: review.activeThreadId,
+                      onCreateThread: review.createThread,
+                      onDeletePost: review.deletePost,
+                      onEditPost: review.editPost,
+                      focusLine: focusedLine,
+                      focusRequestId,
+                      onSelectThread: selectReviewThread,
+                      saving: review.saving,
+                    }}
+                    sidebarOpen={discussionOpen}
+                  />
+                )
               }
               sidebarOpen={discussionOpen}
               sidebar={
@@ -579,6 +614,8 @@ export function ViewerPage() {
                 />
               }
             />
+          ) : payload.kind === 'live' ? (
+            <LazyLiveShareView payload={payload} />
           ) : (
             <FileArtifact key={payload.resolution.revision.revisionId} payload={payload} />
           )

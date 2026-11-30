@@ -1,7 +1,7 @@
 import type {
+  DashboardCredentialAction,
   PUBLISH_OPERATION,
   PublisherMetadata,
-  READ_REVISION_OPERATION,
   RESTORE_OPERATION,
 } from '@shelf/contracts';
 
@@ -9,7 +9,7 @@ export interface AuthorizationRequest {
   installationId: string;
   workspaceId: string;
   actorId: string;
-  action: typeof PUBLISH_OPERATION | typeof READ_REVISION_OPERATION;
+  action: DashboardCredentialAction;
 }
 
 export interface Authorizer {
@@ -41,6 +41,8 @@ export interface ContentStore {
     staged: StagedContent,
     descriptor: { contentHash: string; byteCount: number },
   ): Promise<SealedContent>;
+  /** Remove an object known to be unreferenced after its owning write was abandoned. */
+  deleteSealed?(contentId: string): Promise<void>;
 }
 
 export interface ContentByteRange {
@@ -127,7 +129,7 @@ export interface ArtifactIdentity {
   installationId: string;
   workspaceId: string;
   artifactId: string;
-  kind?: 'file' | 'folder';
+  kind?: 'file' | 'folder' | 'live';
 }
 
 export interface ArtifactIdentityRepository {

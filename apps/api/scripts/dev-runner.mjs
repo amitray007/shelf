@@ -85,14 +85,16 @@ function stop(signal, exitCode) {
   }
 }
 
+function onChildExit(code, signal) {
+  if (!stopping) {
+    const expectedSignal = signal === 'SIGINT' || signal === 'SIGTERM';
+    stop('SIGTERM', expectedSignal ? 0 : (code ?? 1));
+  }
+}
+
 for (const child of children) {
   child.once('error', () => stop('SIGTERM', 1));
-  child.once('exit', (code, signal) => {
-    if (!stopping) {
-      const expectedSignal = signal === 'SIGINT' || signal === 'SIGTERM';
-      stop('SIGTERM', expectedSignal ? 0 : (code ?? 1));
-    }
-  });
+  child.once('exit', onChildExit);
 }
 process.once('SIGINT', () => stop('SIGINT', 0));
 process.once('SIGTERM', () => stop('SIGTERM', 0));

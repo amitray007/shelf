@@ -7,17 +7,23 @@ import {
   type CommitFolderPublishInput,
   type CommitPublishInput,
   canonicalFolderManifest,
+  createLiveGroupingService,
+  type LiveSnapshotSource,
   type StoredPublish,
 } from '@shelf/core';
+import { initializeSheet, sheetCellId } from '@shelf/core/live/sheets';
 import {
   createPostgresDatabase,
+  createPostgresLiveRepositories,
   migratePostgresToLatest,
   PostgresRevisionRepository,
 } from '@shelf/postgres';
 import { LocalContentStorage } from '@shelf/storage';
 import { Pool } from 'pg';
 import { afterAll, beforeAll, describe, expect, it } from 'vitest';
+import * as Y from 'yjs';
 
+import { storeSlotPayload } from '../src/live/slots.js';
 import { runShelfAdmin } from '../src/operator/cli.js';
 
 const adminConnectionString = process.env.SHELF_TEST_POSTGRES_URL;
@@ -41,13 +47,25 @@ beforeAll(async () => {
   const admin = new Pool({ connectionString: adminConnectionString });
   try {
     await admin.query(`CREATE DATABASE ${sourceName}`);
-    await admin.query(`CREATE DATABASE ${restoreName}`);
   } finally {
     await admin.end();
   }
   const source = createPostgresDatabase({ connectionString: sourceUrl });
-  await migratePostgresToLatest(source);
-  await source.destroy();
+  try {
+    await migratePostgresToLatest(source);
+  } finally {
+    await source.destroy();
+  }
+});
+
+beforeAll(async () => {
+  if (adminConnectionString === undefined) return;
+  const admin = new Pool({ connectionString: adminConnectionString });
+  try {
+    await admin.query(`CREATE DATABASE ${restoreName}`);
+  } finally {
+    await admin.end();
+  }
 });
 
 afterAll(async () => {
@@ -56,11 +74,21 @@ afterAll(async () => {
   const admin = new Pool({ connectionString: adminConnectionString });
   try {
     await admin.query(`DROP DATABASE IF EXISTS ${sourceName} WITH (FORCE)`);
-    await admin.query(`DROP DATABASE IF EXISTS ${restoreName} WITH (FORCE)`);
   } finally {
     await admin.end();
   }
 });
+
+// The restored database drop waits for a PostgreSQL checkpoint (12 s in the slow run).
+afterAll(async () => {
+  if (adminConnectionString === undefined) return;
+  const admin = new Pool({ connectionString: adminConnectionString });
+  try {
+    await admin.query(`DROP DATABASE IF EXISTS ${restoreName} WITH (FORCE)`);
+  } finally {
+    await admin.end();
+  }
+}, 30_000);
 
 const describePostgres = adminConnectionString === undefined ? describe.skip : describe;
 
@@ -127,7 +155,89 @@ describePostgres('offline Local File backup and restore', () => {
       entries: folderEntries,
     };
     await sourceRepository.commitFolderPublish(folderPublish);
+    const live = createPostgresLiveRepositories(sourceDatabase);
+    const key = { artifactId: 'trashed-live', epoch: 1 };
+    const liveFixtures = new Pool({ connectionString: sourceUrl });
+    await liveFixtures.query(
+      `insert into shelf_artifacts (artifact_id, kind, name, workspace_id, installation_id)
+       values ($1, 'live', 'Trashed draft', 'workspace-main', 'installation-main')`,
+      [key.artifactId],
+    );
+    await live.initialize({
+      ...key,
+      liveType: 'doc',
+      editMode: 'open',
+      engineVersion: 'test',
+      state: Buffer.from('initial'),
+    });
+    const grouping = createLiveGroupingService({
+      repositories: live,
+      sealer: {
+        async seal() {
+          throw new Error('Unexpected seal');
+        },
+      },
+      now: () => new Date(),
+      schedule: () => () => undefined,
+      onError: (error) => {
+        throw error;
+      },
+    });
+    await live.transaction(key.artifactId, async (transaction) => {
+      const update = {
+        ...key,
+        actorId: 'actor-agent',
+        at: new Date(),
+        update: Buffer.from('edit'),
+      };
+      const sequence = await transaction.append(update);
+      await grouping.recordUpdate(transaction, { ...update, sequence });
+    });
+    await liveFixtures.query(
+      `insert into shelf_actors (actor_id, installation_id, actor_kind, actor_name, created_at)
+       values ('actor-agent', 'installation-main', 'service', 'Backup actor', transaction_timestamp())`,
+    );
+    await liveFixtures.query(
+      `update shelf_artifacts set deleted_at = transaction_timestamp(),
+       recoverable_until = transaction_timestamp() + interval '720 hours',
+       deleted_by_actor_id = 'actor-agent', deleted_share_count = 0, deletion_reason = 'manual',
+       auto_trash_at = null where artifact_id = $1`,
+      [key.artifactId],
+    );
+    await liveFixtures.end();
     await sourceDatabase.destroy();
+
+    const sourceEnvironment = environment(sourceUrl, sourceContentRoot);
+    const backupArgs = [
+      'backup',
+      'create',
+      '--output',
+      backupDirectory,
+      '--confirm-offline',
+      'installation-main',
+    ];
+    const openGroup = await command(sourceEnvironment, backupArgs);
+    expect(openGroup.code).toBe(1);
+    expect(openGroup.stdout).toBe('');
+    expect(JSON.parse(openGroup.stderr)).toMatchObject({ error: { code: 'ADMIN_FAILED' } });
+    const sealedLive = await command(
+      sourceEnvironment,
+      ['live', 'seal-all', '--confirm-offline', 'installation-main'],
+      {
+        async snapshot({ tail }) {
+          expect(tail).toHaveLength(1);
+          return {
+            state: Buffer.from('sealed edit'),
+            content: Buffer.from('{"text":"sealed edit"}'),
+            assets: [],
+            slots: [],
+          };
+        },
+      },
+    );
+    expect(sealedLive.code, sealedLive.stderr).toBe(0);
+    const [liveRevisionId] = JSON.parse(sealedLive.stdout).revisionIds;
+    expect(liveRevisionId).toMatch(/^rev_/u);
 
     const created = await command(environment(sourceUrl, sourceContentRoot), [
       'backup',
@@ -137,11 +247,11 @@ describePostgres('offline Local File backup and restore', () => {
       '--confirm-offline',
       'installation-main',
     ]);
-    expect(created.code).toBe(0);
+    expect(created.code, created.stderr).toBe(0);
     expect(JSON.parse(created.stdout)).toMatchObject({
       status: 'created',
       backupId: 'backup-one',
-      referencedContent: 3,
+      referencedContent: 7,
     });
 
     const blockedTarget = new Pool({ connectionString: restoreUrl });
@@ -186,11 +296,11 @@ describePostgres('offline Local File backup and restore', () => {
       '--confirm-offline',
       'installation-main',
     ]);
-    expect(restored.code).toBe(0);
+    expect(restored.code, restored.stderr).toBe(0);
     expect(JSON.parse(restored.stdout)).toMatchObject({
       status: 'restored',
       backupId: 'backup-one',
-      referencedContent: 3,
+      referencedContent: 7,
     });
 
     const restoredDatabase = createPostgresDatabase({ connectionString: restoreUrl });
@@ -213,8 +323,137 @@ describePostgres('offline Local File backup and restore', () => {
         limit: 10,
       }),
     ).resolves.toEqual({ items: folderEntries });
+    const restoredLive = createPostgresLiveRepositories(restoredDatabase);
+    expect(await restoredLive.getOpenGroup(key.artifactId)).toBeUndefined();
+    const restoredSnapshot = await restoredLive.readLiveSnapshot(key.artifactId, liveRevisionId);
+    const state = restoredSnapshot?.entries.find(({ path }) => path === 'state.bin');
+    if (state?.kind !== 'file') throw new Error('Missing restored live state');
+    await expect(collect(await restoredStorage.read(state.content, {}))).resolves.toBe(
+      'sealed edit',
+    );
+    await expect(
+      restoredLive.transaction(key.artifactId, async () => undefined),
+    ).rejects.toMatchObject({
+      code: 'ARTIFACT_NOT_FOUND',
+    });
     await restoredDatabase.destroy();
   });
+
+  it('backs up one large slot payload shared by 80 sheet bindings with --seal-all', async () => {
+    const sourceDatabase = createPostgresDatabase({ connectionString: sourceUrl });
+    const live = createPostgresLiveRepositories(sourceDatabase);
+    const contentRoot = join(root, 'source-content');
+    const storage = new LocalContentStorage({ root: contentRoot });
+    const key = { artifactId: 'repeated-sheet-bindings', epoch: 1 };
+    const actorId = 'actor-agent';
+    const doc = new Y.Doc();
+    try {
+      await sourceDatabase
+        .insertInto('shelf_artifacts')
+        .values({
+          artifact_id: key.artifactId,
+          installation_id: 'installation-main',
+          workspace_id: 'workspace-main',
+          kind: 'live',
+          name: 'Repeated sheet bindings',
+        })
+        .execute();
+      const model = initializeSheet(doc, 80, 1);
+      await live.initialize({
+        ...key,
+        editMode: 'open',
+        liveType: 'sheet',
+        engineVersion: '1',
+        state: Y.encodeStateAsUpdate(doc),
+      });
+      const before = Y.encodeStateVector(doc);
+      const slot = { ...key, slotName: 'orders' };
+      await live.declareSlot({ ...slot, mode: 'replace', schema: { type: 'object' } });
+      const rows = [{ amount: 'x'.repeat(8 * 1024 * 1024) }];
+      const payload = await storeSlotPayload(storage, rows, new AbortController().signal);
+      await live.pushSlotVersion({
+        ...slot,
+        actorId,
+        payload,
+        rowCount: 1,
+        idempotencyKey: 'large-orders',
+        requestHash: 'orders',
+      });
+      const column = model.columns.get(0);
+      for (const row of model.rows.toArray()) {
+        const id = sheetCellId(row, column);
+        model.bindings.set(id, {
+          slot: slot.slotName,
+          rows: [row],
+          columns: [column],
+          fields: ['amount'],
+        });
+      }
+      await live.transaction(key.artifactId, async (tx) => {
+        const at = new Date();
+        const groupId = 'repeated-bindings-group';
+        const sequence = await tx.append({
+          ...key,
+          actorId,
+          update: Y.encodeStateAsUpdate(doc, before),
+        });
+        await tx.openGroup({ ...key, groupId, openedAt: at });
+        await tx.recordStep({
+          ...key,
+          groupId,
+          actorId,
+          stepId: 'bind-amount',
+          startedAt: at,
+          endedAt: at,
+          firstSequence: sequence,
+        });
+        await tx.extendGroup({ ...key, groupId, throughSequence: sequence, lastEditAt: at });
+      });
+      const backup = await command(environment(sourceUrl, contentRoot), [
+        'backup',
+        'create',
+        '--output',
+        join(root, 'sheet-backup'),
+        '--confirm-offline',
+        'installation-main',
+        '--seal-all',
+      ]);
+      expect(backup.code, backup.stderr).toBe(0);
+      expect(JSON.parse(backup.stdout)).toMatchObject({
+        status: 'created',
+        backupId: 'sheet-backup',
+      });
+      const artifact = await sourceDatabase
+        .selectFrom('shelf_artifacts')
+        .select('latest_revision_id')
+        .where('artifact_id', '=', key.artifactId)
+        .executeTakeFirstOrThrow();
+      const snapshot = await live.readLiveSnapshot(
+        key.artifactId,
+        artifact.latest_revision_id ?? '',
+      );
+      const content = snapshot?.entries.find(({ path }) => path === 'content.json');
+      if (content?.kind !== 'file') throw new Error('Missing sealed sheet content.');
+      expect(content.content.byteCount).toBeLessThan(32 * 1024);
+      const exported = JSON.parse(await collect(await storage.read(content.content, {})));
+      expect(exported).toMatchObject({ bindingValues: 'slots', cells: [] });
+      expect(exported.bindings).toHaveLength(80);
+      if ('inlineRows' in payload) throw new Error('Expected an external slot payload.');
+      expect(
+        snapshot?.entries.filter(({ kind, path }) => kind === 'file' && path.startsWith('slots/')),
+      ).toMatchObject([
+        {
+          kind: 'file',
+          path: 'slots/orders.json',
+          mediaType: 'application/json',
+          content: { byteCount: payload.byteCount, contentHash: payload.contentHash },
+        },
+      ]);
+    } finally {
+      doc.destroy();
+      await sourceDatabase.destroy();
+    }
+  }, 20_000);
 });
 
 function environment(databaseUrlValue: string, contentRoot: string) {
@@ -226,11 +465,16 @@ function environment(databaseUrlValue: string, contentRoot: string) {
   };
 }
 
-async function command(environmentValue: Record<string, string>, args: string[]) {
+async function command(
+  environmentValue: Record<string, string>,
+  args: string[],
+  liveSnapshotSource?: LiveSnapshotSource,
+) {
   const stdout: string[] = [];
   const stderr: string[] = [];
   const code = await runShelfAdmin(['node', 'shelf-admin', ...args], {
     env: environmentValue,
+    ...(liveSnapshotSource === undefined ? {} : { liveSnapshotSource }),
     stdout: (chunk) => stdout.push(chunk),
     stderr: (chunk) => stderr.push(chunk),
     async readStdin() {

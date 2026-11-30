@@ -7,6 +7,7 @@ import { basename, dirname, isAbsolute, relative, resolve, sep } from 'node:path
 import type {
   ContentInventory,
   ContentReader,
+  LiveGroupRepository,
   ReferencedContent,
   ReferencedContentInventory,
 } from '@shelf/core';
@@ -207,6 +208,7 @@ function parseBackupManifest(value: unknown): ShelfBackupBundleManifest {
   const manifest = requireRecord(value, 'manifest');
   requireLiteral(manifest.apiVersion, 'shelf.backup/v1', 'API version');
   if (typeof manifest.installationId !== 'string') {
+    // oxlint-disable-next-line unicorn/prefer-type-error -- Keep the existing Error class at this boundary.
     throw new Error('The backup installation ID is invalid.');
   }
   if (
@@ -223,10 +225,11 @@ function parseBackupManifest(value: unknown): ShelfBackupBundleManifest {
     'writer consistency declaration',
   );
   if (!Array.isArray(manifest.referencedContent)) {
+    // oxlint-disable-next-line unicorn/prefer-type-error -- Keep the existing Error class at this boundary.
     throw new Error('The backup referenced-content manifest is invalid.');
   }
-  const referencedContent = manifest.referencedContent.map((value) => {
-    const reference = requireRecord(value, 'content reference');
+  const referencedContent = manifest.referencedContent.map((referenceValue) => {
+    const reference = requireRecord(referenceValue, 'content reference');
     if (
       typeof reference.contentId !== 'string' ||
       !/^cnt_[a-f0-9]{32}$/u.test(reference.contentId) ||
@@ -303,10 +306,11 @@ export async function createVerifiedBackupManifest(options: {
     for await (const chunk of source) {
       hash.update(chunk);
       byteCount += chunk.byteLength;
+      // oxlint-disable-next-line unicorn/prefer-type-error -- Keep the existing Error class at this boundary.
       if (!Number.isSafeInteger(byteCount)) throw new Error('Backup content is too large.');
     }
-    const contentHash = `sha256:${hash.digest('hex')}`;
-    if (byteCount !== reference.byteCount || contentHash !== reference.contentHash) {
+    const computedContentHash = `sha256:${hash.digest('hex')}`;
+    if (byteCount !== reference.byteCount || computedContentHash !== reference.contentHash) {
       throw new Error('Referenced content failed backup verification.');
     }
   }
@@ -330,6 +334,8 @@ export async function createLocalBackup(options: {
   content: ContentReader;
   inventory: ContentInventory;
   now?: () => Date;
+  liveGroups: Pick<LiveGroupRepository, 'listOpenGroups'>;
+  assertLease?: () => void;
 }): Promise<{
   apiVersion: 'v1';
   status: 'created';
@@ -364,6 +370,15 @@ export async function createLocalBackup(options: {
     options.environment,
   );
   await assertExclusiveInstallation(options.installations, installationId);
+  async function assertLiveGroupsSealed(): Promise<void> {
+    const groups = await options.liveGroups.listOpenGroups(installationId, {
+      includeTrashed: true,
+    });
+    if (groups.length > 0) {
+      throw new Error('Stop live admissions, drain writes, and run backup create with --seal-all.');
+    }
+  }
+  await assertLiveGroupsSealed();
   const snapshot = await createVerifiedBackupManifest({
     installationId,
     createdAt: options.now?.() ?? new Date(),
@@ -398,6 +413,7 @@ export async function createLocalBackup(options: {
       inventory: options.inventory,
     });
     await assertExclusiveInstallation(options.installations, installationId);
+    await assertLiveGroupsSealed();
     if (JSON.stringify(after.referencedContent) !== JSON.stringify(snapshot.referencedContent)) {
       throw new Error('Shelf metadata changed during backup.');
     }
@@ -416,7 +432,9 @@ export async function createLocalBackup(options: {
         },
       },
     };
+    options.assertLease?.();
     await writeManifest(resolve(outputDirectory, 'manifest.json'), manifest);
+    options.assertLease?.();
     return {
       apiVersion: 'v1',
       status: 'created',

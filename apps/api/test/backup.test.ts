@@ -165,6 +165,7 @@ describe('backup manifest', () => {
 
     await expect(
       createLocalBackup({
+        liveGroups: { listOpenGroups: async () => [] },
         environment: {
           DATABASE_URL: 'postgresql:///unused',
           SHELF_INSTALLATION_ID: 'installation-main',
@@ -204,6 +205,7 @@ describe('backup manifest', () => {
 
     await expect(
       createLocalBackup({
+        liveGroups: { listOpenGroups: async () => [] },
         environment: {
           DATABASE_URL: 'postgresql:///unused',
           SHELF_INSTALLATION_ID: 'installation-main',
@@ -246,6 +248,7 @@ describe('backup manifest', () => {
 
     await expect(
       createLocalBackup({
+        liveGroups: { listOpenGroups: async () => [] },
         environment: {
           DATABASE_URL: 'postgresql:///unused',
           SHELF_INSTALLATION_ID: 'installation-main',
@@ -284,6 +287,7 @@ describe('backup manifest', () => {
 
     await expect(
       createLocalBackup({
+        liveGroups: { listOpenGroups: async () => [] },
         environment: {
           DATABASE_URL: 'postgresql:///unused',
           SHELF_INSTALLATION_ID: 'installation-main',
@@ -312,6 +316,59 @@ describe('backup manifest', () => {
     await expect(readdir(contentRoot)).resolves.toEqual([]);
   });
 
+  it('requires live groups to be sealed before starting the offline dump', async () => {
+    const root = await mkdtemp(join(tmpdir(), 'shelf-backup-unsealed-'));
+    roots.push(root);
+    const contentRoot = join(root, 'content');
+    await mkdir(contentRoot);
+    const at = new Date('2026-08-17T13:00:00.000Z');
+    await expect(
+      createLocalBackup({
+        environment: {
+          DATABASE_URL: 'postgresql:///shelf_source',
+          SHELF_INSTALLATION_ID: 'installation-main',
+          SHELF_STORAGE_DRIVER: 'local',
+          SHELF_STORAGE_LOCAL_ROOT: contentRoot,
+        },
+        outputDirectory: join(root, 'backup'),
+        offlineConfirmation: 'installation-main',
+        installations,
+        liveGroups: {
+          async listOpenGroups(installationId, options) {
+            expect(installationId).toBe('installation-main');
+            expect(options).toEqual({ includeTrashed: true });
+            return [
+              {
+                artifactId: 'live-artifact',
+                groupId: 'open-group',
+                epoch: 1,
+                openedAt: at,
+                lastEditAt: at,
+                sealedAt: null,
+                sealedRevisionId: null,
+              },
+            ];
+          },
+        },
+        references: {
+          async listReferencedContent() {
+            throw new Error('Unexpected inventory read');
+          },
+        },
+        content: {
+          async read() {
+            throw new Error('Unexpected object read');
+          },
+        },
+        inventory: emptyInventory,
+        async runCommand() {
+          throw new Error('Unexpected dump');
+        },
+      }),
+    ).rejects.toThrow('run backup create with --seal-all');
+    await expect(readdir(root)).resolves.toEqual(['content']);
+  });
+
   it('creates a checksummed offline bundle without putting the database URL on argv', async () => {
     const root = await mkdtemp(join(tmpdir(), 'shelf-backup-test-'));
     roots.push(root);
@@ -321,6 +378,7 @@ describe('backup manifest', () => {
     const commands: Array<{ command: string; args: string[] }> = [];
 
     const result = await createLocalBackup({
+      liveGroups: { listOpenGroups: async () => [] },
       environment: {
         DATABASE_URL: 'postgresql://backup_user:secret-canary@localhost/shelf_test',
         SHELF_INSTALLATION_ID: 'installation-main',
@@ -509,6 +567,7 @@ describe('backup manifest', () => {
       },
     };
     await createLocalBackup({
+      liveGroups: { listOpenGroups: async () => [] },
       environment: {
         DATABASE_URL: 'postgresql:///shelf_source',
         SHELF_INSTALLATION_ID: 'installation-main',
@@ -572,6 +631,7 @@ describe('backup manifest', () => {
       },
     };
     await createLocalBackup({
+      liveGroups: { listOpenGroups: async () => [] },
       environment: {
         DATABASE_URL: 'postgresql:///shelf_source',
         SHELF_INSTALLATION_ID: 'installation-main',

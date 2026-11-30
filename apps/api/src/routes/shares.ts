@@ -14,9 +14,11 @@ import {
 } from '@shelf/contracts';
 import {
   createArtifactLifecycleService,
+  type LiveArtifactLifecycleHooks,
   createProtectedSessionEstablishmentService,
   createShareAccessService,
   createShareResolutionService,
+  type LiveRepositories,
   ShareNotFoundError,
 } from '@shelf/core';
 import { allowTransferCompression } from '@shelf/renderer';
@@ -26,6 +28,9 @@ import { Type } from 'typebox';
 import type { ShelfAppDependencies } from '../app.js';
 import { authenticate } from '../authenticate.js';
 import { contentDisposition, deliverContent } from '../content-delivery.js';
+import { liveExportSender } from '../live/export-route.js';
+import { liveVisitorReadLimiter } from '../live/visitor-limits.js';
+import { liveRevocationsFor } from '../live/revocations.js';
 import { requestCancellationSignal } from '../request-cancellation.js';
 import type { ShareDocumentReader } from '../share-documents.js';
 import { createAuthenticatedShareLifecycle } from '../share-lifecycle.js';
@@ -90,7 +95,7 @@ const HttpShareCreateBodySchema = Type.Unsafe<ShareCreateInput>({
       allOf: [
         {
           if: { properties: { mode: { const: 'pinned' } }, required: ['mode'] },
-          // biome-ignore lint/suspicious/noThenProperty: JSON Schema conditionals use then.
+          // oxlint-disable-next-line unicorn/no-thenable -- JSON Schema conditionals use the keyword then. This schema is never awaited.
           then: { required: ['revisionId'] },
           else: { not: { required: ['revisionId'] } },
         },
@@ -238,7 +243,7 @@ const PublicPreviewRangeErrorResponseSchema = {
 function encodedFileName(value: string): string {
   return encodeURIComponent(value).replace(
     /['()*]/gu,
-    (character) => `%${character.charCodeAt(0).toString(16).toUpperCase()}`,
+    (character) => `%${(character.codePointAt(0) ?? 0).toString(16).toUpperCase()}`,
   );
 }
 
@@ -255,7 +260,7 @@ function attachmentDisposition(originalFileName: string, revisionId: string): st
   if (unicodeName === '' || unicodeName === '.' || unicodeName === '..') {
     unicodeName = `share-${revisionId}.bin`;
   }
-  let asciiName = unicodeName.replace(/[^\x20-\x7e]/gu, '_').replace(/["\\;]/gu, '_');
+  let asciiName = unicodeName.replace(/[^\u0020-\u007E]/gu, '_').replace(/["\\;]/gu, '_');
   if (asciiName === '' || asciiName === '.' || asciiName === '..') {
     asciiName = `share-${revisionId}.bin`;
   }
@@ -306,7 +311,7 @@ function viewerSessionCookie(
   ].join('; ');
 }
 
-function readViewerSessionCookie(
+export function readViewerSessionCookie(
   request: { headers: { cookie?: string | undefined } },
   shareId: string,
 ): string | undefined {
@@ -327,6 +332,8 @@ function readViewerSessionCookie(
 export async function registerShareRoutes(
   app: FastifyInstance,
   dependencies: ShelfAppDependencies,
+  liveLifecycle?: LiveArtifactLifecycleHooks,
+  liveRepositories?: LiveRepositories,
 ): Promise<ShareDocumentReader> {
   app.addContentTypeParser(
     'application/x-www-form-urlencoded',
@@ -354,6 +361,7 @@ export async function registerShareRoutes(
     authorizer: dependencies.authorizer,
     artifacts: dependencies.revisionRepository,
     deletions: dependencies.artifactDeletionRepository,
+    ...(liveLifecycle === undefined ? {} : { liveLifecycle }),
     ...(dependencies.artifactClock === undefined ? {} : { clock: dependencies.artifactClock }),
   });
   const resolution = createShareResolutionService({
@@ -444,6 +452,47 @@ export async function registerShareRoutes(
     const token = readViewerSessionCookie(request, shareId);
     if (token === undefined) throw new ShareNotFoundError();
     return protectedAuthority(shareId, token);
+  }
+
+  if (liveRepositories !== undefined) {
+    const sendExport = liveExportSender(app);
+    const limitVisitor = liveVisitorReadLimiter(app, clock);
+    for (const route of ['/shares/:shareId', '/links/:publicCode']) {
+      app.get<{
+        Params: { shareId?: string; publicCode?: string };
+        Querystring: { revisionId?: string };
+      }>(
+        `/api/v1/public${route}/live/export`,
+        { schema: { hide: true, querystring: RevisionSelectionQuerySchema } },
+        async (request, reply) => {
+          if (!limitVisitor(request, reply)) return reply;
+          const { shareId, publicCode } = request.params;
+          const authority =
+            shareId === undefined
+              ? { type: 'public' as const, publicCode: publicCode ?? '' }
+              : protectedCookieAuthority(request, shareId);
+          const { revisionId } = request.query;
+          const signal = requestCancellationSignal(request, reply);
+          const resolved = await resolution({
+            authority,
+            ...(revisionId === undefined ? {} : { revisionId }),
+            signal,
+          });
+          if (resolved.artifact.kind !== 'folder' || resolved.artifact.liveType !== 'slides')
+            throw new ShareNotFoundError();
+          return sendExport(reply, liveRepositories, dependencies, {
+            artifactId: resolved.artifact.artifactId,
+            format: 'html',
+            share: true,
+            revisionId:
+              revisionId !== undefined || resolved.target.mode === 'pinned'
+                ? resolved.revision.revisionId
+                : undefined,
+            signal,
+          });
+        },
+      );
+    }
   }
 
   function issueAuthority(authorization: {
@@ -662,13 +711,15 @@ export async function registerShareRoutes(
     async (request, reply) => {
       const identity = await authenticate(request, dependencies.authenticator);
       const params = request.params as { workspaceId: string; shareId: string };
-      return lifecycle.revokeShare({
+      const result = await lifecycle.revokeShare({
         installationId: identity.installationId,
         workspaceId: params.workspaceId,
         actorId: identity.actorId,
         shareId: params.shareId,
         signal: requestCancellationSignal(request, reply),
       });
+      liveRevocationsFor(app).publish({ kind: 'share', id: params.shareId });
+      return result;
     },
   );
 

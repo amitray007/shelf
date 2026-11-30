@@ -5,6 +5,7 @@ import {
   type ArtifactRevision,
   type ArtifactRevisionPage,
   type PublisherMetadata,
+  type LiveType,
   READ_REVISION_OPERATION,
 } from '@shelf/contracts';
 
@@ -38,7 +39,14 @@ export interface StoredFolderArtifactRevision extends StoredArtifactRevisionComm
   fileCount: number;
 }
 
-export type StoredArtifactRevision = StoredFileArtifactRevision | StoredFolderArtifactRevision;
+interface StoredLiveArtifactRevision extends Omit<StoredFolderArtifactRevision, 'kind'> {
+  kind: 'live';
+}
+
+export type StoredArtifactRevision =
+  | StoredFileArtifactRevision
+  | StoredFolderArtifactRevision
+  | StoredLiveArtifactRevision;
 export type ArtifactRevisionOrder = 'newest' | 'oldest';
 export type ArtifactSort = 'created' | 'updated';
 export type ArtifactSortOrder = 'asc' | 'desc';
@@ -47,7 +55,8 @@ export interface StoredArtifact {
   installationId: string;
   workspaceId: string;
   artifactId: string;
-  kind?: 'file' | 'folder';
+  kind?: 'file' | 'folder' | 'live';
+  liveType?: LiveType;
   name: string;
   createdAt: string;
   updatedAt: string;
@@ -124,7 +133,8 @@ function artifactCursor(
 ) {
   if (value === undefined) return undefined;
   const cursor = decodeCursor(value, 'artifacts');
-  const timestamp = typeof cursor.timestamp === 'string' ? Date.parse(cursor.timestamp) : NaN;
+  const timestamp =
+    typeof cursor.timestamp === 'string' ? Date.parse(cursor.timestamp) : Number.NaN;
   if (
     cursor.sort !== sort ||
     cursor.order !== order ||
@@ -188,6 +198,14 @@ export function storedRevisionToArtifactRevision(stored: StoredArtifactRevision)
           classification: 'direct-publish' as const,
           observed: { ...stored.provenance.observed },
         };
+  if (stored.kind === 'live') {
+    return {
+      ...stored,
+      provenance,
+      publisherMetadata: { ...stored.publisherMetadata },
+      paths: { revision: `/api/v1/revisions/${stored.revisionId}` },
+    };
+  }
   if (stored.kind === 'folder') {
     return {
       ...stored,
@@ -219,6 +237,7 @@ export function storedArtifactToArtifact(stored: StoredArtifact): Artifact {
     workspaceId: stored.workspaceId,
     artifactId: stored.artifactId,
     kind: stored.kind ?? stored.latestRevision.kind ?? 'file',
+    ...(stored.liveType === undefined ? {} : { liveType: stored.liveType }),
     name: stored.name,
     createdAt: stored.createdAt,
     updatedAt: stored.updatedAt,

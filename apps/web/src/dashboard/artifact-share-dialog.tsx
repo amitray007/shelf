@@ -22,6 +22,7 @@ const dateTimeFormatter = new Intl.DateTimeFormat(undefined, {
 
 export function ArtifactShareDialog({
   artifact,
+  // oxlint-disable-next-line react/no-object-type-as-default-prop -- Keep the current per-render fallback and its identity.
   revisions = [artifact.latestRevision],
   open,
   onOpenChange,
@@ -44,7 +45,6 @@ export function ArtifactShareDialog({
     {},
   );
 
-  // biome-ignore lint/correctness/useExhaustiveDependencies: retry is an explicit reload trigger.
   useEffect(() => {
     if (!open || creating) return;
     const controller = new AbortController();
@@ -57,6 +57,8 @@ export function ArtifactShareDialog({
     void ensureArtifactDefaultShares(artifact.workspaceId, artifact.artifactId, controller.signal)
       .then((defaults) => {
         if (!controller.signal.aborted) setShares(defaults);
+
+        return undefined;
       })
       .catch((caught: unknown) => {
         if (controller.signal.aborted) return;
@@ -92,6 +94,7 @@ export function ArtifactShareDialog({
       setPolicyErrors((current) => ({
         ...current,
         [share.accessType]:
+          // oxlint-disable-next-line react/invariant -- Keep the error mapping for each share access type. The compiler misclassifies the caught value.
           caught instanceof DashboardApiError
             ? caught.message
             : 'Comments policy could not be updated.',

@@ -30,6 +30,7 @@ export function DeleteArtifactDialog({
       onDeleted(artifact, result);
     } catch (caught) {
       setError(caught instanceof DashboardApiError ? caught.message : 'Artifact deletion failed.');
+      // oxlint-disable-next-line react/todo -- React Compiler skips functions with a finally clause.
     } finally {
       setBusy(false);
     }

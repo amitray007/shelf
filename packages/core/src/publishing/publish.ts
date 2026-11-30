@@ -302,9 +302,10 @@ export function createPublishService(dependencies: PublishServiceDependencies) {
 
     let staged: StagedContent;
     try {
-      staged = await dependencies.contentStore.stage(hashingContent, {
-        ...(request.signal === undefined ? {} : { signal: request.signal }),
-      });
+      staged = await dependencies.contentStore.stage(
+        hashingContent,
+        request.signal === undefined ? {} : { signal: request.signal },
+      );
     } catch (error) {
       if (request.signal?.aborted === true) throw new PublishCancelledError(error);
       throw boundaryFailure('CONTENT_UNAVAILABLE', 'Content staging failed.', error);

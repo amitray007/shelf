@@ -575,8 +575,12 @@ describe('folder sessions', () => {
   function get(
     app: RendererApp,
     url: string,
-    headers: Record<string, string> = { 'sec-fetch-dest': 'script', origin: 'null' },
+    providedHeaders: Record<string, string> | undefined = undefined,
   ) {
+    const headers =
+      providedHeaders === undefined
+        ? { 'sec-fetch-dest': 'script', origin: 'null' }
+        : providedHeaders;
     return app.inject({ method: 'GET', url, headers: { host, ...headers } });
   }
 
@@ -823,7 +827,9 @@ describe('folder sessions', () => {
             async read() {
               return (async function* slowContent() {
                 for (const chunk of chunks) {
-                  await new Promise((resolve) => setTimeout(resolve, 40));
+                  await new Promise((resolve) => {
+                    setTimeout(resolve, 40);
+                  });
                   yield Buffer.from(chunk);
                 }
               })();

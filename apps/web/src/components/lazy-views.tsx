@@ -14,6 +14,10 @@ export const LazyMarkdownProperties = lazyModule(
   async () => (await import('./markdown-view.js')).MarkdownProperties,
   null,
 );
+export const LazyLiveShareView = lazyModule(
+  async () => (await import('../live/share-view.js')).LiveShareView,
+  <FileLoadingState />,
+);
 
 // The folder browser stays on React.lazy until its preview frame startup is
 // proven race-free without the Suspense retry delay.

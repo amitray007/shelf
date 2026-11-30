@@ -189,6 +189,7 @@ export function ShareDialog({
       void revalidator.revalidate();
     } catch (caught) {
       failCreate(caught instanceof DashboardApiError ? caught.message : 'Share creation failed.');
+      // oxlint-disable-next-line react/todo -- React Compiler skips functions with a finally clause.
     } finally {
       busyRef.current = false;
       setBusy(false);
@@ -359,7 +360,7 @@ export function ShareDialog({
                   </Select>
                   {expiryChoice === 'custom' ? (
                     <Input
-                      label={`Custom expiry (${Intl.DateTimeFormat().resolvedOptions().timeZone})`}
+                      label={`Custom expiry (${new Intl.DateTimeFormat().resolvedOptions().timeZone})`}
                       onChange={(event) => setCustomExpiresAt(event.currentTarget.value)}
                       required
                       type="datetime-local"

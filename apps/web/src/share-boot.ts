@@ -141,7 +141,7 @@ async function openShare(
 type ShareOpen = Awaited<ReturnType<typeof openShare>>;
 let boot: { key: string; promise: Promise<ShareOpen>; controller: AbortController } | undefined;
 function bootKey(url: URL): string {
-  return `${url.pathname.replace(/\/$/, '')}?${url.searchParams.get('revision') ?? ''}`;
+  return `${url.pathname.replace(/\/$/, '')}?${url.searchParams.get('revision') ?? ''}&sealed=${url.searchParams.get('sealed') ?? ''}`;
 }
 
 /** One navigation owns this work; never cache authority across route loads. */

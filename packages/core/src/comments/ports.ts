@@ -10,10 +10,10 @@ import type { CommentThreadCursor, CommentThreadListScope } from './pagination.j
 
 export type { CommentSummary, CommentThreadPage } from '@shelf/contracts';
 
-export type StoredCommentThreadPage = {
+export interface StoredCommentThreadPage {
   readonly items: StoredCommentThread[];
   readonly nextCursor: string | null;
-};
+}
 
 export interface StoredCommentVisitor {
   installationId: string;

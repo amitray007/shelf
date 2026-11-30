@@ -1,0 +1,49 @@
+<!doctype html>
+<html lang="en">
+<meta charset="utf-8">
+<title>Board presence test</title>
+<p id="connection">Connecting</p>
+<p id="presence" role="status"></p>
+<svg width="320" height="240"><text id="cursor" hidden></text></svg>
+<script>
+  window.joinBoard = (proof, schema) => {
+    const ws = new WebSocket(new URL('/api/v1/live/connect', location.href.replace(/^http/, 'ws')));
+    const connection = document.querySelector('#connection');
+    ws.addEventListener('close', ({ code }) => { connection.textContent = 'Closed ' + code; });
+    ws.addEventListener('error', () => { connection.textContent = 'WebSocket failed'; });
+    ws.addEventListener('open', () => {
+      connection.textContent = 'Authenticating';
+      ws.send(JSON.stringify({
+      type: 'connect', connectRequestId: 'browser', lastServerClock: -1, protocolVersion: 8, schema,
+      ...proof,
+      }));
+    });
+    const cursor = document.querySelector('#cursor');
+    const peers = new Map();
+    function renderDiff(diff) {
+      for (const [id, [op, value]] of Object.entries(diff ?? {})) {
+        if (!id.startsWith('instance_presence:')) continue;
+        if (op === 'put' && value.meta?.kind === 'agent') peers.set(id, value);
+        if (op === 'remove') peers.delete(id);
+      }
+      const agent = peers.values().next().value;
+      cursor.textContent = '';
+      if (!agent?.cursor) return;
+      const {x, y} = agent.cursor;
+      cursor.setAttribute('x', x);
+      cursor.setAttribute('y', y);
+      cursor.removeAttribute('hidden');
+      cursor.textContent = agent.userName + ' · ' + agent.chatMessage;
+      cursor.dataset.seen = [x, y, agent.userName, agent.chatMessage].join(',');
+    }
+    ws.addEventListener('message', async ({ data }) => {
+      const event = JSON.parse(typeof data === 'string' ? data : await data.text());
+      for (const message of event.type === 'data' ? event.data : [event]) renderDiff(message.diff);
+      if (event.type === 'connect') document.querySelector('#connection').textContent = 'Connected';
+      if (event.type === 'custom' && event.data.type === 'agentPresence') {
+        const { name, status, active } = event.data;
+        document.querySelector('#presence').textContent = active ? name + ' · ' + status : '';
+      }
+    });
+  };
+</script>

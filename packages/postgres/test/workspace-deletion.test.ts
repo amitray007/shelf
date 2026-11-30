@@ -30,7 +30,9 @@ async function waitForDatabaseConnectionsToClose(admin: Pool, databaseName: stri
     if (result.rows[0]?.has_connections === false) return;
     if (Date.now() >= deadline)
       throw new Error(`Timed out waiting for PostgreSQL connections to ${databaseName} to close.`);
-    await new Promise<void>((resolve) => setTimeout(resolve, 25));
+    await new Promise<void>((resolve) => {
+      setTimeout(resolve, 25);
+    });
   }
 }
 

@@ -46,10 +46,10 @@ function normalizeReadExcelSheet(
 ): WorkbookParserSheet {
   const sourceRows = Array.isArray(sheet.data) ? sheet.data : [];
   const rowCount = sourceRows.length;
-  const columnCount = sourceRows.reduce(
-    (maximum, row) => Math.max(maximum, Array.isArray(row) ? row.length : 0),
-    0,
-  );
+  let columnCount = 0;
+  for (const row of sourceRows) {
+    if (Array.isArray(row)) columnCount = Math.max(columnCount, row.length);
+  }
   const maxRows = positiveBound(options.maxRows, rowCount || 1);
   const maxColumns = positiveBound(options.maxColumns, columnCount || 1);
   const maxCells = positiveBound(options.maxCells, Number.MAX_SAFE_INTEGER);

@@ -1,8 +1,11 @@
 import type { ErrorCode, ErrorDetail } from '@shelf/contracts';
 import { ShelfCoreError } from '@shelf/core';
 import type { FastifyError, FastifyInstance } from 'fastify';
+import { LiveSlotCaptureBusyError } from '../live/slot-captures.js';
+import { rejectLiveRateLimit } from '../live/visitor-limits.js';
 
 export class AuthenticationRequiredError extends ShelfCoreError {
+  // oxlint-disable-next-line unicorn/custom-error-definition -- Preserve the error name used by existing diagnostic output.
   constructor() {
     super('AUTHENTICATION_REQUIRED', 'Authentication is required.', { retryable: false });
   }
@@ -13,10 +16,16 @@ function statusFor(code: ErrorCode): number {
     case 'AUTHENTICATION_REQUIRED':
       return 401;
     case 'AUTHORIZATION_DENIED':
+    case 'LIVE_ARTIFACT_LOCKED':
       return 403;
+    case 'LIVE_TYPE_UNAVAILABLE':
+      return 422;
+    case 'LIVE_STATE_TOO_LARGE':
+      return 413;
     case 'INVALID_REQUEST':
       return 400;
     case 'IDEMPOTENCY_CONFLICT':
+    case 'LIVE_EDIT_CONFLICT':
     case 'WORKSPACE_ALREADY_EXISTS':
     case 'WORKSPACE_NOT_EMPTY':
       return 409;
@@ -37,6 +46,7 @@ function statusFor(code: ErrorCode): number {
       return 503;
     case 'INTERNAL_ERROR':
       return 500;
+    // no default
   }
 }
 
@@ -53,13 +63,18 @@ function validationDetails(error: FastifyError): ErrorDetail[] | undefined {
 
 export function registerErrorHandler(app: FastifyInstance): void {
   app.setErrorHandler((error: FastifyError | ShelfCoreError, request, reply) => {
+    if (error instanceof LiveSlotCaptureBusyError) {
+      void rejectLiveRateLimit(reply, 'Too many live slot reads are in progress.', 1);
+      return;
+    }
     let code: ErrorCode = 'INTERNAL_ERROR';
     let message = 'An internal error occurred.';
     let retryable = false;
+    let committedProgress: number | undefined;
     let details: ErrorDetail[] | undefined;
 
     if (error instanceof ShelfCoreError) {
-      ({ code, message, retryable, details } = error);
+      ({ code, message, retryable, details, committedProgress } = error);
     } else if (
       error.validation !== undefined ||
       (typeof error.code === 'string' && error.code.startsWith('FST_'))
@@ -77,6 +92,7 @@ export function registerErrorHandler(app: FastifyInstance): void {
         message,
         retryable,
         requestId: request.id,
+        ...(committedProgress === undefined ? {} : { committedProgress }),
         ...(details === undefined ? {} : { details }),
       },
     };

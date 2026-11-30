@@ -72,7 +72,7 @@ describe('mediaTypeForPath', () => {
 
   it('matches extensions without regard to path or extension case', () => {
     expect(mediaTypeForPath('fixtures/Images/PHOTO.JpG')).toBe('image/jpeg');
-    expect(mediaTypeForPath('fixtures\u005cAUDIO\u005cTRACK.MP3')).toBe('audio/mpeg');
+    expect(mediaTypeForPath('fixtures\u005CAUDIO\u005CTRACK.MP3')).toBe('audio/mpeg');
   });
 
   it.each(['artifact.bin', 'artifact.custom', 'README', '.unknown'])(

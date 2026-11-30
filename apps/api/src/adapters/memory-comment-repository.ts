@@ -1,14 +1,12 @@
 import { COMMENT_SUMMARY_RECENT_THREAD_LIMIT, type CommentSummary } from '@shelf/contracts';
-import type {
-  CommentRepository,
-  CreateCommentReplyInput,
-  CreateCommentThreadInput,
-  StoredCommentPost,
-  StoredCommentThread,
-  StoredCommentVisitor,
-  UpsertCommentVisitorInput,
-} from '@shelf/core';
 import {
+  type CommentRepository,
+  type CreateCommentReplyInput,
+  type CreateCommentThreadInput,
+  type StoredCommentPost,
+  type StoredCommentThread,
+  type StoredCommentVisitor,
+  type UpsertCommentVisitorInput,
   CommentResolvedThreadEditError,
   CommentSharePostLimitError,
   type CommentThreadCursor,
@@ -35,6 +33,7 @@ export class MemoryCommentRepository implements CommentRepository {
   readonly #threads = new Map<string, StoredCommentThread>();
   readonly #sharePostCounts = new Map<string, number>();
 
+  // oxlint-disable-next-line eslint/class-methods-use-this -- The instance method satisfies the adapter contract.
   async cleanupExpiredAbuse(_now: string, _limit: number): Promise<number> {
     // The process-local adapter deliberately does not retain abuse metadata.
     return 0;
@@ -73,6 +72,7 @@ export class MemoryCommentRepository implements CommentRepository {
     return copy(profile);
   }
 
+  // oxlint-disable-next-line eslint/class-methods-use-this -- Keep lookup on the existing repository instance.
   #shareKey(input: { installationId: string; workspaceId: string; shareId: string }): string {
     return `${input.installationId}\u0000${input.workspaceId}\u0000${input.shareId}`;
   }
@@ -127,8 +127,10 @@ export class MemoryCommentRepository implements CommentRepository {
       thread === undefined ||
       thread.installationId !== input.installationId ||
       thread.workspaceId !== input.workspaceId
-    )
+    ) {
+      // oxlint-disable-next-line unicorn/no-useless-promise-resolve-reject -- The async method adopts this rejected promise, which defers rejection compared with throwing directly.
       return Promise.reject(new Error('Comment thread not found.'));
+    }
     if (thread.posts.length >= 100) throw new CommentThreadPostLimitError();
     const key = this.#shareKey(thread);
     this.#checkShareLimit(key);

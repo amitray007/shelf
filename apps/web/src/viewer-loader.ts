@@ -5,6 +5,7 @@ import {
   loadViewerFileBytes,
   loadViewerFolderEntryBytes,
   loadViewerFolderPage,
+  loadViewerSealedSheet,
   MAX_VIEWER_CACHED_BYTES,
   type PublicSharePayload,
   PublicShareUnavailableError,
@@ -82,6 +83,7 @@ export async function viewerLoader({
     prepared.config,
     revisionId,
     prepared.resolution,
+    url.searchParams.get('sealed') === '1',
   );
   // The route loaded, so an earlier exhausted request no longer needs a revalidation.
   consumeViewerRecovery();
@@ -99,10 +101,37 @@ export async function loadViewerPayload(
     | (() => Promise<{ readonly rendererOrigin?: string }>),
   revisionId?: string,
   initialResolution?: FileShareResolution | FolderShareResolution,
+  sealedLatest = false,
 ): Promise<PublicSharePayload> {
   const resolution =
     initialResolution ?? (await resolveViewerShare(reference, authority, signal, revisionId));
   if (isFolderShareResolution(resolution)) {
+    const liveType = resolution.artifact.liveType;
+    const sealed = sealedLatest || resolution.target.mode === 'pinned' || revisionId !== undefined;
+    if (liveType !== undefined) {
+      if (!sealed || liveType === 'data')
+        return { kind: 'live', resolution, authority, liveType, sealed };
+      const content: unknown =
+        liveType === 'sheet'
+          ? await loadViewerSealedSheet(resolution, authority, signal)
+          : JSON.parse(
+              new TextDecoder().decode(
+                await loadViewerFolderEntryBytes(resolution, authority, 'content.json', signal),
+              ),
+            );
+      const snapshot =
+        liveType === 'board' && Array.isArray(content) ? { records: content } : content;
+      if (typeof snapshot !== 'object' || snapshot === null || Array.isArray(snapshot))
+        throw new PublicShareUnavailableError();
+      return {
+        kind: 'live',
+        resolution,
+        authority,
+        liveType,
+        sealed,
+        snapshot: snapshot as Record<string, unknown>,
+      };
+    }
     // Begin the first tree page while the viewer UI chunk and renderer config load.
     void loadViewerFolderPage(resolution, authority, signal)
       .then((page) => {
@@ -110,9 +139,12 @@ export async function loadViewerPayload(
         // file now so the browser finds it in the content cache instead of starting then.
         const landing = folderLandingFile(page.items);
         if (landing !== undefined)
+          // oxlint-disable-next-line promise/no-nesting -- The landing request is detached from the first-page promise so it does not extend its lifetime.
           void loadViewerFolderEntryBytes(resolution, authority, landing, signal).catch(
             () => undefined,
           );
+
+        return undefined;
       })
       .catch(() => undefined);
     if (typeof window !== 'undefined') prefetchRendererModules({ kind: 'folder' });

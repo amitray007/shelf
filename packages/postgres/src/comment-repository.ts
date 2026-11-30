@@ -1,14 +1,12 @@
-import type {
-  CommentRepository,
-  CommentSummary,
-  CreateCommentReplyInput,
-  CreateCommentThreadInput,
-  StoredCommentPost,
-  StoredCommentThread,
-  StoredCommentVisitor,
-  UpsertCommentVisitorInput,
-} from '@shelf/core';
 import {
+  type CommentRepository,
+  type CommentSummary,
+  type CreateCommentReplyInput,
+  type CreateCommentThreadInput,
+  type StoredCommentPost,
+  type StoredCommentThread,
+  type StoredCommentVisitor,
+  type UpsertCommentVisitorInput,
   CommentResolvedThreadEditError,
   CommentSharePostLimitError,
   type CommentThreadCursor,
@@ -34,7 +32,7 @@ type PostRow = CommentPostTable;
 // Keep this projection cap aligned with the public contracts package.
 const COMMENT_SUMMARY_RECENT_THREAD_LIMIT = 8;
 
-type CommentSummaryAggregateRow = {
+interface CommentSummaryAggregateRow {
   artifact_id: string;
   participant_kind: 'visitor' | 'actor';
   participant_key: string;
@@ -44,7 +42,7 @@ type CommentSummaryAggregateRow = {
   latest_activity_at: Date;
   post_count: string;
   reply_count: string;
-};
+}
 
 function storedVisitor(row: CommentVisitorTable): StoredCommentVisitor {
   return {

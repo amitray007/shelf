@@ -1,3 +1,4 @@
+// oxlint-disable-next-line oxc/no-barrel-file -- This export preserves the package or module entry point used by callers.
 export * from './artifacts/catalog.js';
 export * from './artifacts/lifecycle.js';
 export * from './artifacts/retention.js';
@@ -18,3 +19,10 @@ export * from './shares/lifecycle.js';
 export * from './shares/ports.js';
 export * from './shares/resolution.js';
 export * from './trusted-resource-origins.js';
+export type * from './live/model.js';
+export * from './live/tickets/index.js';
+export * from './live/grouping/service.js';
+export * from './live/sealing/ports.js';
+export * from './live/sealing/service.js';
+export * from './live/restore/service.js';
+export type { LiveInitialSeal } from './live/access/initial-seal.js';

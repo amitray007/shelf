@@ -1,6 +1,7 @@
 import { type Static, Type } from 'typebox';
 import { Check } from 'typebox/value';
 
+import { LIVE_EDIT_OPERATION, LIVE_PUSH_OPERATION } from './live/model.js';
 import { PUBLISH_OPERATION } from './publish.js';
 import { READ_REVISION_OPERATION } from './revisions.js';
 
@@ -13,6 +14,8 @@ const CursorSchema = Type.Union([Type.String({ minLength: 1, maxLength: 2048 }),
 export const DashboardCredentialActionSchema = Type.Union([
   Type.Literal(PUBLISH_OPERATION),
   Type.Literal(READ_REVISION_OPERATION),
+  Type.Literal(LIVE_EDIT_OPERATION),
+  Type.Literal(LIVE_PUSH_OPERATION),
 ]);
 
 export const DashboardWorkspaceSchema = Type.Object(
@@ -20,7 +23,7 @@ export const DashboardWorkspaceSchema = Type.Object(
     workspaceId: Type.String({ minLength: 1, maxLength: 128 }),
     actions: Type.Array(DashboardCredentialActionSchema, {
       minItems: 1,
-      maxItems: 2,
+      maxItems: 4,
       uniqueItems: true,
     }),
   },

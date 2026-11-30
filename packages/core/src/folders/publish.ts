@@ -34,6 +34,36 @@ import {
   validateFolderManifestInput,
 } from './snapshot.js';
 
+export async function sealFolderManifest(
+  store: ContentStore,
+  manifestContent: ReturnType<typeof canonicalFolderManifest>,
+  signal?: AbortSignal,
+): Promise<SealedContent> {
+  let manifestStage: StagedContent;
+  try {
+    manifestStage = await store.stage(
+      (async function* bytes() {
+        yield manifestContent.bytes;
+      })(),
+      signal === undefined ? {} : { signal },
+    );
+  } catch (error) {
+    if (signal?.aborted === true) throw new PublishCancelledError(error);
+    throw boundaryFailure('CONTENT_UNAVAILABLE', 'Folder manifest staging failed.', error);
+  }
+  let sealedManifest: SealedContent;
+  try {
+    sealedManifest = await store.seal(manifestStage, {
+      contentHash: manifestContent.contentHash,
+      byteCount: manifestContent.bytes.byteLength,
+    });
+  } catch (error) {
+    await discardBestEffort(store, [manifestStage]);
+    throw boundaryFailure('CONTENT_UNAVAILABLE', 'Folder manifest sealing failed.', error);
+  }
+  return sealedManifest;
+}
+
 export interface StoredFolderPublish {
   apiVersion: 'v1';
   kind: 'folder';
@@ -71,7 +101,9 @@ export interface StoredFolderRestore {
   publisherMetadata: PublisherMetadata;
 }
 
-export type StoredFolderRevision = StoredFolderPublish | StoredFolderRestore;
+export type StoredFolderRevision = (StoredFolderPublish | StoredFolderRestore) & {
+  liveSnapshot?: true;
+};
 
 export interface FolderIdempotencyRecord {
   fingerprint: string;
@@ -273,6 +305,7 @@ export function createFolderPublishService(dependencies: {
         }
         const hash = createHash('sha256');
         let byteCount = 0;
+        // oxlint-disable-next-line eslint/no-loop-func -- The generator updates the shared byte count and the loop awaits each stage before advancing.
         const hashingContent = (async function* content() {
           for await (const chunk of next.value) {
             throwIfCancelled(request.signal);
@@ -292,9 +325,10 @@ export function createFolderPublishService(dependencies: {
             yield chunk;
           }
         })();
-        const value = await dependencies.contentStore.stage(hashingContent, {
-          ...(request.signal === undefined ? {} : { signal: request.signal }),
-        });
+        const value = await dependencies.contentStore.stage(
+          hashingContent,
+          request.signal === undefined ? {} : { signal: request.signal },
+        );
         staged.push({
           entry,
           staged: value,
@@ -397,28 +431,11 @@ export function createFolderPublishService(dependencies: {
 
     throwIfCancelled(request.signal);
     const manifestContent = canonicalFolderManifest(sealedEntries);
-    let manifestStage: StagedContent;
-    try {
-      manifestStage = await dependencies.contentStore.stage(
-        (async function* bytes() {
-          yield manifestContent.bytes;
-        })(),
-        request.signal === undefined ? {} : { signal: request.signal },
-      );
-    } catch (error) {
-      if (request.signal?.aborted === true) throw new PublishCancelledError(error);
-      throw boundaryFailure('CONTENT_UNAVAILABLE', 'Folder manifest staging failed.', error);
-    }
-    let sealedManifest: SealedContent;
-    try {
-      sealedManifest = await dependencies.contentStore.seal(manifestStage, {
-        contentHash: manifestContent.contentHash,
-        byteCount: manifestContent.bytes.byteLength,
-      });
-    } catch (error) {
-      await discardBestEffort(dependencies.contentStore, [manifestStage]);
-      throw boundaryFailure('CONTENT_UNAVAILABLE', 'Folder manifest sealing failed.', error);
-    }
+    const sealedManifest = await sealFolderManifest(
+      dependencies.contentStore,
+      manifestContent,
+      request.signal,
+    );
     throwIfCancelled(request.signal);
 
     const result: StoredFolderPublish = Object.freeze({

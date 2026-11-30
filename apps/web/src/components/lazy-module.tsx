@@ -13,6 +13,7 @@ export function lazyModule<Props extends object>(
     if (cached !== null && 'View' in cached) return Promise.resolve(cached.View);
     pending ??= Promise.resolve()
       .then(load)
+      // oxlint-disable-next-line promise/prefer-catch -- The rejection handler must run only when the original promise rejects.
       .then(
         (View) => {
           cached = { View };
@@ -33,9 +34,12 @@ export function lazyModule<Props extends object>(
     useEffect(() => {
       if (result !== null) return;
       let active = true;
+      // oxlint-disable-next-line promise/prefer-catch -- The rejection handler must run only when the original promise rejects.
       void preload().then(
         (View) => {
           if (active) setResult({ View });
+
+          return undefined;
         },
         (error: unknown) => {
           if (active) setResult({ error });

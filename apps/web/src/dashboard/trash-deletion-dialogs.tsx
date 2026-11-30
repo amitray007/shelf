@@ -22,6 +22,7 @@ export function PermanentlyDeleteArtifactDialog({
   const artifactId = item?.artifact.artifactId;
   useEffect(() => {
     if (item !== undefined) {
+      // oxlint-disable-next-line react/set-state-in-effect -- Opening the dialog clears the confirmation draft for the selected item.
       setConfirmation('');
       setError(undefined);
     }
@@ -49,6 +50,7 @@ export function PermanentlyDeleteArtifactDialog({
           ? caught.message
           : 'Permanent artifact deletion failed.',
       );
+      // oxlint-disable-next-line react/todo -- React Compiler skips functions with a finally clause.
     } finally {
       setBusy(false);
     }
@@ -110,6 +112,7 @@ export function EmptyTrashDialog({
   const confirmationRef = useRef<HTMLInputElement>(null);
   useEffect(() => {
     if (open) {
+      // oxlint-disable-next-line react/set-state-in-effect -- Opening the dialog clears the confirmation draft for the selected item.
       setConfirmation('');
       setError(undefined);
     }
@@ -133,6 +136,7 @@ export function EmptyTrashDialog({
       onEmptied(result.purgedArtifactCount);
     } catch (caught) {
       setError(caught instanceof DashboardApiError ? caught.message : 'Empty Trash failed.');
+      // oxlint-disable-next-line react/todo -- React Compiler skips functions with a finally clause.
     } finally {
       setBusy(false);
     }

@@ -42,6 +42,14 @@ const grantCopy: Record<DashboardCredentialAction, { label: string; description:
     label: 'Publish files',
     description: 'Create artifacts and publish new revisions.',
   },
+  'live.edit': {
+    label: 'Edit live artifacts',
+    description: 'Create and edit live artifacts, save checkpoints, and change edit mode.',
+  },
+  'live.push': {
+    label: 'Push live data',
+    description: 'Push rows to existing live data slots.',
+  },
   'revision.read': {
     label: 'Read revisions',
     description: 'Read artifact metadata and immutable content.',
@@ -99,11 +107,11 @@ function IssueCredentialDialog({
     onOpenChange(next);
   };
   const selectGrant = (
-    workspaceId: string,
+    requestedWorkspaceId: string,
     action: DashboardCredentialAction,
     checked: boolean,
   ) => {
-    const key = grantKey(workspaceId, action);
+    const key = grantKey(requestedWorkspaceId, action);
     setSelected((current) => {
       const next = new Set(current);
       if (checked) next.add(key);
@@ -135,6 +143,7 @@ function IssueCredentialDialog({
       setError(
         caught instanceof DashboardApiError ? caught.message : 'Credential creation failed.',
       );
+      // oxlint-disable-next-line react/todo -- React Compiler skips functions with a finally clause.
     } finally {
       setBusy(false);
     }
@@ -432,6 +441,7 @@ function RevokeCredentialDialog({
       void revalidator.revalidate();
     } catch (caught) {
       setError(caught instanceof DashboardApiError ? caught.message : 'Revocation failed.');
+      // oxlint-disable-next-line react/todo -- React Compiler skips functions with a finally clause.
     } finally {
       setBusy(false);
     }

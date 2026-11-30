@@ -1,4 +1,8 @@
 import { afterEach, describe, expect, it, vi } from 'vitest';
+import { PublicShareUnavailableError, resolveViewerShare } from '../src/api.js';
+import { consumeShareBoot, startShareBoot } from '../src/share-boot.js';
+import { viewerLoader } from '../src/viewer-loader.js';
+import { consumeViewerRecovery, retryViewerRequest } from '../src/viewer-retry.js';
 
 vi.mock('../src/api.js', async (original) => ({
   ...(await original<typeof import('../src/api.js')>()),
@@ -9,11 +13,6 @@ vi.mock('../src/rendering.js', async (original) => ({
   ...(await original<typeof import('../src/rendering.js')>()),
   prefetchRendererModules: vi.fn(),
 }));
-
-import { PublicShareUnavailableError, resolveViewerShare } from '../src/api.js';
-import { consumeShareBoot, startShareBoot } from '../src/share-boot.js';
-import { viewerLoader } from '../src/viewer-loader.js';
-import { consumeViewerRecovery, retryViewerRequest } from '../src/viewer-retry.js';
 
 const url = new URL('https://shelf.test/s/AbCdEf0123_-');
 const resolution = {

@@ -28,6 +28,8 @@ Error envelope shape:
 
 `code`, `message`, `retryable`, and `requestId` are always present. `details` is optional and holds at most 32 entries; `field` inside a detail is optional. `requestId` is the literal string `cli` for failures the CLI raises locally, and the server request ID for failures that came from the API.
 
+For live edit failures, optional `error.committedProgress` gives the number of operations already committed.
+
 ## Exit codes
 
 | Code | Name | Meaning | Retry |
@@ -37,8 +39,8 @@ Error envelope shape:
 | 2 | usage | Bad flags, missing context, unconfigured profile, unreadable path. | No. Fix the command. |
 | 3 | authentication | `AUTHENTICATION_REQUIRED`. Token missing, expired, or rejected. | No. Fix the credential. |
 | 4 | authorization | `AUTHORIZATION_DENIED`. Token is valid but lacks authority here. | No. |
-| 5 | validation | `INVALID_REQUEST`, `IDEMPOTENCY_CONFLICT`, `ARTIFACT_NOT_FOUND`, `ARTIFACT_RECOVERY_EXPIRED`, `REVISION_NOT_FOUND`, `SHARE_NOT_FOUND`, `ACCESS_CREDENTIAL_NOT_FOUND`, `WORKSPACE_ALREADY_EXISTS`, `WORKSPACE_NOT_EMPTY`, `RANGE_NOT_SATISFIABLE`, `MULTI_RANGE_UNSUPPORTED`. | No. Change the request. |
-| 6 | transient | `REQUEST_CANCELLED`, `CONTENT_UNAVAILABLE`, `SERVICE_UNAVAILABLE`. | Yes. Retry is safe. |
+| 5 | validation | `INVALID_REQUEST`, `LIVE_TYPE_UNAVAILABLE`, non-retryable `LIVE_EDIT_CONFLICT`, `LIVE_STATE_TOO_LARGE`, `LIVE_ARTIFACT_LOCKED`, `IDEMPOTENCY_CONFLICT`, `ARTIFACT_NOT_FOUND`, `ARTIFACT_RECOVERY_EXPIRED`, `REVISION_NOT_FOUND`, `SHARE_NOT_FOUND`, `ACCESS_CREDENTIAL_NOT_FOUND`, `WORKSPACE_ALREADY_EXISTS`, `WORKSPACE_NOT_EMPTY`, `RANGE_NOT_SATISFIABLE`, `MULTI_RANGE_UNSUPPORTED`. | No. Change the request. |
+| 6 | transient | `REQUEST_CANCELLED`, `CONTENT_UNAVAILABLE`, `SERVICE_UNAVAILABLE`, retryable `LIVE_EDIT_CONFLICT`. | Yes. Retry is safe. |
 
 Branch on the exit code first. Exit `6` means the same command can be re-run as-is. For every other non-zero code, read `error.code` and decide.
 
@@ -307,6 +309,145 @@ shelf artifacts restore --artifact art_... --revision rev_... --idempotency-key 
 
 `rename` changes the label only; it creates no revision. `restore` creates a *new* revision whose content matches the earlier one. History stays intact.
 
+## Live artifacts
+
+A live artifact has a working state and sealed revisions. Use `live read` for the working state and
+`artifacts history` for sealed revisions.
+
+| Intent | Command |
+| --- | --- |
+| Create | `shelf live create --type doc --title "Weekly report" --description "Team update"` |
+| Read | `shelf live read --artifact art_... --format markdown` |
+| Edit | `shelf live edit --artifact art_... --type doc --ops ./ops.json --status "Updating the summary" --idempotency-key summary-update` |
+| Seal the open group | `shelf live checkpoint --artifact art_...` |
+| Export | `shelf live export --artifact art_... --format docx --output ./report.docx` |
+| Turn off browser editing | `shelf live lock --artifact art_...` |
+| Turn on browser editing | `shelf live unlock --artifact art_...` |
+| Declare or update a slot | `shelf live slots set --artifact art_... --slot revenue --schema ./schema.json --mode replace` |
+| Push data | `shelf live push --artifact art_... --slot revenue --file ./rows.json` |
+| Restore | `shelf live restore --artifact art_... --revision rev_... --idempotency-key restore-weekly` |
+| Read history | `shelf artifacts history --artifact art_...` |
+
+### Create, read, and export
+
+Types are `doc`, `slides`, `data`, `board`, and `sheet`. Boards require a tldraw license key on the
+server. Use `--slots ./slots.json` to declare slots at create time. The file contains an array of
+objects with `slotName`, `schema`, `mode` (`replace` or `append`), and optional `rowCap` and
+`retainVersions`. Use `--from` with a Markdown file for a doc or slide deck, or with a CSV or XLSX
+file for a sheet. A slot defaults to 10,000 rows and can be set to at most
+100,000 rows.
+
+XLSX imports accept up to 10 MiB before base64 encoding. The encoded workbook and its JSON
+fields must fit within the create request limit of 13,981,016 bytes plus 1 MiB. A workbook that
+exceeds the import time limit returns `INVALID_REQUEST` and CLI exit `5`. Reduce the workbook
+before retrying.
+Markdown imports reject external image URLs.
+
+Sheet reads and exports allow 32 MiB of evaluated cell results, measured as UTF-8 JSON strings.
+XLSX exports allow up to 32 MiB before base64 encoding. DOCX exports allow 32 MiB of combined
+chart slot data, 100,000 table cells, and 32 MiB of chart table text. A chart used twice counts
+toward the table limits twice.
+
+HTML and PPTX exports allow 50 facet cells per chart, including the combined row and column grid.
+Each chart can use 5,000 rows, produce 8 MiB of SVG, and render 8 million pixels. Each deck can render
+up to 32 charts, 25,000 rows, 32 MiB of chart inputs, 32 million pixels, and 16 MiB of chart PNGs.
+Each chart counts toward the deck totals, including charts that reuse a slot. The chart worker has
+12 seconds, a 256 MiB old-generation heap, a 16 MiB young-generation heap, and a 4 MiB stack. The
+server accepts two concurrent live export requests per process. PPTX exports include slide text and
+rendered charts. Slide image blocks are omitted.
+
+| Type | Read formats | Export formats |
+| --- | --- | --- |
+| `doc` | `json`, `markdown` | `markdown`, `docx` |
+| `slides` | `json`, `markdown` | `markdown`, `html`, `pptx` |
+| `data` | `json` | Read the JSON result for tiles and layout. |
+| `board` | `json`, `tldr` | `tldr` |
+| `sheet` | `json`, `csv`, `xlsx` | `csv`, `xlsx` |
+
+Read returns a JSON envelope with `format` and `content`. The XLSX read content is base64.
+Export writes the file atomically and reports its path, media type, and byte count as JSON.
+Use `--overwrite` to replace a file.
+
+### Edit
+
+Pass a JSON array of operations to `--ops`. Set `--type` to the artifact type. The default is `doc`.
+Use stable IDs from a read. Use `null` for the first position in a document or deck.
+Sheet cell addresses use A1 notation. Sheet row and column deletion is reserved for a later release.
+Each board edit accepts up to 500 operations and 500 total shape changes. A connector counts as
+one shape change.
+
+| Type | Operation example |
+| --- | --- |
+| `doc` | `{"op":"insertBlock","blockId":"intro","afterBlockId":null,"block":{"type":"paragraph"}}` |
+| `doc` | `{"op":"replaceBlock","blockId":"intro","block":{"type":"paragraph"}}` |
+| `doc` | `{"op":"deleteBlock","blockId":"intro"}` |
+| `doc` | `{"op":"replaceText","blockId":"intro","search":"draft","replacement":"final"}` |
+| `slides` | `{"op":"addSlide","slideId":"opening","afterSlideId":null,"slide":{"layout":"title"}}` |
+| `slides` | `{"op":"updateSlide","slideId":"opening","slide":{"layout":"section"}}` |
+| `slides` | `{"op":"moveSlide","slideId":"opening","afterSlideId":"agenda"}` |
+| `slides` | `{"op":"deleteSlide","slideId":"opening"}` |
+| `data` | `{"op":"upsertTile","tileId":"sales","tile":{"type":"kpi","title":"Sales","slot":"revenue","field":"amount","aggregate":"sum"}}` |
+| `data` | `{"op":"deleteTile","tileId":"sales"}` |
+| `data` | `{"op":"setLayout","layout":{"sales":{"x":0,"y":0,"w":4,"h":2}}}` |
+| `board` | `{"op":"createShapes","shapes":[{"shapeId":"box","shape":{"type":"group","x":0,"y":0,"props":{}}}]}` |
+| `board` | `{"op":"updateShapes","shapes":[{"shapeId":"box","shape":{"x":32}}]}` |
+| `board` | `{"op":"deleteShapes","shapeIds":["box"]}` |
+| `board` | `{"op":"connect","connectorId":"arrow","fromShapeId":"box","toShapeId":"note"}` |
+| `sheet` | `{"op":"setCells","cells":[{"cell":"B2","input":"=A1*2"}]}` |
+| `sheet` | `{"op":"insertRows","before":"A3","count":2}` |
+| `sheet` | `{"op":"insertColumns","before":"C1","count":1}` |
+| `sheet` | `{"op":"bindRange","start":"A1","end":"B10","slot":"revenue","fields":["date","amount"]}` |
+| `sheet` | `{"op":"deleteRows","before":"A3","count":2}` |
+| `sheet` | `{"op":"deleteColumns","before":"C1","count":1}` |
+
+
+Use the same key and operations when retrying an edit. If you omit the key, the CLI journals it.
+On `LIVE_EDIT_CONFLICT`, read the working state and check `error.committedProgress` before sending
+changed operations with a new key. It counts operations already committed.
+
+### Slots, history, and access
+
+A slot has a JSON Schema for each row. `slots set` also accepts `--row-cap` and
+`--retain-versions`. `live push` takes a JSON array of rows and optionally an explicit
+`--idempotency-key`. Without a key, the publish journal records one against the target and input.
+Run the identical command after an interruption or retryable failure to reuse that key.
+A completed push clears the journal. A later invocation starts a new push.
+
+`live checkpoint` returns the sealed revision ID, or `null` when no revision is sealed.
+History uses `items` and `nextCursor`. Live pages also carry `liveGroups` by revision ID, with
+contributors and ordered steps. Restore loads the sealed state into a new live epoch.
+`shelf artifacts restore` dispatches live artifacts to live restore.
+If live groups remain after three seal passes, restore returns retryable `LIVE_EDIT_CONFLICT`.
+Committed edits stay in history or in pending groups. Retry with the same idempotency key.
+
+Create, edit, checkpoint, lock, unlock, restore, and slot declaration require `live.edit`.
+Push requires `live.push` or `live.edit`. Read, export, and history require `revision.read`.
+A lock blocks new pushes from browser sessions. Agent credentials can still push.
+
+| Live error (exit `5`) | Meaning |
+| --- | --- |
+| `LIVE_TYPE_UNAVAILABLE` | The server has disabled the type or does not support the requested operation. |
+| `LIVE_ARTIFACT_LOCKED` | The artifact's edit mode blocks the requested write. |
+| Non-retryable `LIVE_EDIT_CONFLICT` | The operation no longer applies to the current state. Check committed progress. |
+| `LIVE_STATE_TOO_LARGE` | The change would exceed the live state limit. |
+
+### MCP server
+
+Launch `shelf mcp serve [--profile <name>]` as an MCP client subprocess. It uses the selected
+profile or `default`. Stdout carries MCP stdio messages and tool errors carry the Shelf error envelope.
+Use `tools/list` to discover input schemas and edit examples.
+
+- `live_create`, `live_read`, `live_edit`, `live_checkpoint`, `live_export`, `live_history`
+- `live_lock`, `live_unlock`, `live_restore`, `live_slots_set`, `live_push`
+- `artifacts_list`, `artifacts_show`
+
+`live_create` requires `liveType` and a stable `idempotencyKey`. It accepts optional declarations
+in `slots` and import content as `importContent: { format, content }`. Use base64 for XLSX content.
+`live_edit` takes `operations` and a stable `idempotencyKey`. `live_push` also requires a key.
+For `live_export`, supply the destination as `output` within the MCP server's starting working
+directory. It returns the absolute path, media type, and byte count. Use `overwrite: true` to
+replace an existing file.
+
 ## Idempotency
 
 These commands require `--idempotency-key`:
@@ -314,7 +455,8 @@ These commands require `--idempotency-key`:
 | Command | Required |
 | --- | --- |
 | `shelf folders publish` | Yes |
-| `shelf artifacts restore` | Yes |
+| `shelf artifacts restore` or `shelf live restore` | Yes |
+| `shelf live edit` or `shelf live push` | No. The CLI journals a key when omitted. |
 | `shelf shares create` | Yes |
 | `shelf publish <path>` (profile mode) | No. Optional override. |
 | `shelf artifacts recover` | No. Optional. |
@@ -382,6 +524,8 @@ shelf --version
 `--help` and `--version` write to stdout and exit `0`, but they are **not** JSON. Do not feed them to a JSON parser.
 
 ## Running from this repository
+
+Run `pnpm check` before you commit.
 
 The published binary is `shelf`, installed with `brew install amitray007/tap/shelf`. Inside this repo, run the built CLI through the workspace script:
 

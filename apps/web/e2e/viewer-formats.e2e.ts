@@ -33,11 +33,9 @@ for (const [format, shareId, content, options] of [
     const panel = page.getByRole('dialog', { name: 'Artifact details' });
     await panel.getByRole('tab', { name: 'View & actions' }).click();
     await expect(panel.getByRole('button', { name: 'Download', exact: true })).toBeVisible();
-    if (options === null) {
-      await expect(panel.locator('.viewer-renderer-section')).toBeHidden();
-    } else {
-      await expect(panel.locator(options)).toBeVisible();
-    }
+    await (options === null
+      ? expect(panel.locator('.viewer-renderer-section')).toBeHidden()
+      : expect(panel.locator(options)).toBeVisible());
     await expect(page.getByText('Use Page Up and Page Down', { exact: false })).toHaveCount(0);
     await expect(
       page.getByText('Values and formulas are displayed as inert text.', { exact: false }),

@@ -96,6 +96,14 @@ describePostgres('artifact lifecycle migration', () => {
         { migrationName: '0016_share_revision_access', status: 'Success' },
         { migrationName: '0017_html_preview_settings', status: 'Success' },
         { migrationName: '0018_share_comment_limit', status: 'Success' },
+        { migrationName: '0019_live_artifacts', status: 'Success' },
+        { migrationName: '0020_live_snapshots', status: 'Success' },
+        { migrationName: '0021_live_restores', status: 'Success' },
+        { migrationName: '0022_live_cleanup', status: 'Success' },
+        { migrationName: '0023_live_edit_plans', status: 'Success' },
+        { migrationName: '0024_live_retention', status: 'Success' },
+        { migrationName: '0025_live_frozen_groups', status: 'Success' },
+        { migrationName: '0026_live_frozen_slots', status: 'Success' },
       ]);
       await expect(
         new PostgresRevisionRepository(database).findArtifact('art_AAAAAAAAAAAAAAAAAAAAAA'),

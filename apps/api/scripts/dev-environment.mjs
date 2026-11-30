@@ -63,6 +63,7 @@ try {
   if (error instanceof Error && 'code' in error && error.code === 'EEXIST') {
     const file = await lstat(environmentPath);
     if (!file.isFile() || file.isSymbolicLink()) {
+      // oxlint-disable-next-line eslint/preserve-caught-error -- The caught EEXIST allows an existing file. This error reports the later validation failure.
       throw new Error('.env.dev must be a regular file.');
     }
     const existing = await readFile(environmentPath, 'utf8');
@@ -76,6 +77,7 @@ try {
           `${prefix}${quote}${rendererPublicOrigin}${quote}${suffix}`,
       );
       if (parseEnv(updated).SHELF_RENDERER_PUBLIC_ORIGIN !== rendererPublicOrigin) {
+        // oxlint-disable-next-line eslint/preserve-caught-error -- The caught EEXIST allows an existing file. This error reports the later validation failure.
         throw new Error('Could not migrate the legacy SHELF_RENDERER_PUBLIC_ORIGIN value.');
       }
     }

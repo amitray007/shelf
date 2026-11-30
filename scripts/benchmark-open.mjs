@@ -75,8 +75,7 @@ import { mkdtemp, readFile, rm, writeFile } from 'node:fs/promises';
 import { createRequire } from 'node:module';
 import { createServer } from 'node:net';
 import { tmpdir } from 'node:os';
-import { dirname, join, resolve } from 'node:path';
-import { fileURLToPath } from 'node:url';
+import { join, resolve } from 'node:path';
 import { parseEnv } from 'node:util';
 
 const NETWORK_PROFILES = Object.freeze({
@@ -95,7 +94,7 @@ const NETWORK_PROFILES = Object.freeze({
   }),
 });
 let NETWORK = NETWORK_PROFILES.default;
-const ROOT = resolve(dirname(fileURLToPath(import.meta.url)), '..');
+const ROOT = resolve(import.meta.dirname, '..');
 const ORIGIN = 'http://127.0.0.1:3200';
 const RENDERER = 'http://localhost:3201';
 const ORIGINAL_SCENARIOS = [
@@ -182,7 +181,10 @@ async function cleanup() {
       [...children].map(
         (child) =>
           new Promise((done) => {
-            if (child.exitCode !== null || child.signalCode !== null) return done();
+            if (child.exitCode !== null || child.signalCode !== null) {
+              done();
+              return;
+            }
             const timer = setTimeout(() => {
               child.kill('SIGKILL');
             }, 2000);
@@ -219,8 +221,8 @@ function childProcess(script, args, env) {
 }
 async function command(script, args, env) {
   const child = childProcess(script, args, env);
-  let stdout = '',
-    stderr = '';
+  let stderr = '';
+  let stdout = '';
   child.stdout.on('data', (chunk) => {
     stdout += chunk;
   });
@@ -261,14 +263,16 @@ async function server(script, env) {
   });
 }
 async function portFree(port) {
-  const server = createServer();
+  const localServer = createServer();
   await new Promise((done, fail) => {
-    server.once('error', () =>
+    localServer.once('error', () =>
       fail(new Error(`Port ${port} is occupied; refusing to reuse or kill it`)),
     );
-    server.listen(port, '127.0.0.1', done);
+    localServer.listen(port, '127.0.0.1', done);
   });
-  await new Promise((done) => server.close(done));
+  await new Promise((done) => {
+    localServer.close(done);
+  });
 }
 function median(values) {
   const sorted = [...values].sort((a, b) => a - b);
@@ -333,7 +337,7 @@ function installProbe({ kind, owner }) {
       );
       const tree = document.querySelector('[aria-label="Folder contents"]');
       const treeReady = [...(tree?.shadowRoot?.querySelectorAll('[role="treeitem"]') ?? [])].some(
-        (item) => item.getAttribute('data-item-path') === 'app.js' && visible(item),
+        (item) => item.dataset.itemPath === 'app.js' && visible(item),
       );
       ready = sourceVisible && (kind !== 'folder' || treeReady);
     } else if (kind === 'image') {
@@ -341,12 +345,12 @@ function installProbe({ kind, owner }) {
         (img) => img.complete && img.naturalWidth > 0 && visible(img),
       );
     } else if (kind === 'html' || kind === 'folder') {
-      if (window === window.top) {
-        ready = frameReady && [...document.querySelectorAll('iframe')].some(visible);
-      } else
-        ready = [...document.querySelectorAll('h1')].some(
-          (el) => el.textContent === headings[kind] && visible(el),
-        );
+      ready =
+        window === window.top
+          ? frameReady && [...document.querySelectorAll('iframe')].some(visible)
+          : [...document.querySelectorAll('h1')].some(
+              (el) => el.textContent === headings[kind] && visible(el),
+            );
     } else
       ready = [...document.querySelectorAll('h1')].some(
         (el) => el.textContent === headings[kind] && visible(el),
@@ -451,8 +455,8 @@ async function throttledPage(context) {
   });
   function sendChild(sessionId, method, params = {}) {
     const id = ++nextId;
-    return new Promise((resolve, reject) => {
-      pending.set(`${sessionId}:${id}`, { resolve, reject });
+    return new Promise((resolvePromise, reject) => {
+      pending.set(`${sessionId}:${id}`, { resolve: resolvePromise, reject });
       cdp
         .send('Target.sendMessageToTarget', {
           sessionId,
@@ -508,14 +512,14 @@ async function openCell(fixture, scenario, storageState) {
       await page.goto(`${ORIGIN}/app/w/bench/artifacts`, { waitUntil: 'commit' });
       await expect(page.getByRole('link', { name: fixture.title, exact: true })).toBeVisible();
       await page.waitForLoadState('networkidle');
-      await page
-        .getByRole('link', { name: fixture.title, exact: true })
-        .evaluate((el) => el.setAttribute('data-benchmark-target', ''));
+      await page.getByRole('link', { name: fixture.title, exact: true }).evaluate((el) => {
+        el.dataset.benchmarkTarget = '';
+      });
     }
     const requests = pageRequests.get(page);
-    if (scenario === 'owner_click')
-      await page.getByRole('link', { name: fixture.title, exact: true }).click();
-    else await page.goto(owner ? detail : shareUrl, { waitUntil: 'commit' });
+    await (scenario === 'owner_click'
+      ? page.getByRole('link', { name: fixture.title, exact: true }).click()
+      : page.goto(owner ? detail : shareUrl, { waitUntil: 'commit' }));
     await page.waitForFunction(
       () => window.__bench?.end !== null && window.__bench?.end !== undefined,
       {},
@@ -614,7 +618,10 @@ async function resilienceCase(fixture, access, fault) {
     const deadline = started + 10000;
     await page.goto(fixture[access], { waitUntil: 'commit', timeout: 10000 });
     await page.waitForFunction(
-      () => window.__bench?.end != null,
+      () => {
+        const end = window.__bench?.end;
+        return end !== null && end !== undefined;
+      },
       {},
       { timeout: Math.max(1, deadline - Date.now()), polling: 5 },
     );
@@ -809,8 +816,8 @@ async function main() {
     SHELF_CONFIG_DIR: join(temporary, 'config'),
     SHELF_DATA_DIR: join(temporary, 'data'),
   };
-  const admin = (...args) => command('apps/api/dist/operator/cli.js', args, env);
-  const cli = (...args) => command('apps/cli/dist/index.js', args, env);
+  const admin = (...commandArgs) => command('apps/api/dist/operator/cli.js', commandArgs, env);
+  const cli = (...commandArgs) => command('apps/cli/dist/index.js', commandArgs, env);
   await admin('migrate');
   const password = 'Benchmark-local-only-142!';
   const passwordFile = join(temporary, 'password');

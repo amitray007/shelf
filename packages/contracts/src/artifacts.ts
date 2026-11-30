@@ -7,6 +7,7 @@ import {
   PUBLISH_OPERATION,
   PUBLISHER_METADATA_LIMITS,
 } from './publish.js';
+import { LiveTypeSchema } from './live/model.js';
 import { ShareCreateResultSchema } from './shares.js';
 
 const IsoInstantSchema = Type.String({
@@ -121,8 +122,23 @@ export const FolderArtifactRevisionSchema = Type.Object(
   { additionalProperties: false },
 );
 
+export const LiveArtifactRevisionSchema = Type.Object(
+  {
+    ...ArtifactRevisionCommon,
+    kind: Type.Literal('live'),
+    rootName: Type.String({ minLength: 1, maxLength: 255 }),
+    byteCount: Type.Integer({ minimum: 0, maximum: Number.MAX_SAFE_INTEGER }),
+    fileCount: Type.Integer({ minimum: 0, maximum: 1_000 }),
+    paths: Type.Object(
+      { revision: Type.String({ pattern: '^/api/v1/revisions/[^/]+$' }) },
+      { additionalProperties: false },
+    ),
+  },
+  { additionalProperties: false },
+);
+
 export const ArtifactRevisionSchema = Type.Union(
-  [FileArtifactRevisionSchema, FolderArtifactRevisionSchema],
+  [FileArtifactRevisionSchema, FolderArtifactRevisionSchema, LiveArtifactRevisionSchema],
   { $id: 'ArtifactRevision' },
 );
 
@@ -131,7 +147,8 @@ export const ArtifactSchema = Type.Object(
     apiVersion: Type.Literal('v1'),
     workspaceId: Type.String({ minLength: 1, maxLength: 128 }),
     artifactId: OpaqueArtifactIdSchema,
-    kind: Type.Union([Type.Literal('file'), Type.Literal('folder')]),
+    kind: Type.Union([Type.Literal('file'), Type.Literal('folder'), Type.Literal('live')]),
+    liveType: Type.Optional(LiveTypeSchema),
     name: ArtifactNameSchema,
     createdAt: IsoInstantSchema,
     updatedAt: IsoInstantSchema,
@@ -157,12 +174,43 @@ export const ArtifactPageSchema = Type.Object(
   { additionalProperties: false, $id: 'ArtifactPage' },
 );
 
+const LiveHistoryActorFields = {
+  displayName: Type.Optional(Type.String()),
+  kind: Type.Optional(Type.Union([Type.Literal('human'), Type.Literal('agent')])),
+};
+
+const LiveRevisionGroupSchema = Type.Object(
+  {
+    revisionId: OpaqueRevisionIdSchema,
+    contributors: Type.Array(Type.String()),
+    contributorDetails: Type.Optional(
+      Type.Array(Type.Object({ actorId: Type.String(), ...LiveHistoryActorFields })),
+    ),
+    steps: Type.Array(
+      Type.Object(
+        {
+          stepId: Type.String(),
+          actorId: Type.String(),
+          ...LiveHistoryActorFields,
+          startedAt: IsoInstantSchema,
+          endedAt: IsoInstantSchema,
+        },
+        { additionalProperties: false },
+      ),
+    ),
+  },
+  { additionalProperties: false },
+);
+
+export type LiveRevisionGroup = Static<typeof LiveRevisionGroupSchema>;
+
 export const ArtifactRevisionPageSchema = Type.Object(
   {
     apiVersion: Type.Literal('v1'),
     artifactId: OpaqueArtifactIdSchema,
     workspaceId: Type.String({ minLength: 1, maxLength: 128 }),
     items: Type.Array(ArtifactRevisionSchema, { maxItems: 100 }),
+    liveGroups: Type.Optional(Type.Array(LiveRevisionGroupSchema, { maxItems: 100 })),
     nextCursor: CursorSchema,
   },
   { additionalProperties: false, $id: 'ArtifactRevisionPage' },

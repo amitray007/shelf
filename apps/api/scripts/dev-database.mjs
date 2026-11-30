@@ -1,8 +1,6 @@
 #!/usr/bin/env node
 
-import pg from 'pg';
-
-const { Client } = pg;
+import { Client } from 'pg';
 
 function databaseNameFromUrl(connectionUrl) {
   const databaseName = decodeURIComponent(connectionUrl.pathname.slice(1));

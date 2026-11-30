@@ -74,7 +74,16 @@ export interface PublicFolderPayload {
   readonly rendererOrigin?: string;
 }
 
-export type PublicSharePayload = PublicFilePayload | PublicFolderPayload;
+export interface PublicLivePayload {
+  readonly kind: 'live';
+  readonly resolution: FolderShareResolution;
+  readonly authority: ViewerAuthority;
+  readonly liveType: NonNullable<FolderShareResolution['artifact']['liveType']>;
+  readonly sealed: boolean;
+  readonly snapshot?: Readonly<Record<string, unknown>>;
+}
+
+export type PublicSharePayload = PublicFilePayload | PublicFolderPayload | PublicLivePayload;
 
 export type PublicShareFailure = 'terminal' | 'transient';
 
@@ -141,10 +150,13 @@ function adoptEarlyResponse(
   return new Promise((resolve, reject) => {
     const onAbort = () => reject(signal.reason);
     signal.addEventListener('abort', onAbort, { once: true });
-    early.then(
+    // oxlint-disable-next-line promise/prefer-catch -- The rejection handler must run only when the original promise rejects.
+    void early.then(
       (response) => {
         signal.removeEventListener('abort', onAbort);
         resolve(response);
+
+        return undefined;
       },
       (error: unknown) => {
         signal.removeEventListener('abort', onAbort);
@@ -214,7 +226,9 @@ async function responseJson(response: Response): Promise<unknown> {
   }
 }
 
-type PublicClientConfig = { readonly rendererOrigin?: string };
+export interface PublicClientConfig {
+  readonly rendererOrigin?: string;
+}
 let publicConfig: { value: PublicClientConfig; expiresAt: number } | undefined;
 
 export function clearViewerCaches(): void {
@@ -247,6 +261,7 @@ function persistedLoader(
     try {
       const downloading = load(network.signal);
       const stored = readPersistedContent(key);
+      // oxlint-disable-next-line promise/prefer-catch -- The rejection handler must run only when the original promise rejects.
       const fromNetwork = downloading.then(
         (bytes) => ({ bytes, downloaded: true }),
         async (error: unknown) => {
@@ -308,7 +323,16 @@ async function loadPublicClientConfigOnce(signal?: AbortSignal): Promise<PublicC
   if (
     typeof value !== 'object' ||
     value === null ||
-    Object.keys(value).some((key) => key !== 'apiVersion' && key !== 'rendererOrigin') ||
+    Object.keys(value).some(
+      (key) =>
+        ![
+          'apiVersion',
+          'rendererOrigin',
+          'boardsEnabled',
+          'sheetsEnabled',
+          'tldrawLicenseKey',
+        ].includes(key),
+    ) ||
     !('apiVersion' in value) ||
     value.apiVersion !== 'v1' ||
     !('rendererOrigin' in value) ||
@@ -402,6 +426,8 @@ export function viewerSharePreviewUrl(
   if (revisionId !== undefined) url.searchParams.set('revisionId', revisionId);
   if (resolution.action.type === 'content') return `${url.pathname}${url.search}`;
   if (path === undefined || path.length === 0) throw new PublicShareUnavailableError();
+  if (resolution.artifact.kind === 'folder' && resolution.artifact.liveType !== undefined)
+    url.searchParams.set('revisionId', resolution.revision.revisionId);
   url.searchParams.set('path', path);
   return `${url.pathname}${url.search}`;
 }
@@ -471,7 +497,10 @@ export function seedViewerInlineContent(
   let bytes: ArrayBuffer;
   let folderPath: string;
   if (inline.kind === 'file' && resolution.revision.kind === 'file') {
-    bytes = Uint8Array.from(atob(inline.base64), (character) => character.charCodeAt(0)).buffer;
+    bytes = Uint8Array.from(
+      atob(inline.base64),
+      (character) => character.codePointAt(0) ?? 0,
+    ).buffer;
     folderPath = '';
   } else if (
     inline.kind === 'folder' &&
@@ -898,6 +927,29 @@ export function loadViewerFolderEntryBytes(
 ): Promise<ArrayBuffer> {
   return retryViewerRequest(
     (requestSignal) => loadViewerFolderEntryBytesOnce(resolution, authority, path, requestSignal),
+    signal,
+  );
+}
+
+export function loadViewerSealedSheet(
+  resolution: FolderShareResolution,
+  authority: ViewerAuthority,
+  signal?: AbortSignal,
+): Promise<unknown> {
+  viewerShareActionUrl(resolution, authority);
+  const base =
+    authority.accessType === 'protected'
+      ? `/api/v1/public/shares/${encodeURIComponent(authority.shareId)}`
+      : `/api/v1/public/shares/by-selector/${encodeURIComponent(authority.publicCode)}`;
+  const query = new URLSearchParams({ revisionId: resolution.revision.revisionId });
+  return retryViewerRequest(
+    async (requestSignal) =>
+      responseJson(
+        await anonymousFetch(`${base}/live/sheet?${query}`, {
+          ...anonymousRequest(requestSignal),
+          credentials: authority.accessType === 'protected' ? 'same-origin' : 'omit',
+        }),
+      ),
     signal,
   );
 }

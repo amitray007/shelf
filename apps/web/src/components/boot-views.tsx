@@ -3,6 +3,7 @@
 
 export function ArtifactLoadingState({ label = 'Loading artifact…' }: { readonly label?: string }) {
   return (
+    // oxlint-disable-next-line jsx-a11y/prefer-tag-over-role -- Keep the existing live region and its layout without native output element behavior.
     <div aria-live="polite" className="state-center artifact-loading-state" role="status">
       <span aria-hidden="true" className="loading-mark" />
       <p>{label}</p>

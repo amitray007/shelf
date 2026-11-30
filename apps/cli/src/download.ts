@@ -2,7 +2,7 @@ import { randomUUID } from 'node:crypto';
 import { link, lstat, open, rename, rm } from 'node:fs/promises';
 import { basename, dirname, resolve } from 'node:path';
 
-import type { RevisionContentDownload } from './client.js';
+import type { ContentDownload } from './client.js';
 import { CliFailure, failure, usageFailure } from './output.js';
 
 export interface SafeDownloadResult {
@@ -32,7 +32,7 @@ async function writeChunk(
 
 /**
  * Streams one authenticated content response into an owner-only temporary file, verifies it
- * against its declared byte count, and publishes it atomically at the requested output path.
+ * against its declared byte count when present, and publishes it atomically at the requested output path.
  * Without `overwrite` an existing path is never replaced.
  */
 export async function downloadToPath(
@@ -40,8 +40,9 @@ export async function downloadToPath(
     readonly outputPath: string;
     readonly overwrite?: boolean;
     readonly failureMessage: string;
+    readonly maxBytes?: number;
   },
-  start: () => Promise<RevisionContentDownload>,
+  start: () => Promise<ContentDownload>,
 ): Promise<SafeDownloadResult> {
   const output = resolve(request.outputPath);
   let existing: Awaited<ReturnType<typeof lstat>> | undefined;
@@ -66,6 +67,10 @@ export async function downloadToPath(
     }
     const download = await start();
     body = download.body;
+    const maxBytes = request.maxBytes ?? Number.POSITIVE_INFINITY;
+    if (download.byteCount !== null && download.byteCount > maxBytes) {
+      throw failure('INTERNAL_ERROR', 'The live export exceeds the download size limit.');
+    }
     const reader = body.getReader();
     let byteCount = 0;
     try {
@@ -73,7 +78,10 @@ export async function downloadToPath(
         const item = await reader.read();
         if (item.done) break;
         byteCount += item.value.byteLength;
-        if (byteCount > download.byteCount) {
+        if (byteCount > maxBytes) {
+          throw failure('INTERNAL_ERROR', 'The live export exceeds the download size limit.');
+        }
+        if (download.byteCount !== null && byteCount > download.byteCount) {
           throw new Error('The content exceeded its declared byte count.');
         }
         await writeChunk(handle, item.value);
@@ -81,7 +89,7 @@ export async function downloadToPath(
     } finally {
       reader.releaseLock();
     }
-    if (byteCount !== download.byteCount) {
+    if (download.byteCount !== null && byteCount !== download.byteCount) {
       throw new Error('The content did not match its declared byte count.');
     }
     await handle.sync();

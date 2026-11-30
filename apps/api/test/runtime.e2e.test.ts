@@ -183,12 +183,14 @@ describePostgres('compiled migrate-to-restart workflow', () => {
 
 async function availablePort(): Promise<number> {
   const socket = createServer();
-  await new Promise<void>((resolvePromise) => socket.listen(0, '127.0.0.1', resolvePromise));
+  await new Promise<void>((resolvePromise) => {
+    socket.listen(0, '127.0.0.1', resolvePromise);
+  });
   const address = socket.address();
   const port = typeof address === 'object' && address !== null ? address.port : 0;
-  await new Promise<void>((resolvePromise, reject) =>
-    socket.close((error) => (error === undefined ? resolvePromise() : reject(error))),
-  );
+  await new Promise<void>((resolvePromise, reject) => {
+    socket.close((error) => (error === undefined ? resolvePromise() : reject(error)));
+  });
   return port;
 }
 

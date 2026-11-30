@@ -11,6 +11,7 @@ import {
   WorkspaceNotFoundError,
 } from '@shelf/auth';
 import {
+  type DashboardCredentialIssueRequest,
   DashboardCredentialIssueRequestSchema,
   WORKSPACE_ID_PATTERN,
   WorkspaceCreateRequestSchema,
@@ -19,6 +20,7 @@ import { AuthorizationDeniedError, ShelfCoreError } from '@shelf/core';
 import type { FastifyInstance, FastifyReply } from 'fastify';
 import { Type } from 'typebox';
 import type { Authenticator } from '../authenticate.js';
+import { liveRevocationsFor } from '../live/revocations.js';
 import { authenticateHumanSession } from '../authenticate.js';
 import type { DashboardHtmlPreviewSettings } from '../html-preview-settings.js';
 
@@ -272,11 +274,7 @@ export function registerDashboardRoutes(
     async (request, reply) => {
       noStore(reply);
       const identity = await authenticateHumanSession(request, dependencies.authenticator);
-      const body = request.body as {
-        actorName: string;
-        grants: Array<{ workspaceId: string; action: 'file.publish' | 'revision.read' }>;
-        expiresAt?: string | null;
-      };
+      const body = request.body as DashboardCredentialIssueRequest;
       try {
         const expiresAt = optionalExpiry(body.expiresAt);
         const issued = await dependencies.access.issue({
@@ -318,14 +316,13 @@ export function registerDashboardRoutes(
       const identity = await authenticateHumanSession(request, dependencies.authenticator);
       const params = request.params as { credentialId: string };
       try {
-        return {
-          apiVersion: 'v1' as const,
-          ...(await dependencies.access.revoke({
-            installationId: identity.installationId,
-            actorId: identity.actorId,
-            credentialId: params.credentialId,
-          })),
-        };
+        const result = await dependencies.access.revoke({
+          installationId: identity.installationId,
+          actorId: identity.actorId,
+          credentialId: params.credentialId,
+        });
+        liveRevocationsFor(app).publish({ kind: 'credential', id: params.credentialId });
+        return { apiVersion: 'v1' as const, ...result };
       } catch (error) {
         mapDashboardError(error);
       }

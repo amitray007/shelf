@@ -1,0 +1,435 @@
+import { randomBytes } from 'node:crypto';
+import { mkdtemp, rm } from 'node:fs/promises';
+import { tmpdir } from 'node:os';
+import { join } from 'node:path';
+import { gunzipSync } from 'node:zlib';
+
+import { LIVE_CONTENT_RESPONSE_BYTES } from '@shelf/contracts';
+import { AuthorizationDeniedError, createOpaqueId } from '@shelf/core';
+import {
+  createPostgresDatabase,
+  createPostgresLiveArtifacts,
+  migratePostgresToLatest,
+  PostgresRevisionRepository,
+} from '@shelf/postgres';
+import type { FastifyInstance } from 'fastify';
+import { Pool } from 'pg';
+import { afterAll, beforeAll, describe, expect, it } from 'vitest';
+
+// XLSX imports run the compiled sheet worker in a Node worker thread.
+import { createShelfApp } from '../dist/app.js';
+import { createLiveContentRegistry } from '../dist/live/content/registry.js';
+
+const adminUrl = process.env.SHELF_TEST_POSTGRES_URL;
+const suite = adminUrl === undefined ? describe.skip : describe;
+const createPath = '/api/v1/live/artifacts';
+const workspace = { installationId: 'installation-live-test', workspaceId: 'workspace-live-test' };
+const owner = { installationId: workspace.installationId, actorId: 'owner' };
+const createBody = {
+  workspaceId: workspace.workspaceId,
+  liveType: 'data',
+  title: 'Report',
+  description: 'Live revenue report',
+};
+const declaration = {
+  schema: {
+    type: 'object',
+    properties: { count: { type: 'integer' } },
+    required: ['count'],
+    additionalProperties: false,
+  },
+  mode: 'append',
+  rowCap: 2,
+};
+
+suite('live artifact HTTP routes with PostgreSQL', () => {
+  const name = `shelf_u5b_${randomBytes(8).toString('hex')}`;
+  const target = new URL(adminUrl ?? 'postgresql://localhost/postgres');
+  target.pathname = `/${name}`;
+  const admin = new Pool({ connectionString: adminUrl });
+  const database = createPostgresDatabase({ connectionString: target.toString() });
+  const artifacts = createPostgresLiveArtifacts(database, (transaction) => ({
+    async sealInitial(input) {
+      if (input.title === 'Fail seal') throw new Error('fixture seal failure');
+      const revisionId = createOpaqueId('rev');
+      const now = new Date();
+      await transaction
+        .insertInto('shelf_revisions')
+        .values({
+          revision_id: revisionId,
+          installation_id: workspace.installationId,
+          workspace_id: input.workspaceId,
+          artifact_id: input.artifactId,
+          // The database accepts live revision kinds before the catalog types do.
+          kind: 'live' as 'file',
+          revision_number: '1',
+          content_id: 'fixture-object',
+          content_hash: `sha256:${'0'.repeat(64)}`,
+          byte_count: '1',
+          total_byte_count: '1',
+          file_count: 1,
+          original_file_name: 'fixture.json',
+          media_type: 'application/vnd.shelf.live-snapshot+json',
+          provenance_classification: 'direct-publish',
+          actor_id: input.actorId,
+          operation: 'file.publish',
+          publisher_metadata: { title: input.title, description: input.description },
+          source_revision_id: null,
+          created_at: now,
+        })
+        .execute();
+      return { revisionId };
+    },
+  }));
+  let stagingRoot: string;
+  let app: FastifyInstance;
+  let sheetsApp: FastifyInstance;
+  let created = false;
+  let markdown = '';
+
+  beforeAll(async () => {
+    await admin.query(`create database ${name}`);
+    created = true;
+    await migratePostgresToLatest(database);
+    await database
+      .insertInto('shelf_actors')
+      .values({
+        actor_id: owner.actorId,
+        installation_id: workspace.installationId,
+        actor_kind: 'service',
+        actor_name: 'Fixture',
+        auth_user_id: null,
+        created_by_actor_id: null,
+        created_at: new Date(),
+        disabled_at: null,
+      })
+      .execute();
+    await database
+      .insertInto('shelf_workspaces')
+      .values({
+        installation_id: workspace.installationId,
+        workspace_id: workspace.workspaceId,
+        created_by_actor_id: owner.actorId,
+        created_at: new Date(),
+        deleted_at: null,
+        deleted_by_actor_id: null,
+      })
+      .execute();
+    stagingRoot = await mkdtemp(join(tmpdir(), 'shelf-live-http-'));
+    const revisionRepository = new PostgresRevisionRepository(database);
+    const content = createLiveContentRegistry();
+    content.register('doc', {
+      async read(settings) {
+        return {
+          apiVersion: 'v1',
+          artifactId: settings.artifactId,
+          format: 'markdown',
+          content: markdown,
+        };
+      },
+      async edit() {
+        throw new Error('Unexpected document edit.');
+      },
+    });
+    function makeApp(sheetsEnabled: boolean) {
+      return createShelfApp({
+        stagingRoot,
+        revisionRepository,
+        authenticator: {
+          async authenticate(request) {
+            const role = request.headers.authorization;
+            if (role === undefined) return undefined;
+            return {
+              ...owner,
+              actorId: role,
+              authenticationMethod: role === 'human' ? 'human-session' : 'access-credential',
+            };
+          },
+        },
+        authorizer: {
+          async authorize(grant) {
+            const allowed =
+              grant.workspaceId === workspace.workspaceId &&
+              {
+                human: ['file.publish', 'revision.read'],
+                editor: ['live.edit', 'revision.read'],
+                feeder: ['live.push'],
+                viewer: ['revision.read'],
+              }[grant.actorId]?.includes(grant.action);
+            if (!allowed) throw new AuthorizationDeniedError();
+          },
+        },
+        liveArtifacts: {
+          persistence: artifacts,
+          content,
+          sheetsEnabled,
+          boardEnabled: sheetsEnabled,
+        },
+      });
+    }
+    app = await makeApp(false);
+    sheetsApp = await makeApp(true);
+  }, 20_000);
+
+  afterAll(async () => {
+    try {
+      await app?.close();
+      await sheetsApp?.close();
+      await database.destroy();
+      if (stagingRoot !== undefined) await rm(stagingRoot, { recursive: true, force: true });
+      if (created) await admin.query(`drop database ${name} with (force)`);
+    } finally {
+      await admin.end();
+    }
+  });
+
+  const headers = (authorization: string) => ({ authorization });
+
+  async function create(input: Record<string, unknown> = {}, targetApp = app) {
+    const response = await targetApp.inject({
+      method: 'POST',
+      url: createPath,
+      headers: headers('editor'),
+      payload: { ...createBody, ...input },
+    });
+    expect(response.statusCode).toBe(201);
+    return response.json<{ artifactId: string }>().artifactId;
+  }
+
+  it('applies the response budget to decoded JSON when the client accepts gzip', async () => {
+    const artifactId = await create({ liveType: 'doc' });
+    const limit = LIVE_CONTENT_RESPONSE_BYTES.markdown;
+    const request = {
+      method: 'GET' as const,
+      url: `${createPath}/${artifactId}/content?format=markdown`,
+      headers: { ...headers('viewer'), 'accept-encoding': 'gzip' },
+    };
+    Object.assign(LIVE_CONTENT_RESPONSE_BYTES, { markdown: 2048 });
+    try {
+      markdown = 'x'.repeat(1200);
+      const allowed = await app.inject(request);
+      expect(allowed.statusCode).toBe(200);
+      expect(allowed.headers['content-encoding']).toBe('gzip');
+      expect(JSON.parse(gunzipSync(allowed.rawPayload).toString())).toMatchObject({
+        content: markdown,
+      });
+
+      markdown = 'x'.repeat(2048);
+      const rejected = await app.inject(request);
+      expect(rejected.statusCode).toBe(413);
+      expect(rejected.json()).toMatchObject({ error: { code: 'LIVE_STATE_TOO_LARGE' } });
+    } finally {
+      Object.assign(LIVE_CONTENT_RESPONSE_BYTES, { markdown: limit });
+    }
+  });
+
+  it('authenticates create, validates slots and rolls back a failed initial seal', async () => {
+    async function post(payload: Record<string, unknown>, role?: string) {
+      return app.inject({
+        method: 'POST',
+        url: createPath,
+        headers: role === undefined ? {} : headers(role),
+        payload,
+      });
+    }
+    expect((await post(createBody)).statusCode).toBe(401);
+    expect((await post(createBody, 'feeder')).statusCode).toBe(403);
+    expect((await post({ ...createBody, title: ' ' }, 'editor')).statusCode).toBe(400);
+    const slot = { slotName: 'revenue', ...declaration };
+    expect((await post({ ...createBody, slots: [slot, slot] }, 'editor')).statusCode).toBe(400);
+    expect(
+      (await post({ ...createBody, title: 'Fail seal', slots: [slot] }, 'editor')).statusCode,
+    ).toBe(500);
+    expect(
+      await database
+        .selectFrom('shelf_artifacts')
+        .select('artifact_id')
+        .where('name', '=', 'Fail seal')
+        .execute(),
+    ).toEqual([]);
+    const id = await create({ slots: [slot] });
+    expect(
+      await artifacts.repositories.getSlot({ artifactId: id, slotName: 'revenue' }),
+    ).toMatchObject(slot);
+    expect(
+      await database
+        .selectFrom('shelf_artifacts')
+        .select('latest_revision_id')
+        .where('artifact_id', '=', id)
+        .executeTakeFirst(),
+    ).toMatchObject({ latest_revision_id: expect.stringMatching(/^rev_/u) });
+  });
+
+  it('authenticates live create and slot push before parsing JSON', async () => {
+    const artifactId = await create();
+    const malformed = (url: string, role?: string) =>
+      app.inject({
+        method: 'POST',
+        url,
+        headers: { 'content-type': 'application/json', ...(role ? headers(role) : {}) },
+        payload: '{',
+      });
+    for (const url of [createPath, `${createPath}/${artifactId}/slots/metrics/versions`]) {
+      expect((await malformed(url)).json()).toMatchObject({
+        error: { code: 'AUTHENTICATION_REQUIRED' },
+      });
+      expect((await malformed(url, 'editor')).statusCode).toBe(400);
+    }
+  });
+
+  it('passes a 10 MiB decoded workbook through to XLSX archive validation', async () => {
+    const response = await sheetsApp.inject({
+      method: 'POST',
+      url: createPath,
+      headers: headers('editor'),
+      payload: {
+        ...createBody,
+        liveType: 'sheet',
+        importContent: {
+          format: 'xlsx',
+          content: Buffer.alloc(10 * 1024 * 1024).toString('base64'),
+        },
+      },
+    });
+    expect(response.statusCode).toBe(400);
+    expect(response.json()).toMatchObject({
+      error: {
+        code: 'INVALID_REQUEST',
+        message: expect.stringContaining('The XLSX archive is invalid'),
+      },
+    });
+  }, 15_000);
+
+  it.each(['board', 'sheet'])('gates %s creation by configuration', async (liveType) => {
+    const response = await app.inject({
+      method: 'POST',
+      url: createPath,
+      headers: headers('editor'),
+      payload: { ...createBody, liveType },
+    });
+    expect(response.statusCode).toBe(422);
+    expect(response.json()).toMatchObject({
+      error: { code: 'LIVE_TYPE_UNAVAILABLE', retryable: false },
+    });
+    const id = await create({ liveType }, sheetsApp);
+    expect(await artifacts.repositories.getSettings(id)).toMatchObject({ liveType });
+  });
+
+  it('rejects unsupported schema keywords in top-level and nested slot declarations', async () => {
+    const artifactId = await create();
+    const url = `${createPath}/${artifactId}/slots/revenue`;
+    for (const schema of [
+      { type: 'object', $id: 123 },
+      { type: 'object', patternProperties: { count: { type: 'integer' } } },
+      { type: 'object', properties: { label: { type: 'string', pattern: '^item' } } },
+      { type: 'object', properties: { label: { type: 'string', format: 'email' } } },
+      {
+        type: 'object',
+        properties: { count: { $ref: '#/properties/other' }, other: { type: 'integer' } },
+      },
+    ]) {
+      const response = await app.inject({
+        method: 'PUT',
+        url,
+        headers: headers('editor'),
+        payload: { mode: 'replace', schema },
+      });
+      expect(response.statusCode).toBe(400);
+      expect(response.json()).toMatchObject({
+        error: { code: 'INVALID_REQUEST', details: [{ field: 'schema' }] },
+      });
+    }
+    expect(
+      await artifacts.repositories.getSlot({ artifactId, slotName: 'revenue' }),
+    ).toBeUndefined();
+  });
+
+  it('reads settings, restricts edit mode, and keeps feeder pushes available when locked', async () => {
+    const artifactId = await create();
+    const root = `${createPath}/${artifactId}`;
+    const slot = `${root}/slots/revenue`;
+    const read = (role: string) =>
+      app.inject({ method: 'GET', url: `${root}/settings`, headers: headers(role) });
+    const lock = (role: string) =>
+      app.inject({
+        method: 'POST',
+        url: `${root}/edit-mode`,
+        headers: headers(role),
+        payload: { editMode: 'locked' },
+      });
+    const declare = (role: string, payload = declaration) =>
+      app.inject({ method: 'PUT', url: slot, headers: headers(role), payload });
+    expect((await read('feeder')).statusCode).toBe(403);
+    expect((await read('viewer')).json()).toMatchObject({
+      artifactId,
+      liveType: 'data',
+      editMode: 'open',
+      epoch: 1,
+    });
+    expect((await lock('viewer')).statusCode).toBe(403);
+    expect((await lock('human')).json()).toMatchObject({ artifactId, editMode: 'locked' });
+    expect((await read('viewer')).json()).toMatchObject({ editMode: 'locked' });
+    expect((await declare('human')).json()).toMatchObject({
+      error: { code: 'LIVE_ARTIFACT_LOCKED' },
+    });
+    expect((await declare('feeder')).statusCode).toBe(403);
+    expect(
+      (await declare('editor', { ...declaration, schema: { type: 'invalid' } })).statusCode,
+    ).toBe(400);
+    expect((await declare('editor')).json()).toMatchObject({
+      slot: { slotName: 'revenue', ...declaration },
+    });
+
+    const push = (payload: Record<string, unknown>, role = 'feeder') =>
+      app.inject({ method: 'POST', url: `${slot}/versions`, headers: headers(role), payload });
+    expect(
+      (await push({ rows: [{ count: 1 }], idempotencyKey: 'locked-human' }, 'human')).json(),
+    ).toMatchObject({ error: { code: 'LIVE_ARTIFACT_LOCKED' } });
+    expect((await push({ rows: [{ count: 1 }] })).statusCode).toBe(400);
+    expect(
+      (await push({ rows: [{ count: 1 }], idempotencyKey: 'first' }, 'viewer')).statusCode,
+    ).toBe(403);
+    expect(
+      (await push({ rows: [{ count: 'wrong' }], idempotencyKey: 'invalid' })).json(),
+    ).toMatchObject({ error: { code: 'INVALID_REQUEST', details: [{ field: 'rows/0/count' }] } });
+    expect((await push({ rows: [{ count: 1 }], idempotencyKey: 'first' })).json()).toMatchObject({
+      version: 1,
+      rowCount: 1,
+      replayed: false,
+    });
+    expect(
+      (await push({ rows: [{ count: 2 }], idempotencyKey: 'second' }, 'editor')).json(),
+    ).toMatchObject({ version: 2, rowCount: 2, replayed: false });
+    expect((await push({ rows: [{ count: 3 }], idempotencyKey: 'third' })).statusCode).toBe(400);
+    expect((await push({ rows: [{ count: 2 }], idempotencyKey: 'first' })).statusCode).toBe(409);
+    expect((await push({ rows: [{ count: 1 }], idempotencyKey: 'first' })).json()).toMatchObject({
+      version: 1,
+      rowCount: 1,
+      replayed: true,
+    });
+    expect(
+      await artifacts.repositories.readSlotVersion({ artifactId, slotName: 'revenue' }),
+    ).toMatchObject({ payload: { inlineRows: [{ count: 1 }, { count: 2 }] } });
+  });
+
+  it('stores payloads above the inline cutoff and rejects payloads past the request cap', async () => {
+    const artifactId = await create({
+      slots: [{ slotName: 'large', schema: { type: 'object' }, mode: 'replace' }],
+    });
+    const push = (length: number, key: string) =>
+      app.inject({
+        method: 'POST',
+        url: `${createPath}/${artifactId}/slots/large/versions`,
+        headers: headers('feeder'),
+        payload: { rows: [{ value: 'a'.repeat(length) }], idempotencyKey: key },
+      });
+    expect((await push(256 * 1024, 'large')).statusCode).toBe(200);
+    expect(
+      await artifacts.repositories.readSlotVersion({ artifactId, slotName: 'large' }),
+    ).toMatchObject({
+      version: 1,
+      payload: { byteCount: 262158, contentId: expect.any(String) },
+    });
+    expect((await push(11 * 1024 * 1024, 'too-big')).statusCode).toBe(400);
+  });
+});

@@ -389,7 +389,7 @@ flowchart LR
 | Disposable PostgreSQL tests | U3 | Migration compatibility and two-connection final-slot contention pass against `SHELF_TEST_POSTGRES_URL`. |
 | `pnpm --filter @shelf/api openapi:generate` | U4, U8 | Generated OpenAPI matches registered runtime schemas with no manual drift. |
 | `pnpm typecheck` | U1-U8 | Every workspace compiles against the evolved contract. |
-| `pnpm check` | U1-U8 | Biome formatting and lint checks pass. |
+| `pnpm check` | U1-U8 | Oxfmt formatting and Oxlint checks pass. |
 | `pnpm build` | U1-U8 | Contracts, core, postgres, API, renderer, CLI, and web production builds complete. |
 | Manual rendered inspection | U6 | The shared modal and Links inspector remain readable at desktop and narrow widths; keyboard focus, labels, feedback, and controls remain usable without crowding. |
 

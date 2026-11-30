@@ -71,5 +71,6 @@ export function createContentStorage(config: ContentStorageConfig): ContentStora
       return new LocalContentStorage({ root: config.root });
     case 'r2':
       return createR2ContentStorage(config);
+    // no default
   }
 }

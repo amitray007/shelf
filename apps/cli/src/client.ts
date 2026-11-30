@@ -1,6 +1,7 @@
 import { openAsBlob } from 'node:fs';
 import { basename } from 'node:path';
 import {
+  type LiveBinaryExportFormat,
   type Artifact,
   type ArtifactDefaultShares,
   type ArtifactDeletionResult,
@@ -50,8 +51,12 @@ import {
   type TrashedArtifact,
   type TrashPage,
 } from '@shelf/contracts';
+import type { Static, TSchema } from 'typebox';
+import { Value } from 'typebox/value';
+
+import type { RemoteContext } from './context.js';
 import { mediaTypeForPath } from './media-type.js';
-import { failure, remoteFailure, usageFailure } from './output.js';
+import { CliFailure, failure, redactEnvelope, remoteFailure, usageFailure } from './output.js';
 
 export interface PublishFileOptions {
   installationUrl: string;
@@ -182,12 +187,14 @@ export interface DownloadFolderEntryContentOptions extends DownloadRevisionConte
   path: string;
 }
 
-export interface RevisionContentDownload {
+export interface ContentDownload<ByteCount extends number | null = number | null> {
   body: ReadableStream<Uint8Array>;
-  byteCount: number;
+  byteCount: ByteCount;
   mediaType: string;
   entityTag: string | null;
 }
+
+export type RevisionContentDownload = ContentDownload<number>;
 
 export interface CreateShareOptions {
   installationUrl: string;
@@ -343,12 +350,12 @@ function installationOrigin(raw: string, allowInsecureLoopback: boolean): URL {
   );
 }
 
-async function responseJson(response: Response): Promise<unknown> {
+async function responseJson(response: Response, maxBytes = MAX_RESPONSE_BYTES): Promise<unknown> {
   try {
     const declaredLength = response.headers.get('content-length');
     if (declaredLength !== null) {
       const parsedLength = Number(declaredLength);
-      if (Number.isSafeInteger(parsedLength) && parsedLength > MAX_RESPONSE_BYTES) {
+      if (Number.isSafeInteger(parsedLength) && parsedLength > maxBytes) {
         await response.body?.cancel().catch(() => undefined);
         throw new Error('Response exceeds the supported size.');
       }
@@ -363,7 +370,7 @@ async function responseJson(response: Response): Promise<unknown> {
         const item = await reader.read();
         if (item.done) break;
         totalBytes += item.value.byteLength;
-        if (totalBytes > MAX_RESPONSE_BYTES) {
+        if (totalBytes > maxBytes) {
           await reader.cancel().catch(() => undefined);
           throw new Error('Response exceeds the supported size.');
         }
@@ -384,19 +391,21 @@ async function cancelResponseBody(response: Response): Promise<void> {
 }
 
 async function requestApiJson<T>(
-  url: URL,
+  initialUrl: URL,
   options: {
     token: string;
     allowInsecureLoopback: boolean;
-    method?: 'DELETE' | 'GET' | 'PATCH' | 'POST';
+    method?: 'DELETE' | 'GET' | 'PATCH' | 'POST' | 'PUT';
     body?: string;
     expectedStatus?: number;
+    maxResponseBytes?: number;
     idempotencyKey?: string;
     redactShareCapabilities?: boolean;
   },
   dependencies: Pick<ShelfClientDependencies, 'fetch'>,
   validate: (value: unknown) => value is T,
 ): Promise<T> {
+  let url = initialUrl;
   for (let redirects = 0; redirects <= 5; redirects += 1) {
     let response: Response;
     try {
@@ -429,8 +438,9 @@ async function requestApiJson<T>(
       url = redirected;
       continue;
     }
-    const payload = await responseJson(response);
-    if (response.status === (options.expectedStatus ?? 200)) {
+    const succeeded = response.status === (options.expectedStatus ?? 200);
+    const payload = await responseJson(response, succeeded ? options.maxResponseBytes : undefined);
+    if (succeeded) {
       if (!validate(payload)) throw failure('INTERNAL_ERROR', 'Shelf returned an invalid result.');
       return payload;
     }
@@ -461,6 +471,44 @@ async function requestApiJson<T>(
     throw failure('INTERNAL_ERROR', 'Shelf returned an invalid error response.');
   }
   throw failure('INTERNAL_ERROR', 'Shelf returned too many redirects.');
+}
+
+export async function requestLiveArtifact<Schema extends TSchema>(
+  context: RemoteContext,
+  request: {
+    path: string;
+    method: 'GET' | 'POST' | 'PUT';
+    body?: unknown;
+    expectedStatus?: number;
+    maxResponseBytes?: number;
+  },
+  response: Schema,
+  fetch: typeof globalThis.fetch = defaultDependencies.fetch,
+): Promise<Static<Schema>> {
+  const allowInsecureLoopback = context.allowInsecureLoopback ?? false;
+  const origin = installationOrigin(context.installationUrl, allowInsecureLoopback);
+  try {
+    return await requestApiJson(
+      new URL(`/api/v1/live/artifacts${request.path}`, origin),
+      {
+        token: context.token,
+        allowInsecureLoopback,
+        method: request.method,
+        ...(request.body === undefined ? {} : { body: JSON.stringify(request.body) }),
+        ...(request.expectedStatus === undefined ? {} : { expectedStatus: request.expectedStatus }),
+        ...(request.maxResponseBytes === undefined
+          ? {}
+          : { maxResponseBytes: request.maxResponseBytes }),
+      },
+      { fetch },
+      (value): value is Static<Schema> => Value.Check(response, value),
+    );
+  } catch (error) {
+    if (error instanceof CliFailure) {
+      throw new CliFailure(redactEnvelope(error.envelope, context.token), error.exitCode);
+    }
+    throw error;
+  }
 }
 
 export async function listArtifacts(
@@ -703,12 +751,18 @@ export async function listArtifactRevisions(
   url.searchParams.set('limit', String(options.limit));
   url.searchParams.set('order', options.order);
   if (options.cursor !== undefined) url.searchParams.set('cursor', options.cursor);
-  return requestApiJson(
+  url.searchParams.set('includeLiveGroups', 'true');
+  const page = await requestApiJson(
     url,
     { token: options.token, allowInsecureLoopback },
     dependencies,
     isArtifactRevisionPage,
   );
+  if (page.liveGroups?.length === 0 && !page.items.some(({ kind }) => kind === 'live')) {
+    const { liveGroups: _emptyGroups, ...history } = page;
+    return history;
+  }
+  return page;
 }
 
 export async function getFolderTree(
@@ -748,11 +802,26 @@ export async function compareRevisions(
   );
 }
 
+interface ContentStreamOptions {
+  token: string;
+  allowInsecureLoopback: boolean;
+}
+
+function requestContentStream(
+  initial: URL,
+  options: ContentStreamOptions & { allowUnknownLength: true },
+  dependencies: Pick<ShelfClientDependencies, 'fetch'>,
+): Promise<ContentDownload>;
+function requestContentStream(
+  initial: URL,
+  options: ContentStreamOptions,
+  dependencies: Pick<ShelfClientDependencies, 'fetch'>,
+): Promise<RevisionContentDownload>;
 async function requestContentStream(
   initial: URL,
-  options: { token: string; allowInsecureLoopback: boolean },
+  options: ContentStreamOptions & { allowUnknownLength?: true },
   dependencies: Pick<ShelfClientDependencies, 'fetch'>,
-): Promise<RevisionContentDownload> {
+): Promise<ContentDownload> {
   const allowInsecureLoopback = options.allowInsecureLoopback;
   let url = initial;
   for (let redirects = 0; redirects <= 5; redirects += 1) {
@@ -763,6 +832,8 @@ async function requestContentStream(
         redirect: 'manual',
         headers: {
           accept: 'application/octet-stream',
+          // The file writer verifies the streamed bytes against Content-Length.
+          'accept-encoding': 'identity',
           authorization: `Bearer ${options.token}`,
         },
       });
@@ -788,12 +859,13 @@ async function requestContentStream(
       throw failure('INTERNAL_ERROR', 'Shelf returned an invalid error response.');
     }
     const declaredLength = response.headers.get('content-length');
-    const byteCount = declaredLength === null ? Number.NaN : Number(declaredLength);
+    const byteCount = declaredLength === null ? null : Number(declaredLength);
     const mediaType = response.headers.get('content-type');
     if (
       response.body === null ||
-      !Number.isSafeInteger(byteCount) ||
-      byteCount < 0 ||
+      (byteCount === null
+        ? options.allowUnknownLength !== true
+        : !Number.isSafeInteger(byteCount) || byteCount < 0) ||
       mediaType === null ||
       mediaType.length === 0
     ) {
@@ -808,6 +880,25 @@ async function requestContentStream(
     };
   }
   throw failure('INTERNAL_ERROR', 'Shelf returned too many redirects.');
+}
+
+export async function downloadLiveExport(
+  context: RemoteContext,
+  artifactId: string,
+  format: LiveBinaryExportFormat,
+  fetch: typeof globalThis.fetch = defaultDependencies.fetch,
+): Promise<ContentDownload> {
+  const allowInsecureLoopback = context.allowInsecureLoopback ?? false;
+  const origin = installationOrigin(context.installationUrl, allowInsecureLoopback);
+  const url = new URL(
+    `/api/v1/live/artifacts/${encodeURIComponent(artifactId)}/export?format=${format}`,
+    origin,
+  );
+  return requestContentStream(
+    url,
+    { token: context.token, allowInsecureLoopback, allowUnknownLength: true },
+    { fetch },
+  );
 }
 
 export async function downloadRevisionContent(

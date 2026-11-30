@@ -672,6 +672,56 @@ describe('recoverable artifact deletion', () => {
     });
   });
 
+  it('returns the committed live recovery when post-recovery sealing fails', async () => {
+    const live = {
+      ...artifact,
+      kind: 'live' as const,
+      liveType: 'doc' as const,
+      retentionMode: 'automatic' as const,
+      autoTrashAt: null,
+      latestRevision: {
+        ...artifact.latestRevision,
+        kind: 'live' as const,
+        rootName: 'draft',
+        fileCount: 3,
+      },
+    };
+    const boundary = { artifactId: live.artifactId, epoch: 1, throughSequence: 2 };
+    const error = new Error('Seal storage unavailable');
+    const afterRecovery = vi.fn().mockRejectedValue(error);
+    const onRecoveryError = vi.fn();
+    const lifecycle = createArtifactLifecycleService({
+      authorizer: { async authorize() {} },
+      artifacts: {},
+      deletions: {
+        async findArtifactForDeletion() {
+          return { artifact: live, deletedAt: '2026-08-18T12:00:00.000Z', recoverableUntil: null };
+        },
+        async deleteArtifact() {
+          return { status: 'not-found' as const };
+        },
+        async recoverArtifact() {
+          return { status: 'recovered' as const, artifact: live, liveBoundary: boundary };
+        },
+      },
+      liveLifecycle: {
+        beforeTrash: { seal: vi.fn(), onError: vi.fn() },
+        afterRecovery,
+        onRecoveryError,
+      },
+    });
+    await expect(
+      lifecycle.recoverArtifact({
+        installationId: live.installationId,
+        actorId: 'actor-publisher',
+        artifactId: live.artifactId,
+        idempotencyKey: 'recover-live',
+      }),
+    ).resolves.toMatchObject({ artifactId: live.artifactId, kind: 'live' });
+    expect(afterRecovery).toHaveBeenCalledExactlyOnceWith(boundary);
+    expect(onRecoveryError).toHaveBeenCalledExactlyOnceWith(error, live.artifactId);
+  });
+
   it('replays recovery by semantic key and rejects reuse for another artifact', async () => {
     const recoverArtifact = vi
       .fn()

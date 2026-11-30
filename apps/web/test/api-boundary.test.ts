@@ -170,7 +170,8 @@ describe('viewer content boundary', () => {
     const payload = await loadViewerPayload(reference, authority, undefined, undefined);
     expect(payload).toMatchObject({ kind: 'folder' });
     expect(payload).not.toHaveProperty('entries');
-    expect(fetch).toHaveBeenCalledTimes(2); // The first page starts before the view mounts.
+    // The first page starts before the view mounts.
+    expect(fetch).toHaveBeenCalledTimes(2);
     await expect(loadViewerFolderPage(resolution, authority)).resolves.toMatchObject({
       nextCursor: 'next-page',
       items: [{ path: 'docs', kind: 'directory' }],
@@ -189,7 +190,8 @@ describe('viewer content boundary', () => {
     ]);
     await loadViewerPayload(reference, authority, undefined, undefined);
     await loadViewerFolderEntries(resolution, authority);
-    expect(fetch).toHaveBeenCalledTimes(4); // Authorization is refreshed; immutable tree pages are reused.
+    // Authorization is refreshed; immutable tree pages are reused.
+    expect(fetch).toHaveBeenCalledTimes(4);
   });
 
   it('returns folder details while the prefetched first page is still loading', async () => {
@@ -709,7 +711,7 @@ describe('viewer content boundary', () => {
       .mockResolvedValueOnce(Response.json(resolution))
       .mockReturnValueOnce(content);
     vi.stubGlobal('fetch', fetch);
-    const rendererConfig = new Promise<{ rendererOrigin?: string }>(() => undefined);
+    const rendererConfig = new Promise<{ rendererOrigin?: string }>(() => {});
 
     const payload = await loadViewerPayload(
       { accessType: 'protected', shareId: SHARE_ID },
@@ -722,7 +724,8 @@ describe('viewer content boundary', () => {
     if (payload.kind !== 'file') throw new Error('Expected a file');
     releaseContent(new Response('notes'));
     await loadViewerFileBytes(payload.resolution, payload.authority);
-    expect(fetch).toHaveBeenCalledTimes(2); // The file view joins the early request.
+    // The file view joins the early request.
+    expect(fetch).toHaveBeenCalledTimes(2);
   });
 
   it('does not speculatively load a file larger than the byte cache', async () => {
@@ -1076,6 +1079,7 @@ describe('viewer content boundary', () => {
     });
     vi.stubGlobal(
       'fetch',
+      // oxlint-disable-next-line unicorn/no-useless-promise-resolve-reject -- The async fetch mock adopts the rejected promise, which defers the offline failure compared with throwing directly.
       vi.fn<typeof globalThis.fetch>(async () => Promise.reject(new Error('offline'))),
     );
 

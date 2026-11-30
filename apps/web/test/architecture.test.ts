@@ -47,7 +47,11 @@ describe('anonymous viewer architecture', () => {
     const persistencePath = path.join(sourceRoot, 'components/review/persistence.ts');
     const capabilityPath = path.join(sourceRoot, 'capability.ts');
     const source = await sourceText(sourceRoot, new Set([persistencePath, capabilityPath]));
-    expect(source).not.toMatch(/@shelf\/(?:api|auth|core|postgres|storage)/);
+    const withoutLiveModels = source.replaceAll(
+      /'@shelf\/core\/live\/(?:doc|data|slides|sheets(?:\/engine)?)'/gu,
+      '',
+    );
+    expect(withoutLiveModels).not.toMatch(/@shelf\/(?:api|auth|core|postgres|storage)/);
     expect(source).not.toContain('localStorage');
     expect(source).not.toContain('srcDoc');
     expect(source).not.toContain('srcdoc');

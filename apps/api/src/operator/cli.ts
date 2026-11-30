@@ -4,20 +4,38 @@ import { open } from 'node:fs/promises';
 import { pathToFileURL } from 'node:url';
 
 import { type CredentialAction, createAccessCredentialService, createHumanAuth } from '@shelf/auth';
-import { PUBLISH_OPERATION, READ_REVISION_OPERATION } from '@shelf/contracts';
-import { createReconciliationService } from '@shelf/core';
-import { createPostgresDatabase, migratePostgresToLatest } from '@shelf/postgres';
+import {
+  LIVE_EDIT_OPERATION,
+  LIVE_PUSH_OPERATION,
+  PUBLISH_OPERATION,
+  READ_REVISION_OPERATION,
+} from '@shelf/contracts';
+import { createReconciliationService, type LiveSnapshotSource } from '@shelf/core';
+import {
+  acquireLiveAdmissionLease,
+  createPostgresDatabase,
+  LiveAdmissionsBusyError,
+  migratePostgresToLatest,
+} from '@shelf/postgres';
 import { Command } from 'commander';
 
 import { installationIdFromEnvironment, requiredEnvironmentValue } from '../environment.js';
 import { createShelfPersistence } from '../persistence.js';
 import { shelfPersistenceConfigFromEnv } from '../persistence-env.js';
 import { loadShelfServerConfig, type ShelfServerEnvironment } from '../server-config.js';
-import { createLocalBackup, restoreLocalBackup, runBackupCommand } from './backup.js';
+import {
+  type BackupCommandRunner,
+  createLocalBackup,
+  restoreLocalBackup,
+  runBackupCommand,
+} from './backup.js';
+import { sealAllLiveGroups } from './live.js';
 import { createOperatorService, type OperatorGrant } from './service.js';
 
 export interface ShelfAdminRuntime {
   env: ShelfServerEnvironment;
+  liveSnapshotSource?: LiveSnapshotSource;
+  backupCommandRunner?: BackupCommandRunner;
   stdout: (chunk: string) => void;
   stderr: (chunk: string) => void;
   readStdin: (maxBytes: number) => Promise<string>;
@@ -25,7 +43,12 @@ export interface ShelfAdminRuntime {
 
 const MAX_PASSWORD_BYTES = 4096;
 const DEFAULT_RECONCILIATION_MINIMUM_AGE_SECONDS = 86_400;
-const CREDENTIAL_ACTIONS = [PUBLISH_OPERATION, READ_REVISION_OPERATION] as const;
+const CREDENTIAL_ACTIONS = [
+  PUBLISH_OPERATION,
+  READ_REVISION_OPERATION,
+  LIVE_EDIT_OPERATION,
+  LIVE_PUSH_OPERATION,
+] as const;
 
 function collect(value: string, previous: string[]): string[] {
   previous.push(value);
@@ -46,7 +69,9 @@ function grants(values: string[]): OperatorGrant[] {
     const workspaceId = value.slice(0, separator);
     const action = value.slice(separator + 1);
     if (workspaceId.length === 0 || !isCredentialAction(action)) {
-      throw new Error('Each grant must be workspace:file.publish or workspace:revision.read.');
+      throw new Error(
+        `Each grant must be workspace:action. Allowed actions: ${CREDENTIAL_ACTIONS.join(', ')}.`,
+      );
     }
     return { workspaceId, action };
   });
@@ -83,23 +108,27 @@ async function readBoundedFile(path: string): Promise<string> {
 
 export async function runShelfAdmin(
   argv: readonly string[],
-  runtime: ShelfAdminRuntime = {
-    env: process.env,
-    stdout: (chunk) => process.stdout.write(chunk),
-    stderr: (chunk) => process.stderr.write(chunk),
-    async readStdin(maxBytes) {
-      const chunks: string[] = [];
-      let bytes = 0;
-      process.stdin.setEncoding('utf8');
-      for await (const chunk of process.stdin) {
-        bytes += Buffer.byteLength(chunk);
-        if (bytes > maxBytes) throw new Error('Password input is too large.');
-        chunks.push(chunk);
-      }
-      return chunks.join('');
-    },
-  },
+  providedRuntime: ShelfAdminRuntime | undefined = undefined,
 ): Promise<number> {
+  const runtime: ShelfAdminRuntime =
+    providedRuntime === undefined
+      ? {
+          env: process.env,
+          stdout: (chunk) => process.stdout.write(chunk),
+          stderr: (chunk) => process.stderr.write(chunk),
+          async readStdin(maxBytes) {
+            const chunks: string[] = [];
+            let bytes = 0;
+            process.stdin.setEncoding('utf8');
+            for await (const chunk of process.stdin) {
+              bytes += Buffer.byteLength(chunk);
+              if (bytes > maxBytes) throw new Error('Password input is too large.');
+              chunks.push(chunk);
+            }
+            return chunks.join('');
+          },
+        }
+      : providedRuntime;
   const program = new Command()
     .name('shelf-admin')
     .exitOverride()
@@ -226,31 +255,93 @@ export async function runShelfAdmin(
       result = await withOperator(runtime.env, (service) => service.revoke(options.credentialId));
     });
 
+  async function withOfflinePersistence<T>(
+    confirmation: string,
+    run: (
+      persistence: ReturnType<typeof createShelfPersistence>,
+      assertLease: () => void,
+    ) => Promise<T>,
+  ): Promise<T> {
+    if (confirmation !== installationIdFromEnvironment(runtime.env)) {
+      throw new Error('The offline confirmation does not match this installation.');
+    }
+    const config = shelfPersistenceConfigFromEnv(runtime.env);
+    let leaseFailure: Error | undefined;
+    const release = await acquireLiveAdmissionLease(config.postgres, 'offline', (error) => {
+      leaseFailure = error;
+    });
+    function assertLease(): void {
+      if (leaseFailure !== undefined) throw leaseFailure;
+    }
+    try {
+      const persistence = createShelfPersistence(config);
+      try {
+        await persistence.assertMetadataCurrent();
+        assertLease();
+        return await run(persistence, assertLease);
+      } finally {
+        await persistence.close();
+      }
+    } finally {
+      await release();
+    }
+  }
+
+  function sealAll(
+    persistence: ReturnType<typeof createShelfPersistence>,
+    offlineConfirmation: string,
+  ) {
+    return sealAllLiveGroups({
+      installationId: installationIdFromEnvironment(runtime.env),
+      offlineConfirmation,
+      repositories: persistence.liveRepositories,
+      contentStore: persistence.contentStore,
+      contentReader: persistence.contentReader,
+      ...(runtime.liveSnapshotSource === undefined ? {} : { source: runtime.liveSnapshotSource }),
+    });
+  }
+
+  program
+    .command('live')
+    .command('seal-all')
+    .requiredOption('--confirm-offline <installation-id>')
+    .action(async (options: { confirmOffline: string }) => {
+      result = await withOfflinePersistence(
+        options.confirmOffline,
+        async (persistence, assertLease) => {
+          const sealed = await sealAll(persistence, options.confirmOffline);
+          assertLease();
+          return sealed;
+        },
+      );
+    });
+
   const backup = program.command('backup');
   backup
     .command('create')
     .requiredOption('--output <directory>')
     .requiredOption('--confirm-offline <installation-id>')
-    .action(async (options: { output: string; confirmOffline: string }) => {
-      if (options.confirmOffline !== installationIdFromEnvironment(runtime.env)) {
-        throw new Error('The offline confirmation does not match this installation.');
-      }
-      const persistence = createShelfPersistence(shelfPersistenceConfigFromEnv(runtime.env));
-      try {
-        await persistence.assertMetadataCurrent();
-        result = await createLocalBackup({
-          environment: runtime.env,
-          outputDirectory: options.output,
-          offlineConfirmation: options.confirmOffline,
-          installations: persistence.installationInventory,
-          references: persistence.referencedContentInventory,
-          content: persistence.contentReader,
-          inventory: persistence.contentInventory,
-          runCommand: runBackupCommand,
-        });
-      } finally {
-        await persistence.close();
-      }
+    .option('--seal-all', 'Seal all live edit groups before taking the backup')
+    .action(async (options: { output: string; confirmOffline: string; sealAll?: boolean }) => {
+      result = await withOfflinePersistence(
+        options.confirmOffline,
+        async (persistence, assertLease) => {
+          if (options.sealAll) await sealAll(persistence, options.confirmOffline);
+          assertLease();
+          return createLocalBackup({
+            environment: runtime.env,
+            outputDirectory: options.output,
+            offlineConfirmation: options.confirmOffline,
+            installations: persistence.installationInventory,
+            references: persistence.referencedContentInventory,
+            content: persistence.contentReader,
+            inventory: persistence.contentInventory,
+            liveGroups: persistence.liveRepositories,
+            runCommand: runtime.backupCommandRunner ?? runBackupCommand,
+            assertLease,
+          });
+        },
+      );
     });
   backup
     .command('restore')
@@ -307,10 +398,10 @@ export async function runShelfAdmin(
     if (result === undefined) throw new Error('A command is required.');
     runtime.stdout(`${JSON.stringify(result)}\n`);
     return 0;
-  } catch {
-    runtime.stderr(
-      `${JSON.stringify({ error: { code: 'ADMIN_FAILED', message: 'Shelf administration failed.' } })}\n`,
-    );
+  } catch (error) {
+    const message =
+      error instanceof LiveAdmissionsBusyError ? error.message : 'Shelf administration failed.';
+    runtime.stderr(`${JSON.stringify({ error: { code: 'ADMIN_FAILED', message } })}\n`);
     return 1;
   }
 }

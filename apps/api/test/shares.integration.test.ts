@@ -25,8 +25,8 @@ function multipart(
   const boundary = 'shelf-share-test-boundary';
   const chunks: string[] = [];
   for (const part of parts) {
-    chunks.push(`--${boundary}\r\n`);
     chunks.push(
+      `--${boundary}\r\n`,
       `Content-Disposition: form-data; name="${part.name}"${part.filename === undefined ? '' : `; filename="${part.filename}"`}\r\n`,
     );
     if (part.type !== undefined) chunks.push(`Content-Type: ${part.type}\r\n`);
@@ -73,11 +73,15 @@ async function publishFile(app: FastifyInstance, value: string, key: string, art
   });
 }
 
+function latestTarget(): { mode: 'latest' } {
+  return { mode: 'latest' };
+}
+
 async function createShare(
   app: FastifyInstance,
   artifactId: string,
   key: string,
-  target: { mode: 'latest' } | { mode: 'pinned'; revisionId: string } = { mode: 'latest' },
+  target: { mode: 'latest' } | { mode: 'pinned'; revisionId: string } = latestTarget(),
   expiresAt: string | null = null,
   accessType: 'protected' | 'public' = 'protected',
   revisionAccess?: 'target-only' | 'shared-history',
@@ -971,7 +975,9 @@ describe('share HTTP boundary', () => {
       payload: { accessType: 'public', target: { mode: 'latest' } },
     });
     await app.inject({ method: 'GET', url: '/api/v1/public/links/LoggedPub123/resolve' });
-    await new Promise<void>((resolve) => stream.write('', resolve));
+    await new Promise<void>((resolve) => {
+      stream.write('', resolve);
+    });
     const logs = chunks.join('');
 
     expect(logs).toContain('LoggedPub123');

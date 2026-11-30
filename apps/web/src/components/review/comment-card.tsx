@@ -48,6 +48,7 @@ export function ReviewAvatarImage({
       <span
         aria-label={alt}
         className="review-avatar-fallback"
+        // oxlint-disable-next-line jsx-a11y/prefer-tag-over-role -- The labelled graphic contains rendered content that an img element cannot contain.
         role="img"
         style={{ width: size, height: size }}
       >
@@ -142,6 +143,7 @@ export function ReviewParticipantAvatar({
   );
 }
 
+// oxlint-disable-next-line eslint/prefer-arrow-callback -- The named component function gives memo its existing display name.
 export const ReviewBody = memo(function ReviewBody({ body }: { readonly body: string }) {
   const keys = new Map<string, number>();
   const keyFor = (value: string) => {
@@ -167,6 +169,7 @@ export const ReviewBody = memo(function ReviewBody({ body }: { readonly body: st
   );
 });
 
+// oxlint-disable-next-line eslint/prefer-arrow-callback -- The named component function gives memo its existing display name.
 export const ReviewThreadCard = memo(function ReviewThreadCard({
   compact = false,
   location,
@@ -193,6 +196,7 @@ export const ReviewThreadCard = memo(function ReviewThreadCard({
         >
           <ReviewAvatar post={first} />
           {thread.resolvedAt !== null ? (
+            // oxlint-disable-next-line jsx-a11y/prefer-tag-over-role -- The labelled graphic contains rendered content that an img element cannot contain.
             <span aria-label="Resolved discussion" className="review-resolved-indicator" role="img">
               <CheckIcon aria-hidden="true" size={9} weight="bold" />
             </span>

@@ -284,12 +284,13 @@ export function usesPreviewUrl(renderer: PassiveRenderer): boolean {
 // Route loaders call this once the content kind is known so the matching
 // lazy renderer chunk downloads in parallel with the content bytes.
 export function prefetchRendererModules(revision: {
-  readonly kind: 'file' | 'folder';
+  readonly kind: 'file' | 'folder' | 'live';
   readonly mediaType?: string;
   readonly originalFileName?: string;
 }): void {
   // Prefetch is best effort. The mounted lazy module retries and sends failures
   // through the route's existing error boundary.
+  if (revision.kind === 'live') return;
   const warm = (load: Promise<unknown>) => void load.catch(() => undefined);
   if (revision.kind === 'folder') {
     warm(import('./components/folder-browser.js'));

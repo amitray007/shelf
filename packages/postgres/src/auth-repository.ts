@@ -41,7 +41,7 @@ function isUniqueViolation(error: unknown): boolean {
   return false;
 }
 
-export interface InstallationCredentialSummary extends ManagedAccessCredentialSummary {}
+export type InstallationCredentialSummary = ManagedAccessCredentialSummary;
 
 interface CredentialPageCursor {
   createdAt: Date;
@@ -335,6 +335,7 @@ export class PostgresAuthRepository implements AccessCredentialRepository {
       installation_id: string;
       actor_id: string;
       credential_id: string;
+      actor_name: string;
     }>`
       update shelf_access_credentials as credential
       set last_used_at = ${input.usedAt}
@@ -346,7 +347,7 @@ export class PostgresAuthRepository implements AccessCredentialRepository {
         and actor.actor_id = credential.actor_id
         and actor.installation_id = credential.installation_id
         and actor.disabled_at is null
-      returning credential.installation_id, credential.actor_id, credential.credential_id
+      returning credential.installation_id, credential.actor_id, credential.credential_id, actor.actor_name
     `.execute(this.#database);
     const row = result.rows[0];
     if (row === undefined) return undefined;
@@ -354,6 +355,7 @@ export class PostgresAuthRepository implements AccessCredentialRepository {
       installationId: row.installation_id,
       actorId: row.actor_id,
       credentialId: row.credential_id,
+      displayName: row.actor_name,
       authenticationMethod: 'access-credential',
     };
   }

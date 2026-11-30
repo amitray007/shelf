@@ -32,10 +32,15 @@ import {
   loadArtifactComments,
   renameArtifact,
   restoreArtifact,
+  restoreLiveArtifact,
   revokeShare,
   updateArtifactCommentPost,
   updateArtifactCommentThread,
 } from './api.js';
+import { liveArtifactPath, liveArtifactTypes } from './live-artifact-types.js';
+import { LiveArtifactPreview } from './live-artifact-preview.js';
+import { LiveRevisionGroup } from './live-revision-group.js';
+import { LiveEditModeControl } from './live-edit-mode.js';
 import { ArtifactShareDialog } from './artifact-share-dialog.js';
 import { DeleteArtifactDialog } from './delete-artifact-dialog.js';
 import { Modal } from './dialogs.js';
@@ -86,6 +91,7 @@ function RenameDialog({
       void revalidator.revalidate();
     } catch (caught) {
       setError(caught instanceof DashboardApiError ? caught.message : 'Rename failed.');
+      // oxlint-disable-next-line react/todo -- React Compiler skips functions with a finally clause.
     } finally {
       setBusy(false);
     }
@@ -152,18 +158,17 @@ function RestoreDialog({
       if (idempotencyRef.current?.revisionId !== revision.revisionId) {
         idempotencyRef.current = { revisionId: revision.revisionId, key: crypto.randomUUID() };
       }
-      await restoreArtifact(
-        workspaceId,
-        artifactId,
-        revision.revisionId,
-        idempotencyRef.current.key,
-      );
+      const { key } = idempotencyRef.current;
+      await (revision.kind === 'live'
+        ? restoreLiveArtifact(artifactId, revision.revisionId, key)
+        : restoreArtifact(workspaceId, artifactId, revision.revisionId, key));
       idempotencyRef.current = undefined;
       onClose();
       onRestored();
       void revalidator.revalidate();
     } catch (caught) {
       setError(caught instanceof DashboardApiError ? caught.message : 'Restore failed.');
+      // oxlint-disable-next-line react/todo -- React Compiler skips functions with a finally clause.
     } finally {
       setBusy(false);
     }
@@ -185,7 +190,13 @@ function RestoreDialog({
       <div className="dialog-form">
         <div className="confirmation-block">
           <span>Source</span>
-          <strong>{revision === null ? '' : revisionSourceName(revision)}</strong>
+          <strong>
+            {revision === null
+              ? ''
+              : revision.kind === 'live'
+                ? revision.publisherMetadata.title
+                : revisionSourceName(revision)}
+          </strong>
           <code>{revision?.revisionId}</code>
         </div>
         {error === undefined ? null : <p className="form-error">{error}</p>}
@@ -220,6 +231,7 @@ function ShareRow({ share }: { readonly share: ShareManagementSummary }) {
       void revalidator.revalidate();
     } catch (caught) {
       setError(caught instanceof DashboardApiError ? caught.message : 'Share revocation failed.');
+      // oxlint-disable-next-line react/todo -- React Compiler skips functions with a finally clause.
     } finally {
       setBusy(false);
     }
@@ -361,7 +373,9 @@ export function ArtifactPage() {
   const [commentSaving, setCommentSaving] = useState(false);
   const [commentError, setCommentError] = useState<string>();
   const pendingRootDeletionRef = useRef<Set<string>>(new Set());
+  // oxlint-disable-next-line react/set-state-in-effect -- Revalidated loader data replaces the local thread list.
   useEffect(() => setCommentThreads(payload.comments), [payload.comments]);
+  // oxlint-disable-next-line react/set-state-in-effect -- Revalidated loader data resets the pagination cursor.
   useEffect(() => setCommentNextCursor(payload.commentsNextCursor), [payload.commentsNextCursor]);
   const activePanel = inspectorPanel(searchParams.get('panel'));
   const historyOrder = searchParams.get('historyOrder') === 'oldest' ? 'oldest' : 'newest';
@@ -499,6 +513,7 @@ export function ArtifactPage() {
     } catch (cause) {
       setCommentError(cause instanceof Error ? cause.message : 'Could not reply to this thread.');
       throw cause;
+      // oxlint-disable-next-line react/todo -- React Compiler skips functions with a finally clause.
     } finally {
       setCommentSaving(false);
     }
@@ -519,6 +534,7 @@ export function ArtifactPage() {
     } catch (cause) {
       setCommentError(cause instanceof Error ? cause.message : 'Could not update this thread.');
       throw cause;
+      // oxlint-disable-next-line react/todo -- React Compiler skips functions with a finally clause.
     } finally {
       setCommentSaving(false);
     }
@@ -542,6 +558,7 @@ export function ArtifactPage() {
     } catch (cause) {
       setCommentError(cause instanceof Error ? cause.message : fallbackMessage);
       throw cause;
+      // oxlint-disable-next-line react/todo -- React Compiler skips functions with a finally clause.
     } finally {
       setCommentSaving(false);
     }
@@ -555,6 +572,7 @@ export function ArtifactPage() {
   const loadOlderComments = async () => {
     if (commentNextCursor === null || loadingOlderComments) return;
     setLoadingOlderComments(true);
+    // oxlint-disable-next-line react/todo -- React Compiler skips functions with a finally clause.
     try {
       const page = await loadArtifactComments(
         artifact.workspaceId,
@@ -574,7 +592,11 @@ export function ArtifactPage() {
     }
   };
   const latest = artifact.latestRevision;
+  const live = artifact.kind === 'live';
+  const liveTypeLabel = liveArtifactTypes.find(({ value }) => value === artifact.liveType)?.label;
   const viewingLatest = viewedRevision.revisionId === latest.revisionId;
+  const canViewHistory = !live || artifact.liveType === 'sheet' || artifact.liveType === 'slides';
+  const previewRevision = canViewHistory ? viewedRevision : latest;
   const artifactTitle = viewedRevision.publisherMetadata.title?.trim() || artifact.name;
   const artifactDescription = viewedRevision.publisherMetadata.description?.trim();
   return (
@@ -602,16 +624,26 @@ export function ArtifactPage() {
           )}
         </div>
         <div className="heading-actions">
-          <LinkButton
-            className="artifact-preview-action"
-            href={`/preview/${encodeURIComponent(artifact.artifactId)}${viewingLatest ? '' : `?revision=${encodeURIComponent(viewedRevision.revisionId)}`}`}
-            icon={EyeIcon}
-            rel="noopener noreferrer"
-            target="_blank"
-            variant="secondary"
-          >
-            Preview
-          </LinkButton>
+          {live ? (
+            <LinkButton
+              href={liveArtifactPath(artifact.workspaceId, artifact.artifactId)}
+              icon={PencilSimpleIcon}
+              variant="secondary"
+            >
+              Open live editor
+            </LinkButton>
+          ) : (
+            <LinkButton
+              className="artifact-preview-action"
+              href={`/preview/${encodeURIComponent(artifact.artifactId)}${viewingLatest ? '' : `?revision=${encodeURIComponent(viewedRevision.revisionId)}`}`}
+              icon={EyeIcon}
+              rel="noopener noreferrer"
+              target="_blank"
+              variant="secondary"
+            >
+              Preview
+            </LinkButton>
+          )}
           <Button
             className="artifact-share-action"
             icon={ShareNetworkIcon}
@@ -650,15 +682,17 @@ export function ArtifactPage() {
           <section className="managed-stage" aria-labelledby="preview-heading">
             <header className="managed-stage-bar">
               <span className="managed-stage-label" id="preview-heading">
-                Artifact Preview
+                {live ? `Live ${liveTypeLabel?.toLowerCase() ?? 'artifact'}` : 'Artifact Preview'}
               </span>
               <div className="managed-stage-actions">
                 <span>
-                  {viewingLatest
-                    ? `${ordinal(viewedRevision.revisionNumber)} Revision`
-                    : `Viewing ${ordinal(viewedRevision.revisionNumber)} Revision`}
+                  {live
+                    ? `${ordinal(previewRevision.revisionNumber)} Revision · Sealed`
+                    : viewingLatest
+                      ? `${ordinal(viewedRevision.revisionNumber)} Revision`
+                      : `Viewing ${ordinal(viewedRevision.revisionNumber)} Revision`}
                 </span>
-                {viewingLatest ? null : (
+                {!canViewHistory || viewingLatest ? null : (
                   <Button
                     onClick={() => viewRevision(latest)}
                     size="sm"
@@ -681,47 +715,65 @@ export function ArtifactPage() {
                 />
               </div>
             </header>
-            <ManagedArtifactContent
-              bytes={payload.bytes}
-              entries={payload.entries}
-              discussionOpen={discussionOpen}
-              revision={viewedRevision}
-              review={{
-                activeThreadId,
-                canCreateThread: false,
-                error: commentError,
-                focusLine: focusedLine,
-                focusRequestId,
-                onNavigateToThread: navigateToThread,
-                loading: false,
-                loadingOlder: loadingOlderComments,
-                nextCursor: commentNextCursor,
-                moderator: true,
-                mode: discussionOpen ? 'discussion' : 'tree',
-                onCreateThread: async () => {
-                  throw new Error('Moderators reply from an existing discussion.');
-                },
-                onDeletePost: deletePost,
-                onEditPost: editPost,
-                onModeratePost: moderatePost,
-                onModeChange: setDiscussionMode,
-                onLoadOlder: loadOlderComments,
-                onReply: replyToThread,
-                onSelectThread: selectThread,
-                onSetThreadStatus: setThreadStatus,
-                ...(viewedRevision.kind === 'folder'
-                  ? {
-                      onSidebarToggle: () => setFolderSidebarOpen((open) => !open),
-                      sidebarControlsId: 'managed-folder-sidebar-content',
-                      sidebarOpen: folderSidebarOpen,
-                    }
-                  : {}),
-                saving: commentSaving,
-                revisionId: viewedRevision.revisionId,
-                threads: commentThreads,
-              }}
-              onDiscussionToggle={toggleDiscussion}
-            />
+            {live && artifact.liveType !== undefined ? (
+              <>
+                <LiveArtifactPreview
+                  artifactId={artifact.artifactId}
+                  key={previewRevision.revisionId}
+                  liveType={artifact.liveType}
+                  revisionId={previewRevision.revisionId}
+                />
+                {payload.editMode !== undefined && (
+                  <LiveEditModeControl
+                    artifactId={artifact.artifactId}
+                    initialMode={payload.editMode}
+                    key={`${artifact.artifactId}:${payload.editMode}`}
+                  />
+                )}
+              </>
+            ) : (
+              <ManagedArtifactContent
+                bytes={payload.bytes}
+                entries={payload.entries}
+                discussionOpen={discussionOpen}
+                revision={viewedRevision}
+                review={{
+                  activeThreadId,
+                  canCreateThread: false,
+                  error: commentError,
+                  focusLine: focusedLine,
+                  focusRequestId,
+                  onNavigateToThread: navigateToThread,
+                  loading: false,
+                  loadingOlder: loadingOlderComments,
+                  nextCursor: commentNextCursor,
+                  moderator: true,
+                  mode: discussionOpen ? 'discussion' : 'tree',
+                  onCreateThread: async () => {
+                    throw new Error('Moderators reply from an existing discussion.');
+                  },
+                  onDeletePost: deletePost,
+                  onEditPost: editPost,
+                  onModeratePost: moderatePost,
+                  onModeChange: setDiscussionMode,
+                  onLoadOlder: loadOlderComments,
+                  onReply: replyToThread,
+                  onSelectThread: selectThread,
+                  onSetThreadStatus: setThreadStatus,
+                  ...(viewedRevision.kind === 'folder'
+                    ? {
+                        onSidebarToggle: () => setFolderSidebarOpen((open) => !open),
+                        sidebarControlsId: 'managed-folder-sidebar-content',
+                        sidebarOpen: folderSidebarOpen,
+                      }
+                    : {}),
+                  saving: commentSaving,
+                  revisionId: viewedRevision.revisionId,
+                  threads: commentThreads,
+                }}
+                onDiscussionToggle={toggleDiscussion}
+              />
+            )}
           </section>
         </Panel>
 
@@ -780,6 +832,9 @@ export function ArtifactPage() {
                       </header>
                       <ol className="revision-list">
                         {history.items.map((revision) => {
+                          const liveGroup = history.liveGroups?.find(
+                            (group) => group.revisionId === revision.revisionId,
+                          );
                           const isLatest = revision.revisionId === latest.revisionId;
                           const isViewed = revision.revisionId === viewedRevision.revisionId;
                           const restoreSourceId =
@@ -809,7 +864,7 @@ export function ArtifactPage() {
                                       <span aria-hidden="true" className="status-dot" />
                                       Latest
                                     </span>
-                                  ) : isViewed ? (
+                                  ) : !canViewHistory ? null : isViewed ? (
                                     <span className="ledger-status" data-viewed="true">
                                       <span aria-hidden="true" className="status-dot" />
                                       Viewing
@@ -836,7 +891,13 @@ export function ArtifactPage() {
                                   )}
                                 </div>
                               </header>
-                              <p className="revision-source">{revisionSourceName(revision)}</p>
+                              {liveGroup === undefined ? (
+                                revision.kind === 'live' ? null : (
+                                  <p className="revision-source">{revisionSourceName(revision)}</p>
+                                )
+                              ) : (
+                                <LiveRevisionGroup group={liveGroup} />
+                              )}
                               {restoreSourceId === undefined ? null : (
                                 <div className="revision-lineage">
                                   <GitForkIcon aria-hidden="true" size={15} />
@@ -853,7 +914,7 @@ export function ArtifactPage() {
                               )}
                               <dl className="revision-metadata">
                                 <div>
-                                  <dt>Published</dt>
+                                  <dt>{revision.kind === 'live' ? 'Saved' : 'Published'}</dt>
                                   <dd>
                                     <time dateTime={revision.createdAt}>
                                       {dateTime(revision.createdAt)}

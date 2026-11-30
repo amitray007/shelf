@@ -135,8 +135,8 @@ for (const kind of ['file', 'folder'] as const) {
             new Promise<string>((resolve) => {
               const script = document.createElement('script');
               script.src = url;
-              script.onload = () => resolve('loaded');
-              script.onerror = () => resolve('blocked');
+              script.addEventListener('load', () => resolve('loaded'), { once: true });
+              script.addEventListener('error', () => resolve('blocked'), { once: true });
               document.body.append(script);
             }),
           `${cdn}/redirect.js`,
@@ -186,7 +186,8 @@ for (const kind of ['file', 'folder'] as const) {
           new Promise<void>((resolve) => {
             const script = document.createElement('script');
             script.src = `${origin}/parent.js`;
-            script.onload = script.onerror = () => resolve();
+            script.addEventListener('load', () => resolve(), { once: true });
+            script.addEventListener('error', () => resolve(), { once: true });
             document.head.append(script);
           }),
         cdn,

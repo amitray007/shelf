@@ -93,13 +93,7 @@ export class ContentCache {
     let pending = this.inFlight.get(serializedKey);
     if (pending === undefined) {
       const controller = new AbortController();
-      pending = {
-        key: serializedKey,
-        controller,
-        consumers: 0,
-        promise: Promise.resolve(undefined as never),
-      };
-      pending.promise = loader(controller.signal).then((bytes) => {
+      const promise = loader(controller.signal).then((bytes) => {
         // A load abandoned by every consumer must not become a cached result,
         // even when an adapter resolves after receiving the abort signal.
         if (controller.signal.aborted) throw controller.signal.reason ?? abortError();
@@ -107,10 +101,14 @@ export class ContentCache {
         this.store(serializedKey, stored);
         return stored;
       });
+      pending = { key: serializedKey, controller, consumers: 0, promise };
       this.inFlight.set(serializedKey, pending);
+      // oxlint-disable-next-line promise/prefer-catch -- The rejection handler must run only when the original promise rejects.
       void pending.promise.then(
         () => {
           if (this.inFlight.get(serializedKey) === pending) this.inFlight.delete(serializedKey);
+
+          return undefined;
         },
         () => {
           if (this.inFlight.get(serializedKey) === pending) this.inFlight.delete(serializedKey);
@@ -153,11 +151,14 @@ export class ContentCache {
         reject(signal.reason ?? abortError());
       };
       signal.addEventListener('abort', onAbort, { once: true });
-      pending.promise.then(
+      // oxlint-disable-next-line promise/prefer-catch -- The rejection handler must run only when the original promise rejects.
+      void pending.promise.then(
         (bytes) => {
           signal.removeEventListener('abort', onAbort);
           release();
           resolve(copyBytes(bytes));
+
+          return undefined;
         },
         (error: unknown) => {
           signal.removeEventListener('abort', onAbort);

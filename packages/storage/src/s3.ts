@@ -64,7 +64,7 @@ function validateBucket(bucket: string): void {
     bucket.length > 255 ||
     bucket.includes('/') ||
     bucket.includes('\\') ||
-    Array.from(bucket).some((character) => character.charCodeAt(0) < 32)
+    Array.from(bucket).some((character) => (character.codePointAt(0) ?? 32) < 32)
   ) {
     throw new Error('Invalid S3 bucket.');
   }
@@ -117,7 +117,7 @@ export class S3ContentStorage implements ContentStorage {
       options.cache === undefined
         ? undefined
         : new CachedContentReader(
-            { read: (content, options) => this.#readStorage(content, options) },
+            { read: (content, stageOptions) => this.#readStorage(content, stageOptions) },
             options.cache,
           );
   }

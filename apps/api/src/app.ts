@@ -63,6 +63,14 @@ import { registerHumanAuthRoutes } from './auth/runtime.js';
 import type { Authenticator } from './authenticate.js';
 import { type ReadinessState, registerHealthRoutes } from './health.js';
 import type { DashboardHtmlPreviewSettings } from './html-preview-settings.js';
+import type { YjsEngine } from './live/engines/yjs/index.js';
+import { type LiveArtifactHttpOptions, registerLiveArtifactRoutes } from './live/artifacts.js';
+import { createLiveEngineRegistry } from './live/engines.js';
+import type { BoardEngine } from './live/engines/tldraw/index.js';
+import { liveRevocationsFor } from './live/revocations.js';
+import { type LiveRoutesOptions, registerLiveRoutes } from './live/routes.js';
+import { registerLiveAssets } from './live/engines/tldraw/assets.js';
+import { liveSlotCaptureLimiter } from './live/slot-captures.js';
 import { registerErrorHandler } from './plugins/errors.js';
 import { registerArtifactRoutes } from './routes/artifacts.js';
 import { registerCommentRoutes } from './routes/comments.js';
@@ -163,11 +171,17 @@ export interface CreateShelfAppOptions {
   generatePublicCode?: PublicShareCodeGenerator;
   commentRepository?: CommentRepository;
   privacyKey?: string | Uint8Array;
+  live?: LiveRoutesOptions & { yjs?: YjsEngine; board?: BoardEngine };
+  liveArtifacts?: LiveArtifactHttpOptions;
+  postgresMaxConnections?: number | undefined;
+  documentLiveRoutes?: boolean;
+  trustProxy?: number | string[];
   multipartLimits?: Partial<ShelfMultipartLimits>;
   logger?: FastifyServerOptions['logger'];
   humanAuth?: HumanAuth;
   health?: ReadinessState;
   rendererPublicOrigin?: string;
+  tldrawLicenseKey?: string;
   allowedFrameOrigins?: readonly string[];
   webRoot?: string;
   dashboardAccess?: DashboardAccessService;
@@ -200,9 +214,22 @@ export async function createShelfApp(options: CreateShelfAppOptions): Promise<Fa
     contentStore = temporaryContentStore;
     contentReader = temporaryContentStore;
   }
+  const trustProxy = options.trustProxy;
   const app = Fastify({
     logger: options.logger ?? false,
+    trustProxy:
+      typeof trustProxy === 'number' ? (_address, hop) => hop < trustProxy : (trustProxy ?? false),
     genReqId: () => randomUUID(),
+  });
+  let closing = false;
+  app.addHook('preClose', (done) => {
+    closing = true;
+    done();
+  });
+  app.addHook('onResponse', (_request, _reply, done) => {
+    // Node closes sockets idle at shutdown. Reap keep-alive sockets as active replies finish.
+    if (closing) app.server.closeIdleConnections();
+    done();
   });
   // Before any route: share JSON, documents, and text content all leave compressed.
   registerResponseCompression(app);
@@ -274,8 +301,58 @@ export async function createShelfApp(options: CreateShelfAppOptions): Promise<Fa
     },
   });
   await app.register(multipart, { throwFileSizeLimit: true, limits });
+  registerErrorHandler(app);
+  const live =
+    options.live ??
+    (options.documentLiveRoutes === true
+      ? {
+          origin: 'https://shelf.example',
+          engines: createLiveEngineRegistry(),
+          artifacts: {
+            async findActiveLiveArtifact() {
+              return undefined;
+            },
+            async mayEdit() {
+              return false;
+            },
+          },
+        }
+      : undefined);
+  let mintLiveTicket: Awaited<ReturnType<typeof registerLiveRoutes>>['mint'] | undefined;
+  liveSlotCaptureLimiter(app, options.postgresMaxConnections);
+  if (live !== undefined) {
+    options.live?.yjs?.register(live.engines);
+    const { mint, mintBoardAgentTicket } = await registerLiveRoutes(app, dependencies, live);
+    mintLiveTicket = mint;
+    if (options.live?.board !== undefined)
+      options.live.board.register(app, dependencies, live, mintBoardAgentTicket);
+    else if (options.liveArtifacts !== undefined)
+      registerLiveAssets(
+        app,
+        dependencies,
+        live,
+        options.liveArtifacts.persistence.repositories,
+        false,
+      );
+  }
+  if (options.liveArtifacts !== undefined || options.documentLiveRoutes === true) {
+    registerLiveArtifactRoutes(
+      app,
+      dependencies,
+      options.liveArtifacts,
+      options.documentLiveRoutes,
+      mintLiveTicket,
+      live?.origin,
+    );
+  }
   if (options.health !== undefined) registerHealthRoutes(app, options.health);
-  if (options.humanAuth !== undefined) await registerHumanAuthRoutes(app, options.humanAuth);
+  if (options.humanAuth !== undefined) {
+    await registerHumanAuthRoutes(
+      app,
+      options.humanAuth,
+      options.live === undefined ? undefined : liveRevocationsFor(app),
+    );
+  }
   app.addSchema(PublishResultSchema);
   app.addSchema(FolderPublishResultSchema);
   app.addSchema(FolderTreePageSchema);
@@ -304,12 +381,22 @@ export async function createShelfApp(options: CreateShelfAppOptions): Promise<Fa
   app.addSchema(CommentThreadPageSchema);
   app.addSchema(CommentSummarySchema);
   app.addSchema(InlineContentSchema);
-  registerErrorHandler(app);
   await registerPublishRoute(app, dependencies, limits);
   await registerFolderRoutes(app, dependencies);
-  await registerArtifactRoutes(app, dependencies);
+  await registerArtifactRoutes(
+    app,
+    dependencies,
+    options.liveArtifacts?.persistence.repositories,
+    options.liveArtifacts?.restore,
+    options.liveArtifacts?.lifecycle,
+  );
   await registerRevisionRoutes(app, dependencies);
-  const shareReader = await registerShareRoutes(app, dependencies);
+  const shareReader = await registerShareRoutes(
+    app,
+    dependencies,
+    options.liveArtifacts?.lifecycle,
+    options.liveArtifacts?.persistence.repositories,
+  );
   await registerCommentRoutes(app, dependencies);
   if (options.dashboardAccess !== undefined) {
     registerDashboardRoutes(app, {
@@ -326,27 +413,34 @@ export async function createShelfApp(options: CreateShelfAppOptions): Promise<Fa
       settings: options.htmlPreviewSettings,
     });
   }
-  registerPublicConfigRoute(app, options.rendererPublicOrigin);
-  app.get('/llms.txt', { schema: { hide: true } }, async (_request, reply) => {
-    return reply
+  registerPublicConfigRoute(
+    app,
+    options.rendererPublicOrigin,
+    options.tldrawLicenseKey,
+    options.liveArtifacts?.sheetsEnabled,
+  );
+  app.get('/llms.txt', { schema: { hide: true } }, async (_request, reply) =>
+    reply
       .header('Cache-Control', 'no-store')
       .header('X-Content-Type-Options', 'nosniff')
       .header('X-Robots-Tag', 'noindex, nofollow, noarchive')
       .header('Referrer-Policy', 'no-referrer')
       .type('text/plain; charset=utf-8')
-      .send(SHARE_READER_GUIDE);
-  });
-  app.get('/api/v1/openapi.json', { schema: { hide: true } }, async (_request, reply) => {
-    return reply
+      .send(SHARE_READER_GUIDE),
+  );
+  app.get('/api/v1/openapi.json', { schema: { hide: true } }, async (_request, reply) =>
+    reply
       .header('Cache-Control', 'no-store')
       .header('X-Content-Type-Options', 'nosniff')
       .header('X-Robots-Tag', 'noindex, nofollow, noarchive')
-      .send(app.swagger());
-  });
+      .send(app.swagger()),
+  );
   if (options.webRoot !== undefined) {
     await registerWebApp(app, {
       root: options.webRoot,
+      ...(live === undefined ? {} : { origin: live.origin }),
       shareReader,
+      sheetEditorWasm: options.liveArtifacts?.sheetsEnabled === true,
       ...(options.rendererPublicOrigin === undefined
         ? {}
         : { rendererOrigin: options.rendererPublicOrigin }),

@@ -1,4 +1,10 @@
-import { FOLDER_LIMITS, type FolderEntry, type FolderTreePage } from '@shelf/contracts';
+import {
+  FOLDER_LIMITS,
+  LIVE_SNAPSHOT_FILES,
+  type FolderEntry,
+  type FolderTreePage,
+  type LiveType,
+} from '@shelf/contracts';
 
 import { boundaryFailure } from '../errors.js';
 import type { FolderRevisionRepository, StoredFolderRevision } from '../folders/publish.js';
@@ -69,6 +75,14 @@ function publicEntry(
     contentHash: value.content.contentHash,
     byteCount: value.content.byteCount,
   };
+}
+
+function isVisitorPath(path: string, revision: StoredFolderRevision, liveType?: LiveType): boolean {
+  if (revision.liveSnapshot && path === LIVE_SNAPSHOT_FILES.state) return false;
+  return (
+    liveType !== 'sheet' ||
+    (path !== LIVE_SNAPSHOT_FILES.slots && path !== 'slots' && !path.startsWith('slots/'))
+  );
 }
 
 function validFileScope(
@@ -232,13 +246,16 @@ export function createShareAccessService(dependencies: {
       } catch (error) {
         throw boundaryFailure('SERVICE_UNAVAILABLE', 'Shared folder tree lookup failed.', error);
       }
+      const { liveType } = resolved.artifact;
       return {
         apiVersion: 'v1',
         revisionId: revision.revisionId,
         contentHash: revision.manifest.contentHash,
         byteCount: revision.totalByteCount,
         fileCount: revision.fileCount,
-        items: page.items.map(publicEntry),
+        items: page.items
+          .filter(({ path }) => isVisitorPath(path, revision, liveType))
+          .map(publicEntry),
         nextCursor: page.nextPath === undefined ? null : encodeCursor(page.nextPath),
       };
     },
@@ -272,6 +289,8 @@ export function createShareAccessService(dependencies: {
       ) {
         throw new ShareNotFoundError();
       }
+      if (!isVisitorPath(request.path, revision, resolved.artifact.liveType))
+        throw new ShareNotFoundError();
       let entry: Awaited<ReturnType<FolderRevisionRepository['findFolderEntry']>>;
       try {
         entry = await dependencies.folders.findFolderEntry({

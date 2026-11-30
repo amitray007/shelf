@@ -8,9 +8,9 @@ import { S3ContentStorage } from '../src/index.js';
 
 async function collectBody(body: unknown): Promise<Buffer> {
   if (body instanceof Uint8Array) return Buffer.from(body);
-  const chunks: Uint8Array[] = [];
-  for await (const chunk of body as AsyncIterable<Uint8Array>) chunks.push(chunk);
-  return Buffer.concat(chunks);
+  const bodyChunks: Uint8Array[] = [];
+  for await (const chunk of body as AsyncIterable<Uint8Array>) bodyChunks.push(chunk);
+  return Buffer.concat(bodyChunks);
 }
 
 class InMemoryS3RequestHandler {

@@ -1,3 +1,4 @@
+import type { CredentialAction } from '@shelf/auth';
 import { type Generated, Kysely, PostgresDialect, type Selectable } from 'kysely';
 import { Pool, type PoolConfig } from 'pg';
 
@@ -6,7 +7,7 @@ export interface ArtifactTable {
   installation_id: string;
   workspace_id: string;
   name: string;
-  kind: 'file' | 'folder';
+  kind: 'file' | 'folder' | 'live';
   latest_revision_id: string | null;
   created_at: Date;
   updated_at: Date;
@@ -24,7 +25,7 @@ export interface RevisionTable {
   installation_id: string;
   workspace_id: string;
   artifact_id: string;
-  kind: 'file' | 'folder';
+  kind: 'file' | 'folder' | 'live';
   revision_number: string;
   content_id: string;
   content_hash: string;
@@ -202,7 +203,7 @@ export interface ActorGrantTable {
   installation_id: string;
   actor_id: string;
   workspace_id: string;
-  action: 'file.publish' | 'revision.read';
+  action: CredentialAction;
   granted_by_actor_id: string;
   granted_at: Date;
 }
@@ -268,12 +269,14 @@ export interface PostgresDatabaseOptions {
   ssl?: PoolConfig['ssl'];
 }
 
+export const DEFAULT_POSTGRES_MAX_CONNECTIONS = 10;
+
 export function createPostgresDatabase(options: PostgresDatabaseOptions): ShelfPostgresDatabase {
   if (options.connectionString.length === 0)
     throw new Error('PostgreSQL connectionString is required.');
   const pool = new Pool({
     connectionString: options.connectionString,
-    max: options.maxConnections ?? 10,
+    max: options.maxConnections ?? DEFAULT_POSTGRES_MAX_CONNECTIONS,
     connectionTimeoutMillis: options.connectionTimeoutMillis ?? 5_000,
     ...(options.idleTimeoutMillis === undefined
       ? {}

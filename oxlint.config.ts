@@ -1,0 +1,55 @@
+import { defineConfig } from 'oxlint';
+import core from 'ultracite/oxlint/core';
+
+export default defineConfig({
+  env: core.env,
+  extends: [core],
+  ignorePatterns: core.ignorePatterns,
+  overrides: [
+    {
+      // Package entry points are intentional public barrels.
+      files: ['packages/*/src/index.ts', 'apps/*/src/index.ts'],
+      rules: { 'oxc/no-barrel-file': 'off' },
+    },
+  ],
+  rules: {
+    // Off: conflicts with an established Shelf convention or is style-only; the codebase follows the opposite pattern consistently.
+    'eslint/curly': 'off',
+    'eslint/func-style': 'off',
+    'eslint/require-await': 'off',
+    'eslint/no-await-in-loop': 'off',
+    'eslint/no-use-before-define': 'off',
+    'unicorn/no-useless-undefined': 'off',
+    'import/consistent-type-specifier-style': 'off',
+    'typescript/method-signature-style': 'off',
+    'unicorn/text-encoding-identifier-case': 'off',
+    'unicorn/numeric-separators-style': 'off',
+    'unicorn/no-await-expression-member': 'off',
+    'eslint/require-unicode-regexp': 'off',
+    'eslint/prefer-destructuring': 'off',
+    'eslint/prefer-named-capture-group': 'off',
+    'promise/avoid-new': 'off',
+    'eslint/complexity': 'off',
+    'react/jsx-handler-names': 'off',
+    'unicorn/import-style': 'off',
+    'unicorn/consistent-function-scoping': 'off',
+    'typescript/array-type': 'off',
+    'eslint/no-void': 'off',
+    'unicorn/catch-error-name': 'off',
+    'eslint/no-plusplus': 'off',
+    'eslint/no-bitwise': 'off',
+    'unicorn/switch-case-braces': 'off',
+    'unicorn/no-negated-condition': 'off',
+    'eslint/func-names': 'off',
+    'unicorn/filename-case': 'off',
+    'eslint/max-classes-per-file': 'off',
+    'promise/prefer-await-to-callbacks': 'off',
+    'eslint/no-nested-ternary': 'off',
+    'unicorn/no-array-sort': 'off',
+    'promise/param-names': 'off',
+    'unicorn/prefer-string-replace-all': 'off',
+    'unicorn/prefer-spread': 'off',
+    'unicorn/prefer-dom-node-append': 'off',
+    'eslint/no-empty-function': 'off',
+  },
+});

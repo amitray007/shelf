@@ -79,7 +79,7 @@ export function rangeStillApplies(
 function encodedFileName(value: string): string {
   return encodeURIComponent(value).replace(
     /['()*]/gu,
-    (character) => `%${character.charCodeAt(0).toString(16).toUpperCase()}`,
+    (character) => `%${(character.codePointAt(0) ?? 0).toString(16).toUpperCase()}`,
   );
 }
 
@@ -103,7 +103,7 @@ export function contentDisposition(
   mode: 'inline' | 'attachment',
 ): string {
   const unicodeName = safeFileName(originalFileName, fallback);
-  let asciiName = unicodeName.replace(/[^\x20-\x7e]/gu, '_').replace(/["\\;]/gu, '_');
+  let asciiName = unicodeName.replace(/[^\u0020-\u007E]/gu, '_').replace(/["\\;]/gu, '_');
   if (asciiName === '' || asciiName === '.' || asciiName === '..') asciiName = fallback;
   return `${mode}; filename="${asciiName}"; filename*=UTF-8''${encodedFileName(unicodeName)}`;
 }

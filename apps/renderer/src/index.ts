@@ -1,3 +1,4 @@
+// oxlint-disable-next-line oxc/no-barrel-file -- This export preserves the package or module entry point used by callers.
 export * from './app.js';
 export * from './compression.js';
 export * from './config.js';

@@ -20,6 +20,7 @@ export class ContentByteCache {
     this.objectLimit = Math.floor(limit / 8);
   }
 
+  // oxlint-disable-next-line eslint/class-methods-use-this -- Callers use the content cache instance to compute its entry key.
   key(content: SealedContent): string {
     return `${content.contentId}:${content.contentHash}`;
   }
@@ -63,7 +64,8 @@ export class ContentByteCache {
     return true;
   }
 
-  reserve(size: number) {
+  reserve(initialSize: number) {
+    let size = initialSize;
     if (!Number.isSafeInteger(size) || size < 0 || this.#limit === 0 || size > this.objectLimit)
       return undefined;
     let charge = Math.max(1, size);
@@ -151,7 +153,10 @@ function waitForProgress(pending: PendingRead, signal: AbortSignal | undefined):
       signal?.removeEventListener('abort', onAbort);
       resolve();
     };
-    if (signal?.aborted) return reject(signal.reason);
+    if (signal?.aborted) {
+      reject(signal.reason);
+      return;
+    }
     pending.waiters.add(wake);
     signal?.addEventListener('abort', onAbort, { once: true });
   });
@@ -275,6 +280,7 @@ export class CachedContentReader implements ContentReader {
         abort = () => reject(signal?.reason);
         signal?.addEventListener('abort', abort, { once: true });
         if (signal?.aborted) abort();
+        // oxlint-disable-next-line promise/prefer-catch -- The rejection handler must run only when the original promise rejects.
         void phase.then(resolve, reject);
       });
     } catch (error) {

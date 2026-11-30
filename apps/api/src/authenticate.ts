@@ -1,4 +1,4 @@
-import { AuthorizationDeniedError } from '@shelf/core';
+import { AuthorizationDeniedError, type LiveMemberAuthority } from '@shelf/core';
 import type { FastifyRequest } from 'fastify';
 
 import { AuthenticationRequiredError } from './plugins/errors.js';
@@ -10,6 +10,7 @@ export interface AuthenticationContext {
 }
 
 export interface Authenticator {
+  authenticateLive?(request: FastifyRequest): Promise<LiveMemberAuthority | undefined>;
   authenticate(request: FastifyRequest): Promise<AuthenticationContext | undefined>;
 }
 

@@ -7,6 +7,34 @@
     ".": {
       "types": "./dist/index.d.ts",
       "import": "./dist/index.js"
+    },
+    "./live/yjs": {
+      "types": "./dist/live/yjs/index.d.ts",
+      "import": "./dist/live/yjs/index.js"
+    },
+    "./live/doc": {
+      "types": "./dist/live/doc/schema.d.ts",
+      "import": "./dist/live/doc/schema.js"
+    },
+    "./live/data": {
+      "types": "./dist/live/data/index.d.ts",
+      "import": "./dist/live/data/index.js"
+    },
+    "./live/slides": {
+      "types": "./dist/live/slides/schema.d.ts",
+      "import": "./dist/live/slides/schema.js"
+    },
+    "./live/sheets": {
+      "types": "./dist/live/sheets/model.d.ts",
+      "import": "./dist/live/sheets/model.js"
+    },
+    "./live/sheets/engine": {
+      "types": "./dist/live/sheets/engine.d.ts",
+      "import": "./dist/live/sheets/engine.js"
+    },
+    "./live/sheets/node": {
+      "types": "./dist/live/sheets/engine-node.d.ts",
+      "import": "./dist/live/sheets/engine-node.js"
     }
   },
   "files": [
@@ -17,6 +45,17 @@
     "typecheck": "tsc -b"
   },
   "dependencies": {
-    "@shelf/contracts": "workspace:*"
+    "@ironcalc/wasm": "0.9.1",
+    "@ironcalc/wasm-xlsx": "0.9.1",
+    "@shelf/contracts": "workspace:*",
+    "@tiptap/core": "3.35.1",
+    "@tiptap/extension-image": "3.35.1",
+    "@tiptap/extension-table": "3.35.1",
+    "@tiptap/extension-unique-id": "3.35.1",
+    "@tiptap/markdown": "3.35.1",
+    "@tiptap/pm": "3.35.1",
+    "@tiptap/starter-kit": "3.35.1",
+    "lib0": "0.2.119",
+    "yjs": "13.6.33"
   }
 }

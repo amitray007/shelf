@@ -39,10 +39,12 @@ function ReviewNameDialog({
   };
   return (
     <div
+      // oxlint-disable-next-line jsx-a11y/role-supports-aria-props -- The dialog backdrop keeps its existing presentation semantics.
       aria-labelledby="review-visitor-title"
       className="review-dialog-backdrop"
       role="presentation"
     >
+      {/* oxlint-disable-next-line jsx-a11y/prefer-tag-over-role -- The existing panel controls visibility and focus without native dialog behavior. */}
       <form className="review-dialog" onSubmit={submit} role="dialog" aria-modal="true">
         <h2 id="review-visitor-title">{title}</h2>
         <p>{description}</p>
@@ -50,6 +52,7 @@ function ReviewNameDialog({
           <span>Display name</span>
           <input
             aria-label="Display name"
+            // oxlint-disable-next-line jsx-a11y/autocomplete-valid -- nickname is the HTML autocomplete token for this field.
             autoComplete="nickname"
             maxLength={128}
             onChange={(event) => setName(event.target.value)}

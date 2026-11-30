@@ -28,12 +28,14 @@ execution: code
 Shelf will provide a durable home for versioned artifacts, centered on an agent-safe CLI that can publish a file or folder and return a browsable link quickly.
 Artifacts may be files or folders and may be shared through stable links targeting the latest state or an exact revision. The dashboard is a lightweight utility for viewing and occasional management, not the primary creation workflow.
 
+Live artifacts are a third kind. Owners and authorized agents edit live artifacts, and Shelf seals edit groups as immutable revisions. The web dashboard hosts live editors and keeps artifact management lightweight. Latest live shares update while open. Pinned live shares show the sealed revision.
+
 ### Problem Frame
 
 Artifacts produced by people and coding agents are often left in temporary directories, attached to conversations, or uploaded to services that flatten their history.
 Updating the artifact commonly destroys the previous state, while preserving it usually requires manually naming copies or creating a repository that recipients cannot easily browse.
 
-The missing workflow is not collaborative editing or general cloud storage.
+Collaborative editing applies only to live artifacts under the [Live Artifacts plan](2026-11-29-1233-feat-live-artifacts-plan.md#product-contract). General cloud storage remains outside Shelf’s scope.
 It is a predictable way to publish an output, immediately receive a readable or shareable link, update it without losing history, and later inspect exactly what changed and who published it.
 
 ### Key Decisions
@@ -43,11 +45,11 @@ It is a predictable way to publish an output, immediately receive a readable or 
 - **Shelf is open source and self-hostable** (session-settled: user-directed — chosen over a required proprietary service: anyone should be able to run and own an installation). Governs R22-R25.
 - **The CLI is the primary product workflow and the dashboard is a supporting utility** (session-settled: user-directed — chosen after reviewing a Claude Artifact share: agents and people should be able to publish and share without navigating a management UI, while the dashboard remains available for browsing and occasional lifecycle work). Governs R14-R19 and R26.
 - **Shelf has no collections** (session-settled: user-directed — grouping adds management breadth without helping the core publish-to-link job). A share targets one artifact's latest revision or one exact revision. Governs R9-R13 and R19.
-- **Share state is the activity signal for automatic artifact retention.** Prepared default links do not count. Any active non-default custom share pauses cleanup; after the last one becomes inactive, an automatic artifact receives 30 days before Trash. `keep` is the explicit indefinite-retention override. Governs R10-R13.
+- **Share state is the activity signal for automatic artifact retention.** Prepared default links do not count. Any active non-default custom share pauses cleanup; after the last one becomes inactive, an automatic artifact receives 30 days before Trash. `keep` is the explicit indefinite-retention override. Governs R10-R13. For live artifacts, edits and slot pushes also count as activity. The 30-day grace period begins after 30 days without an edit, a push, or an active custom share.
 - **Trash has a fixed 30-day recovery window.** Explicit deletion and automatic retention both hide an artifact in Trash. Explicit deletion transactionally revokes every active share. Recovery never resurrects revoked capabilities; it creates a seven-day Protected recovery lease, while creating a normal custom share recovers the artifact directly. Trash expiry permanently removes metadata and queues unreferenced content for deletion. Governs R12-R15 and F5.
 - **Folder publishes are atomic snapshots.** A revision represents a complete directory state that actually existed, while comparisons can drill into changed files. Governs R3-R6.
 - **Restore preserves history.** Restoring an earlier state creates a new latest revision rather than rewriting or deleting later revisions. Governs R5.
-- **Review is a per-share capability, not a workspace conversation feed.** Each share chooses Off, Private, or Shared comments independently. Existing discussions retain the visibility captured when they were created; disabling comments blocks new writes without erasing authorized history. Governs R27.
+- **Review is a per-share capability, not a workspace conversation feed.** Each share chooses Off, Private, or Shared comments independently. Existing discussions retain the visibility captured when they were created; disabling comments blocks new writes without erasing authorized history. Governs R27. Live threads keep the originating revision anchor and add a live anchor. Docs and slides use a Yjs relative position range, data uses a tile ID, and boards use a tldraw shape ID. A deleted target or earlier document epoch marks the live anchor outdated.
 
 ### Product Model
 
@@ -256,11 +258,11 @@ One person may act as the owner, publisher, viewer, and operator of a personal i
 - Custom domains and domain-specific branding.
 - Public profile pages and broader discovery surfaces.
 - Multi-user teams, role-heavy collaboration, and hosted multi-tenant operation.
-- Real-time artifact previews and automatically updating already-open viewer sessions.
+- Real-time artifact previews and automatically updating already-open viewer sessions for file and folder artifacts.
 
 **Outside this product's identity**
 
-- A collaborative document editor.
+- Collaborative editing for file and folder artifacts.
 - A Git replacement with branching, merging, and source-control semantics.
 - A general-purpose device synchronization drive.
 - A mandatory hosted service that controls access to a self-hosted installation.
@@ -819,7 +821,7 @@ Build the contracts and core service before transport adapters. Add the Fastify 
 
 | Gate | Scope | Done signal |
 |---|---|---|
-| `pnpm format:check` | Repository | Biome reports no formatting or lint violations. |
+| `pnpm format:check` | Repository | Oxfmt reports no formatting violations. |
 | `pnpm typecheck` | All workspaces | TypeScript reports no errors under strict settings. |
 | `pnpm test` | Contracts, core, auth, storage, API, CLI, web, and renderer | Unit, protocol-adapter, integration, socket cancellation, range, auth, share, profile, viewer, dashboard, and CLI parity tests pass; PostgreSQL suites skip unless explicitly configured. |
 | `pnpm build` | All workspaces | Package exports and executable entry points compile without undeclared workspace coupling. |

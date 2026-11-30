@@ -19,7 +19,8 @@ const TINY_XLSX_BASE64 =
 function tinyXlsxFixture(): ArrayBuffer {
   const binary = atob(TINY_XLSX_BASE64);
   const bytes = new Uint8Array(binary.length);
-  for (let index = 0; index < binary.length; index += 1) bytes[index] = binary.charCodeAt(index);
+  for (let index = 0; index < binary.length; index += 1)
+    bytes[index] = binary.codePointAt(index) ?? 0;
   return bytes.buffer;
 }
 
@@ -46,7 +47,7 @@ class FakeNode {
 
   removeChild<T extends FakeNode>(child: T): T {
     const index = this.childNodes.indexOf(child);
-    if (index >= 0) this.childNodes.splice(index, 1);
+    if (index !== -1) this.childNodes.splice(index, 1);
     child.parentNode = null;
     return child;
   }
@@ -105,6 +106,7 @@ class FakeElement extends FakeNode {
     };
   }
 
+  // oxlint-disable-next-line eslint/class-methods-use-this -- The instance method satisfies the adapter contract.
   get innerHTML(): string {
     return '';
   }
@@ -143,6 +145,7 @@ class FakeDocument {
     return new FakeText(this, value);
   }
 
+  // oxlint-disable-next-line eslint/class-methods-use-this -- The instance method satisfies the adapter contract.
   importNode(node: Node): Node {
     return node;
   }
@@ -167,6 +170,7 @@ function makeDocxModule(document: FakeDocument): DocxPreviewModule {
       paragraph.setAttribute('style', 'left: 48px; top: 48px; width: 720px; height: 28px');
       appendText(document, paragraph, 'Visible ');
       const link = document.createElement('a');
+      // oxlint-disable-next-line eslint/no-script-url -- This fixture checks that the preview rejects unsafe link schemes.
       link.setAttribute('href', 'javascript:alert(1)');
       appendText(document, link, 'linked text');
       paragraph.appendChild(link);
@@ -233,6 +237,7 @@ describe('office adapter factories', () => {
     });
     expect(result.truncated).toBe(true);
     expect(serialized).not.toContain('<script');
+    // oxlint-disable-next-line eslint/no-script-url -- This fixture checks that the preview rejects unsafe link schemes.
     expect(serialized).not.toContain('javascript:');
     expect(serialized).not.toContain('href');
     expect(module.renderAsync as ReturnType<typeof vi.fn>).toHaveBeenCalledWith(

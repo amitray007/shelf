@@ -19,12 +19,16 @@ import {
   createArtifactCatalogService,
   createArtifactLifecycleService,
   createArtifactRetentionService,
+  type LiveArtifactLifecycleHooks,
+  type LiveRepositories,
+  type LiveRestoreService,
 } from '@shelf/core';
 import type { FastifyInstance } from 'fastify';
 import { Type } from 'typebox';
 
 import type { ShelfAppDependencies } from '../app.js';
 import { authenticate } from '../authenticate.js';
+import { liveRevocationsFor } from '../live/revocations.js';
 import { requestCancellationSignal } from '../request-cancellation.js';
 import { createAuthenticatedShareLifecycle } from '../share-lifecycle.js';
 
@@ -104,6 +108,7 @@ const ArtifactHistoryQuerySchema = Type.Object(
     limit: Type.Optional(Type.Integer({ minimum: 1, maximum: 100 })),
     cursor: Type.Optional(Type.String({ minLength: 1, maxLength: 2048 })),
     order: Type.Optional(Type.Union([Type.Literal('newest'), Type.Literal('oldest')])),
+    includeLiveGroups: Type.Optional(Type.Boolean()),
   },
   { additionalProperties: false },
 );
@@ -121,6 +126,9 @@ const errorResponses = {
 export async function registerArtifactRoutes(
   app: FastifyInstance,
   dependencies: ShelfAppDependencies,
+  live?: Pick<LiveRepositories, 'readLiveSnapshot' | 'getSettings'>,
+  restore?: LiveRestoreService,
+  liveLifecycle?: LiveArtifactLifecycleHooks,
 ): Promise<void> {
   const catalog = createArtifactCatalogService({
     authorizer: dependencies.authorizer,
@@ -130,6 +138,10 @@ export async function registerArtifactRoutes(
     authorizer: dependencies.authorizer,
     artifacts: dependencies.revisionRepository,
     deletions: dependencies.artifactDeletionRepository,
+    ...(liveLifecycle === undefined ? {} : { liveLifecycle }),
+    ...(live === undefined || restore === undefined
+      ? {}
+      : { live: { repositories: live, restore } }),
     ...(dependencies.artifactClock === undefined ? {} : { clock: dependencies.artifactClock }),
   });
   const retention = createArtifactRetentionService({
@@ -289,12 +301,14 @@ export async function registerArtifactRoutes(
     async (request, reply) => {
       const identity = await authenticate(request, dependencies.authenticator);
       const params = request.params as { artifactId: string };
-      return lifecycle.deleteArtifact({
+      const result = await lifecycle.deleteArtifact({
         installationId: identity.installationId,
         actorId: identity.actorId,
         artifactId: params.artifactId,
         signal: requestCancellationSignal(request, reply),
       });
+      liveRevocationsFor(app).publish({ kind: 'trash', id: params.artifactId });
+      return result;
     },
   );
 
@@ -427,8 +441,9 @@ export async function registerArtifactRoutes(
         limit?: number;
         cursor?: string;
         order?: 'newest' | 'oldest';
+        includeLiveGroups?: boolean;
       };
-      return catalog.listArtifactRevisions({
+      const history = await catalog.listArtifactRevisions({
         installationId: identity.installationId,
         actorId: identity.actorId,
         artifactId: params.artifactId,
@@ -437,6 +452,36 @@ export async function registerArtifactRoutes(
         ...(query.cursor === undefined ? {} : { cursor: query.cursor }),
         signal: requestCancellationSignal(request, reply),
       });
+      if (live === undefined || query.includeLiveGroups !== true) return history;
+      const snapshots = await Promise.all(
+        history.items
+          .filter(({ kind }) => kind === 'live')
+          .map(({ revisionId }) =>
+            live.readLiveSnapshot(history.artifactId, revisionId, { includeActors: true }),
+          ),
+      );
+      return {
+        ...history,
+        liveGroups: snapshots.flatMap((snapshot) => {
+          if (snapshot?.steps === undefined || snapshot.steps.length === 0) return [];
+          const actors = new Map(snapshot.actors?.map((actor) => [actor.actorId, actor]));
+          const contributors = snapshot.contributors ?? [];
+          return [
+            {
+              revisionId: snapshot.revisionId,
+              contributors,
+              contributorDetails: contributors.map((actorId) => actors.get(actorId) ?? { actorId }),
+              steps: snapshot.steps.map(({ stepId, actorId, startedAt, endedAt }) => ({
+                stepId,
+                actorId,
+                ...actors.get(actorId),
+                startedAt: startedAt.toISOString(),
+                endedAt: endedAt.toISOString(),
+              })),
+            },
+          ];
+        }),
+      };
     },
   );
 
@@ -494,6 +539,7 @@ export async function registerArtifactRoutes(
         sourceRevisionId: body.sourceRevisionId,
         idempotencyKey: headers['idempotency-key'],
         requestId: request.id,
+        isAccessCredential: identity.authenticationMethod === 'access-credential',
         signal: requestCancellationSignal(request, reply),
       });
       return reply.status(201).send(result);

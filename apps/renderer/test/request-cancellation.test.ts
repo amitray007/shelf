@@ -6,9 +6,11 @@ import { describe, expect, it } from 'vitest';
 import { requestCancellationSignal } from '../src/request-cancellation.js';
 
 function boundary(options: { requestAborted?: boolean; responseDestroyed?: boolean } = {}) {
+  // oxlint-disable-next-line unicorn/prefer-event-target -- The request and response mocks use the Node EventEmitter interface.
   const requestRaw = Object.assign(new EventEmitter(), {
     aborted: options.requestAborted ?? false,
   });
+  // oxlint-disable-next-line unicorn/prefer-event-target -- The request and response mocks use the Node EventEmitter interface.
   const responseRaw = Object.assign(new EventEmitter(), {
     destroyed: options.responseDestroyed ?? false,
     writableFinished: false,

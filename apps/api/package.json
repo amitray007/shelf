@@ -18,8 +18,8 @@
     "dist"
   ],
   "scripts": {
-    "build": "tsc -b",
-    "openapi:generate": "pnpm build && node dist/generate-openapi.js && pnpm exec biome format --write openapi/v1.json",
+    "build": "tsc -b && node src/live/slides/build-theme.mjs",
+    "openapi:generate": "pnpm build && node dist/generate-openapi.js && pnpm exec oxfmt openapi/v1.json",
     "test:streaming-memory": "pnpm build && node test/streaming-memory.mjs",
     "typecheck": "tsc -b"
   },
@@ -28,17 +28,45 @@
     "@fastify/static": "10.1.2",
     "@fastify/swagger": "9.8.1",
     "@fastify/type-provider-typebox": "6.1.0",
+    "@fastify/websocket": "11.3.7",
+    "@hocuspocus/provider": "4.9.0",
+    "@hocuspocus/server": "4.9.0",
+    "@napi-rs/canvas": "1.0.7",
     "@shelf/auth": "workspace:*",
     "@shelf/contracts": "workspace:*",
     "@shelf/core": "workspace:*",
     "@shelf/postgres": "workspace:*",
     "@shelf/renderer": "workspace:*",
     "@shelf/storage": "workspace:*",
+    "@streamparser/json-node": "^0.0.26",
+    "@tiptap/pm": "3.35.1",
+    "@tiptap/y-tiptap": "3.0.7",
+    "@tldraw/state": "5.6.2",
+    "@tldraw/store": "5.6.2",
+    "@tldraw/sync-core": "5.6.2",
+    "@tldraw/tlschema": "5.6.2",
+    "@tldraw/utils": "5.6.2",
+    "ajv": "8.20.0",
     "commander": "15.0.0",
+    "docx": "^9.16.2",
     "fastify": "5.12.5",
-    "typebox": "1.3.15"
+    "image-size": "1.2.1",
+    "ipaddr.js": "2.5.0",
+    "lib0": "0.2.119",
+    "pptxgenjs": "4.0.1",
+    "typebox": "1.3.15",
+    "vega": "6.4.0",
+    "vega-lite": "6.5.0",
+    "ws": "8.23.1",
+    "y-protocols": "1.0.7",
+    "yauzl": "3.4.0",
+    "yjs": "13.6.33"
   },
   "devDependencies": {
+    "@playwright/test": "1.62.1",
+    "@types/pg": "8.21.0",
+    "@types/ws": "8.18.2",
+    "@types/yauzl": "3.4.0",
     "pg": "8.23.0"
   }
 }

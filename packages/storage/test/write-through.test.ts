@@ -25,13 +25,14 @@ function fixture(cacheBytes = 64) {
       }) {
         const key = request.path;
         if (request.method === 'PUT') {
-          const chunks: Uint8Array[] = [];
+          const bodyChunks: Uint8Array[] = [];
           if (request.body instanceof Uint8Array) {
-            chunks.push(request.body);
+            bodyChunks.push(request.body);
           } else {
-            for await (const chunk of request.body as AsyncIterable<Uint8Array>) chunks.push(chunk);
+            for await (const chunk of request.body as AsyncIterable<Uint8Array>)
+              bodyChunks.push(chunk);
           }
-          objects.set(key, Buffer.concat(chunks));
+          objects.set(key, Buffer.concat(bodyChunks));
           return { response: { statusCode: 200, headers: { etag: '"ok"' } } };
         }
         if (request.method === 'HEAD') {
@@ -81,9 +82,9 @@ function fixture(cacheBytes = 64) {
 
 const hash = `sha256:${'a'.repeat(64)}`;
 async function collect(source: AsyncIterable<Uint8Array>) {
-  const chunks: Uint8Array[] = [];
-  for await (const chunk of source) chunks.push(chunk);
-  return Buffer.concat(chunks).toString();
+  const bodyChunks: Uint8Array[] = [];
+  for await (const chunk of source) bodyChunks.push(chunk);
+  return Buffer.concat(bodyChunks).toString();
 }
 
 async function* chunks(value: string) {

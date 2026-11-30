@@ -68,6 +68,7 @@ export function TrashPage() {
       void revalidator.revalidate();
     } catch (caught) {
       setError(caught instanceof DashboardApiError ? caught.message : 'Artifact recovery failed.');
+      // oxlint-disable-next-line react/todo -- React Compiler skips functions with a finally clause.
     } finally {
       setRecovering(undefined);
     }
@@ -91,6 +92,7 @@ export function TrashPage() {
         </p>
       )}
       {recoveryLink === undefined ? null : (
+        // oxlint-disable-next-line jsx-a11y/prefer-tag-over-role -- Keep the existing live region and its layout without native output element behavior.
         <div className="artifact-deletion-toast" role="status">
           <div>
             <strong>Artifact recovered</strong>
@@ -104,6 +106,7 @@ export function TrashPage() {
         </div>
       )}
       {cleanupStatus === undefined ? null : (
+        // oxlint-disable-next-line jsx-a11y/prefer-tag-over-role -- Keep the existing live region and its layout without native output element behavior.
         <div className="artifact-deletion-toast" role="status">
           <div>
             <strong>Permanent deletion started</strong>

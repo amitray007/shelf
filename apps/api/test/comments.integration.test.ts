@@ -80,12 +80,16 @@ async function publishRevision(
   });
 }
 
+function latestTarget(): { mode: 'latest' } {
+  return { mode: 'latest' };
+}
+
 async function createShare(
   app: FastifyInstance,
   artifactId: string,
   accessType: 'protected' | 'public',
   key: string,
-  target: { mode: 'latest' } | { mode: 'pinned'; revisionId: string } = { mode: 'latest' },
+  target: { mode: 'latest' } | { mode: 'pinned'; revisionId: string } = latestTarget(),
   revisionAccess?: 'target-only' | 'shared-history',
 ) {
   return app.inject({

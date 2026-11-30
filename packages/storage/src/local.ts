@@ -54,6 +54,7 @@ export class LocalContentStorage implements ContentStorage {
     this.#objectsRoot = resolve(root, 'objects');
   }
 
+  // oxlint-disable-next-line eslint/class-methods-use-this -- The instance method satisfies the adapter contract.
   close(): void {}
 
   async ready(): Promise<void> {

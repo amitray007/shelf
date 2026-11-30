@@ -21,6 +21,7 @@ export function DeleteWorkspaceDialog({
   const open = workspaceId !== undefined;
   useEffect(() => {
     if (open) {
+      // oxlint-disable-next-line react/set-state-in-effect -- Reopening the existing dialog clears the confirmation draft.
       setConfirmation('');
       setError(undefined);
     }
@@ -44,6 +45,7 @@ export function DeleteWorkspaceDialog({
       onDeleted(workspaceId);
     } catch (caught) {
       setError(caught instanceof DashboardApiError ? caught.message : 'Workspace deletion failed.');
+      // oxlint-disable-next-line react/todo -- React Compiler skips functions with a finally clause.
     } finally {
       setBusy(false);
     }

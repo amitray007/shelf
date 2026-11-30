@@ -19,8 +19,9 @@ test('folder discussion composer stays compact when the sidebar reopens', async 
   await page.goto(`/s/${folderShareId}#${shareSecret}`);
   await expect(page.getByRole('region', { name: 'Folder browser' })).toBeVisible();
   const discussionTab = page.getByRole('tab', { name: 'Show discussion', exact: true });
-  if (await discussionTab.isVisible()) await discussionTab.click();
-  else await page.getByRole('button', { name: 'Open discussion' }).click();
+  await ((await discussionTab.isVisible())
+    ? discussionTab.click()
+    : page.getByRole('button', { name: 'Open discussion' }).click());
 
   const draft = page.getByRole('textbox', { name: 'Start a discussion…' });
   const composer = page.locator('.review-chat-new-thread .review-composer-input');

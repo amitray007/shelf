@@ -3,6 +3,7 @@ import { createHash } from 'node:crypto';
 import {
   type Artifact,
   type ArtifactDeletionResult,
+  LIVE_EDIT_OPERATION,
   PUBLISH_OPERATION,
   READ_REVISION_OPERATION,
   RECOVER_OPERATION,
@@ -12,6 +13,8 @@ import {
 
 import { boundaryFailure, ShelfCoreError } from '../errors.js';
 import type { StoredFolderRestore, StoredFolderRevision } from '../folders/publish.js';
+import type { LiveGroupBoundary, LiveRepositories } from '../live/model.js';
+import type { LiveRestoreService } from '../live/restore/service.js';
 import type {
   Authorizer,
   OpaqueIdGenerator,
@@ -58,7 +61,9 @@ export interface ArtifactLifecycleRepository {
     name: string;
   }): Promise<StoredArtifact | undefined>;
   findRevision(revisionId: string): Promise<StoredRevision | undefined>;
-  findFolderRevision?(revisionId: string): Promise<StoredFolderRevision | undefined>;
+  findFolderRevision?(
+    revisionId: string,
+  ): Promise<(StoredFolderRevision & { revisionNumber?: number }) | undefined>;
   findRestoreIdempotency(
     namespace: RestoreIdempotencyNamespace,
   ): Promise<RestoreIdempotencyRecord | undefined>;
@@ -83,7 +88,7 @@ export type DeleteArtifactOutcome =
   | { status: 'not-found' };
 
 export type RecoverArtifactOutcome =
-  | { status: 'recovered' | 'replayed'; artifact: StoredArtifact }
+  | { status: 'recovered' | 'replayed'; artifact: StoredArtifact; liveBoundary?: LiveGroupBoundary }
   | { status: 'conflict' }
   | { status: 'expired' }
   | { status: 'not-found' };
@@ -106,6 +111,7 @@ export interface ArtifactDeletionRepository {
     deletedAt: string;
     recoverableUntil: string;
     reason: 'manual' | 'retention';
+    liveSeal?: LiveArtifactLifecycleHooks['beforeTrash'];
   }): Promise<DeleteArtifactOutcome>;
   recoverArtifact(request: {
     namespace: ArtifactRecoveryIdempotencyNamespace;
@@ -113,6 +119,19 @@ export interface ArtifactDeletionRepository {
     artifactId: string;
     recoveredAt: string;
   }): Promise<RecoverArtifactOutcome>;
+}
+
+export interface LiveArtifactLifecycleHooks {
+  beforeTrash: {
+    seal(
+      repositories: LiveRepositories,
+      artifactId: string,
+      onRollback: (cleanup: () => Promise<void>) => void,
+    ): Promise<void>;
+    onError(error: unknown): void;
+  };
+  afterRecovery(boundary: LiveGroupBoundary): Promise<void>;
+  onRecoveryError(error: unknown, artifactId: string): void;
 }
 
 export interface RestoreIdempotencyNamespace {
@@ -298,6 +317,8 @@ export function createArtifactLifecycleService(dependencies: {
   authorizer: Authorizer;
   artifacts: ArtifactLifecycleRepository;
   deletions?: ArtifactDeletionRepository;
+  live?: { repositories: Pick<LiveRepositories, 'getSettings'>; restore: LiveRestoreService };
+  liveLifecycle?: LiveArtifactLifecycleHooks;
   generateId?: OpaqueIdGenerator;
   clock?: () => Date;
 }) {
@@ -369,6 +390,9 @@ export function createArtifactLifecycleService(dependencies: {
           deletedAt,
           recoverableUntil,
           reason: 'manual',
+          ...(state.artifact.kind === 'live' && dependencies.liveLifecycle !== undefined
+            ? { liveSeal: dependencies.liveLifecycle.beforeTrash }
+            : {}),
         });
       } catch (error) {
         throw boundaryFailure('SERVICE_UNAVAILABLE', 'Artifact deletion failed.', error);
@@ -426,6 +450,14 @@ export function createArtifactLifecycleService(dependencies: {
           'Artifact recovery returned invalid scope.',
           new Error('Artifact recovery adapter crossed its requested scope.'),
         );
+      }
+      if (outcome.liveBoundary !== undefined) {
+        try {
+          await dependencies.liveLifecycle?.afterRecovery(outcome.liveBoundary);
+        } catch (error) {
+          // Recovery is already committed. The sealing service owns retries.
+          dependencies.liveLifecycle?.onRecoveryError(error, request.artifactId);
+        }
       }
       return storedArtifactToArtifact(outcome.artifact);
     },
@@ -496,6 +528,7 @@ export function createArtifactLifecycleService(dependencies: {
       sourceRevisionId: string;
       idempotencyKey: string;
       requestId: string;
+      isAccessCredential?: boolean;
       signal?: AbortSignal;
     }): Promise<RestoreResult> {
       validateRestoreRequest(request);
@@ -519,7 +552,10 @@ export function createArtifactLifecycleService(dependencies: {
           installationId: request.installationId,
           workspaceId: request.workspaceId,
           actorId: request.actorId,
-          action: PUBLISH_OPERATION,
+          action:
+            artifact.kind === 'live' && request.isAccessCredential
+              ? LIVE_EDIT_OPERATION
+              : PUBLISH_OPERATION,
         },
         request.signal,
       );
@@ -533,6 +569,46 @@ export function createArtifactLifecycleService(dependencies: {
         request.signal,
       );
       request.signal?.throwIfAborted();
+
+      if (artifact.kind === 'live') {
+        const live = dependencies.live;
+        if (live === undefined) {
+          throw new ShelfCoreError('SERVICE_UNAVAILABLE', 'Live restore is unavailable.', {
+            retryable: false,
+          });
+        }
+        const settings = await live.repositories.getSettings(request.artifactId);
+        if (settings === undefined) throw new ArtifactNotFoundError();
+        request.signal?.throwIfAborted();
+        const outcome = await live.restore.restore({
+          artifactId: request.artifactId,
+          actorId: request.actorId,
+          epoch: settings.epoch,
+          revisionId: request.sourceRevisionId,
+          idempotencyKey: request.idempotencyKey,
+          requireOpen: request.isAccessCredential !== true,
+          ...(request.signal === undefined ? {} : { signal: request.signal }),
+        });
+        const restored = await dependencies.artifacts.findFolderRevision?.(outcome.revisionId);
+        if (
+          restored?.liveSnapshot !== true ||
+          restored.artifactId !== artifact.artifactId ||
+          restored.installationId !== artifact.installationId ||
+          restored.workspaceId !== artifact.workspaceId ||
+          restored.provenance.classification !== 'restore' ||
+          restored.revisionNumber === undefined
+        ) {
+          throw new ShelfCoreError('SERVICE_UNAVAILABLE', 'Live restore metadata is unavailable.', {
+            retryable: true,
+          });
+        }
+        return restoreResult(
+          restored as StoredFolderRestore,
+          restored.revisionNumber,
+          request.requestId,
+          outcome.replayed,
+        );
+      }
 
       let source: StoredRevision | StoredFolderRevision | undefined;
       try {

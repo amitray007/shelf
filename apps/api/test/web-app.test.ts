@@ -28,11 +28,14 @@ describe('production web application boundary', () => {
     );
     await writeFile(join(root, 'favicon.ico'), faviconIco);
     await writeFile(join(root, 'assets', 'app.js'), 'export {};');
+    await writeFile(join(root, 'assets', 'sheet-worker-123.js'), 'export {};');
     const app = Fastify();
     apps.push(app);
     await registerWebApp(app, {
       root,
       rendererOrigin: 'https://renderer.shelf.example',
+      origin: 'https://shelf.example:9443',
+      sheetEditorWasm: true,
     });
     await app.ready();
 
@@ -41,7 +44,9 @@ describe('production web application boundary', () => {
       method: 'GET',
       url: '/app/w/workspace-main/artifacts/art_test',
     });
+    const sheet = await app.inject('/app/w/workspace-main/artifacts/art_test/live/sheet');
     const asset = await app.inject({ method: 'GET', url: '/assets/app.js' });
+    const worker = await app.inject('/assets/sheet-worker-123.js');
     const favicon = await app.inject({ method: 'GET', url: '/favicon.svg' });
     const faviconIcoResponse = await app.inject({ method: 'GET', url: '/favicon.ico' });
     const faviconIcoWithVersion = await app.inject({
@@ -65,8 +70,20 @@ describe('production web application boundary', () => {
     );
     expect(document.headers['content-security-policy']).toContain("frame-ancestors 'none'");
     expect(dashboard.statusCode).toBe(200);
+    expect(dashboard.headers['content-security-policy']).toContain(
+      "connect-src 'self' wss://shelf.example:9443;",
+    );
+    expect(document.headers['content-security-policy']).not.toContain('wasm-unsafe-eval');
+    expect(dashboard.headers['content-security-policy']).not.toContain('wasm-unsafe-eval');
+    expect(sheet.headers['content-security-policy']).toContain(
+      "script-src 'self' 'wasm-unsafe-eval';",
+    );
     expect(dashboard.headers['cache-control']).toBe('no-store, no-transform');
     expect(asset.statusCode).toBe(200);
+    expect(asset.headers['content-security-policy']).toBeUndefined();
+    expect(worker.headers['content-security-policy']).toContain(
+      "script-src 'self' 'wasm-unsafe-eval'",
+    );
     expect(asset.headers['cache-control']).toContain('immutable');
     expect(favicon.statusCode).toBe(200);
     expect(favicon.headers['content-type']).toContain('image/svg+xml');
@@ -107,6 +124,8 @@ describe('production web application boundary', () => {
     expect(document.headers['content-security-policy']).toContain(
       'frame-ancestors https://dashboard.example https://other.example',
     );
+    expect(document.headers['content-security-policy']).toContain("form-action 'self';");
+    expect(document.headers['content-security-policy']).toContain("frame-src 'none';");
     expect(document.headers['content-security-policy']).not.toContain("frame-ancestors 'none'");
   });
 

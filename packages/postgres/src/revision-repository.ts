@@ -14,6 +14,9 @@ import type {
   FolderRevisionRepository,
   IdempotencyNamespace,
   IdempotencyRecord,
+  LiveArtifactLifecycleHooks,
+  LiveGroupBoundary,
+  RecoverArtifactOutcome,
   RestoreIdempotencyNamespace,
   RestoreIdempotencyRecord,
   RevisionComparisonRepository,
@@ -34,12 +37,43 @@ import { initialArtifactNameFromFileName } from '@shelf/core';
 import { sql, type Transaction } from 'kysely';
 
 import type { RevisionRow, ShelfPostgresDatabase, ShelfPostgresSchema } from './database.js';
+import { createPostgresLiveRepositories } from './live/repositories.js';
+import { autoTrashDeadline } from './retention-deadline.js';
 
 type DatabaseExecutor = ShelfPostgresDatabase | Transaction<ShelfPostgresSchema>;
 
 interface StoredRecoveryIdempotency {
   fingerprint: string;
   artifact: StoredArtifact;
+  liveBoundary?: LiveGroupBoundary;
+}
+
+function replayRecovery(
+  stored: StoredRecoveryIdempotency,
+  fingerprint: string,
+): RecoverArtifactOutcome {
+  const { fingerprint: original, ...result } = stored;
+  return original === fingerprint ? { status: 'replayed', ...result } : { status: 'conflict' };
+}
+
+async function sealLiveBeforeTrash(
+  transaction: Transaction<ShelfPostgresSchema>,
+  artifactId: string,
+  hook: LiveArtifactLifecycleHooks['beforeTrash'],
+): Promise<void> {
+  let cleanup: (() => Promise<void>) | undefined;
+  await sql`savepoint seal_before_trash`.execute(transaction);
+  try {
+    await hook.seal(createPostgresLiveRepositories(transaction), artifactId, (onRollback) => {
+      cleanup = onRollback;
+    });
+  } catch (error) {
+    // Leave the unsealed group durable so recovery can try again.
+    await sql`rollback to savepoint seal_before_trash`.execute(transaction);
+    await cleanup?.();
+    hook.onError(error);
+  }
+  await sql`release savepoint seal_before_trash`.execute(transaction);
 }
 
 function parsePublisherMetadata(value: unknown): StoredRevision['publisherMetadata'] {
@@ -78,9 +112,9 @@ function parseRevisionNumber(value: string): number {
 }
 
 function storedArtifactRevision(row: RevisionRow): StoredArtifactRevision {
-  if (row.kind === 'folder') {
+  if (row.kind !== 'file') {
     return {
-      kind: 'folder',
+      kind: row.kind,
       revisionId: row.revision_id,
       revisionNumber: parseRevisionNumber(row.revision_number),
       rootName: row.original_file_name,
@@ -110,7 +144,8 @@ function storedArtifactRevision(row: RevisionRow): StoredArtifactRevision {
 
 type ArtifactWithLatestRow = RevisionRow & {
   artifact_name: string;
-  artifact_kind: 'file' | 'folder';
+  artifact_kind: 'file' | 'folder' | 'live';
+  live_type: NonNullable<StoredArtifact['liveType']> | null;
   artifact_created_at: Date;
   artifact_updated_at: Date;
   artifact_retention_mode: 'automatic' | 'keep';
@@ -129,6 +164,7 @@ function storedArtifact(row: ArtifactWithLatestRow): StoredArtifact {
     workspaceId: row.workspace_id,
     artifactId: row.artifact_id,
     kind: row.artifact_kind,
+    ...(row.live_type === null ? {} : { liveType: row.live_type }),
     name: row.artifact_name,
     createdAt: row.artifact_created_at.toISOString(),
     updatedAt: row.artifact_updated_at.toISOString(),
@@ -155,6 +191,11 @@ async function findArtifactDeletionState(
     .select([
       'artifact.name as artifact_name',
       'artifact.kind as artifact_kind',
+      sql<NonNullable<
+        StoredArtifact['liveType']
+      > | null>`(select live_type from shelf_live_artifacts where artifact_id = artifact.artifact_id)`.as(
+        'live_type',
+      ),
       'artifact.created_at as artifact_created_at',
       'artifact.updated_at as artifact_updated_at',
       'artifact.retention_mode as artifact_retention_mode',
@@ -184,7 +225,7 @@ function parseStoredRecoveryArtifact(value: unknown): StoredArtifact {
     typeof artifact.installationId !== 'string' ||
     typeof artifact.workspaceId !== 'string' ||
     typeof artifact.artifactId !== 'string' ||
-    (artifact.kind !== 'file' && artifact.kind !== 'folder') ||
+    (artifact.kind !== 'file' && artifact.kind !== 'folder' && artifact.kind !== 'live') ||
     typeof artifact.name !== 'string' ||
     typeof artifact.createdAt !== 'string' ||
     typeof artifact.updatedAt !== 'string' ||
@@ -195,7 +236,33 @@ function parseStoredRecoveryArtifact(value: unknown): StoredArtifact {
   ) {
     throw new Error('Stored artifact recovery result is invalid.');
   }
-  return structuredClone(artifact as StoredArtifact);
+  const { liveBoundary: _, ...stored } = artifact as StoredArtifact & { liveBoundary?: unknown };
+  return structuredClone(stored);
+}
+
+function parseRecoveryBoundary(
+  value: unknown,
+  artifact: StoredArtifact,
+): LiveGroupBoundary | undefined {
+  const boundary = (value as { liveBoundary?: Partial<LiveGroupBoundary> }).liveBoundary;
+  if (boundary === undefined) return undefined;
+  if (
+    artifact.kind !== 'live' ||
+    boundary === null ||
+    typeof boundary.epoch !== 'number' ||
+    !Number.isSafeInteger(boundary.epoch) ||
+    boundary.epoch < 1 ||
+    typeof boundary.throughSequence !== 'number' ||
+    !Number.isSafeInteger(boundary.throughSequence) ||
+    boundary.throughSequence < 0
+  ) {
+    throw new Error('Stored live recovery boundary is invalid.');
+  }
+  return {
+    artifactId: artifact.artifactId,
+    epoch: boundary.epoch,
+    throughSequence: boundary.throughSequence,
+  };
 }
 
 async function findRecoveryIdempotency(
@@ -220,7 +287,12 @@ async function findRecoveryIdempotency(
   ) {
     throw new Error('Stored artifact recovery idempotency scope is invalid.');
   }
-  return { fingerprint: row.fingerprint, artifact };
+  const liveBoundary = parseRecoveryBoundary(row.result, artifact);
+  return {
+    fingerprint: row.fingerprint,
+    artifact,
+    ...(liveBoundary === undefined ? {} : { liveBoundary }),
+  };
 }
 
 function storedProvenance(row: RevisionRow): StoredRevision['provenance'] {
@@ -285,12 +357,13 @@ function storedFolderPublish(row: RevisionRow): StoredFolderPublish {
 
 function storedFolderRevision(row: RevisionRow): StoredFolderRevision {
   const provenance = storedProvenance(row);
-  if (row.kind !== 'folder') {
+  if (row.kind !== 'folder' && row.kind !== 'live') {
     throw new Error('Stored folder revision kind is invalid.');
   }
   const common = {
     apiVersion: 'v1' as const,
     kind: 'folder' as const,
+    ...(row.kind === 'live' ? { liveSnapshot: true as const } : {}),
     installationId: row.installation_id,
     workspaceId: row.workspace_id,
     artifactId: row.artifact_id,
@@ -959,7 +1032,9 @@ export class PostgresRevisionRepository
       .execute((transaction) => commitNewFolderPublish(transaction, input));
   }
 
-  async findFolderRevision(revisionId: string): Promise<StoredFolderRevision | undefined> {
+  async findFolderRevision(
+    revisionId: string,
+  ): Promise<(StoredFolderRevision & { revisionNumber?: number }) | undefined> {
     const row = await this.#database
       .selectFrom('shelf_revisions as revision')
       .innerJoin('shelf_artifacts as artifact', (join) =>
@@ -970,10 +1045,17 @@ export class PostgresRevisionRepository
       )
       .selectAll('revision')
       .where('revision.revision_id', '=', revisionId)
-      .where('revision.kind', '=', 'folder')
+      .where('revision.kind', 'in', ['folder', 'live'])
       .where('artifact.deleted_at', 'is', null)
       .executeTakeFirst();
-    return row === undefined ? undefined : storedFolderRevision(row);
+    return row === undefined
+      ? undefined
+      : {
+          ...storedFolderRevision(row),
+          ...(row.kind === 'live'
+            ? { revisionNumber: parseRevisionNumber(row.revision_number) }
+            : {}),
+        };
   }
 
   async findFolderEntry(request: {
@@ -1012,7 +1094,7 @@ export class PostgresRevisionRepository
       .where('artifact.deleted_at', 'is', null)
       .executeTakeFirst();
     if (row === undefined) return undefined;
-    return row.kind === 'folder'
+    return row.kind === 'folder' || row.kind === 'live'
       ? storedFolderRevision(row)
       : { ...storedRevision(row), kind: 'file' as const };
   }
@@ -1079,6 +1161,11 @@ export class PostgresRevisionRepository
       .select([
         'artifact.name as artifact_name',
         'artifact.kind as artifact_kind',
+        sql<NonNullable<
+          StoredArtifact['liveType']
+        > | null>`(select live_type from shelf_live_artifacts where artifact_id = artifact.artifact_id)`.as(
+          'live_type',
+        ),
         'artifact.created_at as artifact_created_at',
         'artifact.updated_at as artifact_updated_at',
         'artifact.retention_mode as artifact_retention_mode',
@@ -1115,6 +1202,11 @@ export class PostgresRevisionRepository
       .select([
         'artifact.name as artifact_name',
         'artifact.kind as artifact_kind',
+        sql<NonNullable<
+          StoredArtifact['liveType']
+        > | null>`(select live_type from shelf_live_artifacts where artifact_id = artifact.artifact_id)`.as(
+          'live_type',
+        ),
         'artifact.created_at as artifact_created_at',
         'artifact.updated_at as artifact_updated_at',
         'artifact.retention_mode as artifact_retention_mode',
@@ -1182,42 +1274,7 @@ export class PostgresRevisionRepository
       .updateTable('shelf_artifacts')
       .set({
         retention_mode: request.mode,
-        auto_trash_at:
-          request.mode === 'keep'
-            ? null
-            : sql<Date | null>`(
-                CASE
-                  WHEN EXISTS (
-                    SELECT 1
-                    FROM shelf_shares AS share
-                    WHERE share.installation_id = shelf_artifacts.installation_id
-                      AND share.workspace_id = shelf_artifacts.workspace_id
-                      AND share.artifact_id = shelf_artifacts.artifact_id
-                      AND share.retention_role = 'custom'
-                      AND share.revoked_at IS NULL
-                      AND (
-                        share.expires_at IS NULL
-                        OR share.expires_at > ${changedAt}::timestamptz
-                      )
-                      AND (share.max_sessions IS NULL OR share.sessions_used < share.max_sessions)
-                      AND share.expires_at IS NULL
-                  ) THEN NULL
-                  ELSE GREATEST(
-                    ${changedAt}::timestamptz + interval '30 days',
-                    COALESCE((
-                      SELECT MAX(share.expires_at + interval '30 days')
-                      FROM shelf_shares AS share
-                      WHERE share.installation_id = shelf_artifacts.installation_id
-                        AND share.workspace_id = shelf_artifacts.workspace_id
-                        AND share.artifact_id = shelf_artifacts.artifact_id
-                        AND share.retention_role = 'custom'
-                        AND share.revoked_at IS NULL
-                        AND share.expires_at > ${changedAt}::timestamptz
-                        AND (share.max_sessions IS NULL OR share.sessions_used < share.max_sessions)
-                    ), ${changedAt}::timestamptz + interval '30 days')
-                  )
-                END
-              )`,
+        auto_trash_at: request.mode === 'keep' ? null : autoTrashDeadline(changedAt),
         updated_at: changedAt,
       })
       .where('installation_id', '=', request.installationId)
@@ -1266,6 +1323,11 @@ export class PostgresRevisionRepository
       .select([
         'artifact.name as artifact_name',
         'artifact.kind as artifact_kind',
+        sql<NonNullable<
+          StoredArtifact['liveType']
+        > | null>`(select live_type from shelf_live_artifacts where artifact_id = artifact.artifact_id)`.as(
+          'live_type',
+        ),
         'artifact.created_at as artifact_created_at',
         'artifact.updated_at as artifact_updated_at',
         'artifact.retention_mode as artifact_retention_mode',
@@ -1416,15 +1478,7 @@ export class PostgresRevisionRepository
     return findArtifactDeletionState(this.#database, artifactId);
   }
 
-  deleteArtifact(request: {
-    installationId: string;
-    workspaceId: string;
-    artifactId: string;
-    actorId: string;
-    deletedAt: string;
-    recoverableUntil: string;
-    reason: 'manual' | 'retention';
-  }) {
+  deleteArtifact(request: Parameters<ArtifactDeletionRepository['deleteArtifact']>[0]) {
     return this.#database.transaction().execute(async (transaction) => {
       const artifact = await transaction
         .selectFrom('shelf_artifacts')
@@ -1452,6 +1506,9 @@ export class PostgresRevisionRepository
         };
       }
 
+      if (request.liveSeal !== undefined) {
+        await sealLiveBeforeTrash(transaction, request.artifactId, request.liveSeal);
+      }
       const deletedAt = new Date(request.deletedAt);
       const recoverableUntil = new Date(request.recoverableUntil);
       const revoked = await transaction
@@ -1520,16 +1577,13 @@ export class PostgresRevisionRepository
         .where('installation_id', '=', request.namespace.installationId)
         .where('workspace_id', '=', request.namespace.workspaceId)
         .executeTakeFirst();
-      if (workspace?.deleted_at != null) {
+      const deletedAt = workspace?.deleted_at;
+      if (deletedAt !== null && deletedAt !== undefined) {
         return { status: 'not-found' as const };
       }
 
       const existing = await findRecoveryIdempotency(transaction, request.namespace);
-      if (existing !== undefined) {
-        return existing.fingerprint === request.fingerprint
-          ? { status: 'replayed' as const, artifact: existing.artifact }
-          : { status: 'conflict' as const };
-      }
+      if (existing !== undefined) return replayRecovery(existing, request.fingerprint);
       if (artifact.deleted_at === null) return { status: 'not-found' as const };
       if (
         artifact.recoverable_until === null ||
@@ -1550,6 +1604,18 @@ export class PostgresRevisionRepository
           Date.parse(request.recoveredAt) + 7 * 24 * 60 * 60 * 1_000,
         ).toISOString(),
       };
+      const live = createPostgresLiveRepositories(transaction);
+      const settings =
+        recoveredArtifact.kind === 'live' ? await live.getSettings(request.artifactId) : undefined;
+      const liveBoundary =
+        settings === undefined
+          ? undefined
+          : {
+              artifactId: request.artifactId,
+              epoch: settings.epoch,
+              throughSequence: await live.lastGroupedSequence(settings),
+            };
+      const boundary = liveBoundary === undefined ? {} : { liveBoundary };
       const claim = await transaction
         .insertInto('shelf_artifact_recovery_idempotency')
         .values({
@@ -1560,7 +1626,7 @@ export class PostgresRevisionRepository
           client_key: request.namespace.key,
           fingerprint: request.fingerprint,
           artifact_id: request.artifactId,
-          result: recoveredArtifact,
+          result: { ...recoveredArtifact, ...boundary },
           created_at: sql`transaction_timestamp()`,
         })
         .onConflict((conflict) =>
@@ -1575,9 +1641,7 @@ export class PostgresRevisionRepository
         if (concurrent === undefined) {
           throw new Error('Artifact recovery idempotency claim disappeared.');
         }
-        return concurrent.fingerprint === request.fingerprint
-          ? { status: 'replayed' as const, artifact: concurrent.artifact }
-          : { status: 'conflict' as const };
+        return replayRecovery(concurrent, request.fingerprint);
       }
       await transaction
         .updateTable('shelf_artifacts')
@@ -1595,11 +1659,15 @@ export class PostgresRevisionRepository
         .where('workspace_id', '=', request.namespace.workspaceId)
         .where('artifact_id', '=', request.artifactId)
         .executeTakeFirstOrThrow();
-      return { status: 'recovered' as const, artifact: recoveredArtifact };
+      return { status: 'recovered' as const, artifact: recoveredArtifact, ...boundary };
     });
   }
 
-  async trashDueArtifacts(now: Date, limit: number): Promise<number> {
+  async trashDueArtifacts(
+    now: Date,
+    limit: number,
+    liveSeal?: LiveArtifactLifecycleHooks['beforeTrash'],
+  ): Promise<number> {
     return this.#database.transaction().execute(async (transaction) => {
       const candidates = await transaction
         .selectFrom('shelf_artifacts as artifact')
@@ -1613,6 +1681,7 @@ export class PostgresRevisionRepository
           'artifact.installation_id',
           'artifact.workspace_id',
           'artifact.artifact_id',
+          'artifact.kind',
           'revision.actor_id',
         ])
         .where('artifact.deleted_at', 'is', null)
@@ -1652,38 +1721,14 @@ export class PostgresRevisionRepository
           await transaction
             .updateTable('shelf_artifacts')
             .set({
-              auto_trash_at: sql<Date | null>`
-                case
-                  when exists (
-                    select 1 from shelf_shares as share
-                    where share.installation_id = ${artifact.installation_id}
-                      and share.workspace_id = ${artifact.workspace_id}
-                      and share.artifact_id = ${artifact.artifact_id}
-                      and share.retention_role = 'custom'
-                      and share.revoked_at is null
-                      and share.expires_at is null
-                      and (share.max_sessions is null or share.sessions_used < share.max_sessions)
-                  ) then null
-                  else greatest(
-                    ${now}::timestamptz + interval '30 days',
-                    coalesce((
-                      select max(share.expires_at + interval '30 days')
-                      from shelf_shares as share
-                      where share.installation_id = ${artifact.installation_id}
-                        and share.workspace_id = ${artifact.workspace_id}
-                        and share.artifact_id = ${artifact.artifact_id}
-                        and share.retention_role = 'custom'
-                        and share.revoked_at is null
-                        and share.expires_at > ${now}::timestamptz
-                        and (share.max_sessions is null or share.sessions_used < share.max_sessions)
-                    ), ${now}::timestamptz + interval '30 days')
-                  )
-                end
-              `,
+              auto_trash_at: autoTrashDeadline(now),
             })
             .where('artifact_id', '=', artifact.artifact_id)
             .execute();
           continue;
+        }
+        if (artifact.kind === 'live' && liveSeal !== undefined) {
+          await sealLiveBeforeTrash(transaction, artifact.artifact_id, liveSeal);
         }
         const revoked = await transaction
           .updateTable('shelf_shares')
@@ -1745,9 +1790,8 @@ export class PostgresRevisionRepository
       let ordered = query.orderBy('recoverable_until', 'asc').orderBy('artifact_id', 'asc');
       if (request.limit !== undefined) ordered = ordered.limit(request.limit);
       const locked = ordered.forUpdate();
-      const artifacts = await (request.expiredOnly === true
-        ? locked.skipLocked()
-        : locked
+      const artifacts = await (
+        request.expiredOnly === true ? locked.skipLocked() : locked
       ).execute();
       for (const artifact of artifacts) {
         const contents = await sql<{ content_id: string }>`
@@ -1765,6 +1809,12 @@ export class PostgresRevisionRepository
               and workspace_id = ${artifact.workspace_id}
               and artifact_id = ${artifact.artifact_id}
               and content_id is not null
+            union all
+            select content_id
+            from shelf_live_slot_versions
+            where artifact_id = ${artifact.artifact_id} and content_id is not null
+            union all
+            select content_id from shelf_live_assets where artifact_id = ${artifact.artifact_id}
           ) as content
         `.execute(transaction);
         for (const content of contents.rows) {
@@ -1909,6 +1959,14 @@ export class PostgresRevisionRepository
         select 1
         from shelf_revision_entries as entry
         where entry.content_id = queue.content_id
+        union all
+        select 1
+        from shelf_live_slot_versions as version
+        where version.content_id = queue.content_id
+        union all
+        select 1
+        from shelf_live_assets as asset
+        where asset.content_id = queue.content_id
       )
       order by queue.queued_at asc, queue.content_id asc
       limit ${limit}

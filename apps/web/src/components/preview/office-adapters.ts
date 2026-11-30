@@ -431,6 +431,7 @@ function createDetachedHook(ownerDocument: Document): DocxPreviewHook {
 }
 
 function clearElement(element: Element): void {
+  // oxlint-disable-next-line unicorn/prefer-dom-node-remove -- The node can be a text node and the document adapter supports removeChild.
   while (element.firstChild !== null) element.removeChild(element.firstChild);
 }
 
@@ -493,7 +494,9 @@ function appendRun(
   maxCharacters: number,
 ): number {
   if (text.length === 0) return 0;
-  const remaining = maxCharacters - runs.reduce((total, run) => total + run.text.length, 0);
+  let totalCharacters = 0;
+  for (const run of runs) totalCharacters += run.text.length;
+  const remaining = maxCharacters - totalCharacters;
   if (remaining <= 0) return 0;
   const clipped = text.slice(0, remaining);
   const previous = runs.at(-1);
@@ -649,6 +652,9 @@ function tableBlockFromElement(
     .slice(0, limits.maxTableRows);
   if (rows.length < descendants(table).filter((element) => elementTag(element) === 'tr').length)
     truncated = true;
+  const markTruncated = () => {
+    truncated = true;
+  };
   const mappedRows: DocxTableBlock['rows'][number][] = [];
   let cellCount = 0;
   for (const row of rows) {
@@ -663,9 +669,7 @@ function tableBlockFromElement(
       mappedCells.push({
         colSpan: Math.max(1, safeInteger(Number(attr(cell, 'colspan')), 1)),
         rowSpan: Math.max(1, safeInteger(Number(attr(cell, 'rowspan')), 1)),
-        runs: runsFromElement(cell, limits, () => {
-          truncated = true;
-        }),
+        runs: runsFromElement(cell, limits, markTruncated),
       });
       cellCount += 1;
     }
@@ -688,28 +692,29 @@ function tableBlockFromElement(
 function mapDocxDocument(body: HTMLElement, limits: DocxAdapterLimits): DocxDocument {
   const pageElements = findPages(body).slice(0, limits.maxPages);
   let truncated = pageElements.length < findPages(body).length;
+  const markTruncated = () => {
+    truncated = true;
+  };
   const pages: DocxPage[] = [];
-  pageElements.forEach((pageElement, pageIndex) => {
+  for (const [pageIndex, pageElement] of pageElements.entries()) {
     const width = styleNumber(pageElement, 'width', 816);
     const height = styleNumber(pageElement, 'height', styleNumber(pageElement, 'min-height', 1056));
     const blocks: DocxBlock[] = [];
     let fallbackY = 48;
     const candidates = collectBlocks(pageElement);
     if (candidates.length > limits.maxBlocksPerPage) truncated = true;
-    candidates.slice(0, limits.maxBlocksPerPage).forEach((element) => {
+    for (const element of candidates.slice(0, limits.maxBlocksPerPage)) {
       let block: DocxBlock;
       if (elementTag(element) === 'table') {
         const table = tableBlockFromElement(element, width, fallbackY, limits);
         block = table.block;
         truncated ||= table.truncated;
       } else {
-        block = textBlockFromElement(element, width, fallbackY, limits, () => {
-          truncated = true;
-        });
+        block = textBlockFromElement(element, width, fallbackY, limits, markTruncated);
       }
       blocks.push(block);
       fallbackY = Math.max(fallbackY, block.y + block.height + 8);
-    });
+    }
     pages.push({
       blocks,
       height,
@@ -717,7 +722,7 @@ function mapDocxDocument(body: HTMLElement, limits: DocxAdapterLimits): DocxDocu
       layout: 'flow',
       width,
     });
-  });
+  }
   return { pages, truncated };
 }
 
@@ -773,7 +778,7 @@ export function createDocxPreviewAdapter(
       const bodyContainer = ownerDocument.createElement('div');
       const styleContainer = ownerDocument.createElement('div');
       const renderOptions: Record<string, unknown> = {
-        ...(options.renderOptions ?? {}),
+        ...options.renderOptions,
         breakPages: true,
         h: createDetachedHook(ownerDocument),
         inWrapper: true,
@@ -839,25 +844,19 @@ function convertParserSheet(
   const mergeRanges = mergeMap(sheet);
   const rawCells = sheet.cells;
   let truncated = sheet.truncated === true;
+  let populatedRows = 0;
+  let populatedColumns = 0;
+  for (const cell of rawCells) {
+    populatedRows = Math.max(populatedRows, cell.row + 1);
+    populatedColumns = Math.max(populatedColumns, cell.column + 1);
+  }
   const rowCount = Math.min(
     limits.maxRows,
-    Math.max(
-      0,
-      safeInteger(
-        sheet.rowCount,
-        rawCells.reduce((max, cell) => Math.max(max, cell.row + 1), 0),
-      ),
-    ),
+    Math.max(0, safeInteger(sheet.rowCount, populatedRows)),
   );
   const columnCount = Math.min(
     limits.maxColumns,
-    Math.max(
-      0,
-      safeInteger(
-        sheet.columnCount,
-        rawCells.reduce((max, cell) => Math.max(max, cell.column + 1), 0),
-      ),
-    ),
+    Math.max(0, safeInteger(sheet.columnCount, populatedColumns)),
   );
   if (
     (sheet.rowCount !== undefined && rowCount !== sheet.rowCount) ||
