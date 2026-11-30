@@ -219,13 +219,15 @@ describePostgres('session cookies for a framed deployment', () => {
 
   beforeAll(async () => {
     const database = createPostgresDatabase({ connectionString: framedConnectionString });
-    const auth = createHumanAuth({
-      connectionString: framedConnectionString,
-      baseUrl,
-      secret,
-    });
+    let auth: ReturnType<typeof createHumanAuth> | undefined;
     try {
+      // Better Auth checks the schema as soon as it initializes.
       await migratePostgresToLatest(database);
+      auth = createHumanAuth({
+        connectionString: framedConnectionString,
+        baseUrl,
+        secret,
+      });
       await bootstrapShelfOwner({
         humanAuth: auth,
         actors: new PostgresAuthRepository(database),
@@ -235,7 +237,7 @@ describePostgres('session cookies for a framed deployment', () => {
         identity: { email, name: 'Framed Owner', password },
       });
     } finally {
-      await Promise.all([auth.close(), database.destroy()]);
+      await Promise.all([auth?.close(), database.destroy()]);
     }
   });
 
