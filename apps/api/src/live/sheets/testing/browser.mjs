@@ -209,7 +209,7 @@ registerLiveArtifactRoutes(
   {
     persistence: artifacts,
     sheetsEnabled: true,
-    onSlotPushed: engine.slotPushed,
+    onSlotChanged: engine.slotChanged,
     content,
   },
   false,

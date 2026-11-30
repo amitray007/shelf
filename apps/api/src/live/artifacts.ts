@@ -59,7 +59,13 @@ import { registerLiveExportRoute } from './export-route.js';
 import { resolveShelfExportImage } from './export-images.js';
 import { liveSlotCaptureLimiter } from './slot-captures.js';
 import { liveRevocationsFor } from './revocations.js';
-import { invalidSlot, MAX_SLOT_BYTES, pushLiveSlot, validateSlotSettings } from './slots.js';
+import {
+  invalidSlot,
+  MAX_SLOT_BYTES,
+  pushLiveSlot,
+  slotStatus,
+  validateSlotSettings,
+} from './slots.js';
 
 export interface LiveArtifactPersistence {
   repositories: LiveRepositories;
@@ -78,7 +84,7 @@ export interface LiveArtifactHttpOptions {
   content?: LiveContentRegistry;
   captureImages?: RichTextImageCapture;
   agentName?: (installationId: string, credentialId: string) => Promise<string | undefined>;
-  onSlotPushed?: (artifactId: string, slotName: string, version: number) => void;
+  onSlotChanged?: (artifactId: string, slotName: string, version?: number) => void;
   checkpoint?: (input: LiveEpoch) => Promise<string | null>;
   lifecycle?: LiveArtifactLifecycleHooks;
   boardEnabled?: boolean;
@@ -104,6 +110,7 @@ export function registerLiveArtifactRoutes(
   const version = (artifactId: string) => ({ apiVersion: 'v1' as const, artifactId });
   const identities = new WeakMap<FastifyRequest, AuthenticationContext>();
   const captureSlots = liveSlotCaptureLimiter(app);
+  const clock = dependencies.shareClock ?? (() => new Date());
 
   async function authenticateBeforeBody(request: FastifyRequest): Promise<void> {
     identities.set(request, await authenticate(request, dependencies.authenticator));
@@ -348,16 +355,32 @@ export function registerLiveArtifactRoutes(
     async (request, reply) => {
       const { actor } = await authorize(request, reply, LIVE_EDIT_OPERATION);
       const { id: artifactId, slot: slotName } = request.params;
-      const slot = await persistence().repositories.transaction(
+      const { slot, head } = await persistence().repositories.transaction(
         artifactId,
         async (repositories) => {
           await requireOpenForHuman(actor, artifactId, repositories);
           validateSlotSettings(request.body);
-          return repositories.declareSlot({ ...request.body, artifactId, slotName });
+          const storedSlot = await repositories.declareSlot({
+            ...request.body,
+            artifactId,
+            slotName,
+          });
+          const [current] = await repositories.listSlotHeads(artifactId, [slotName]);
+          return { slot: storedSlot, head: current };
         },
       );
+      if (request.body.staleAfter !== undefined) options?.onSlotChanged?.(artifactId, slotName);
       const { artifactId: _id, ...declaration } = slot;
-      return { ...version(artifactId), slot: declaration };
+      const { updatedAt, stale } = slotStatus(
+        head ?? {
+          slotName,
+          version: null,
+          createdAt: null,
+          staleAfter: slot.staleAfter,
+        },
+        clock().getTime(),
+      );
+      return { ...version(artifactId), slot: { ...declaration, updatedAt, stale } };
     },
   );
 
@@ -395,11 +418,19 @@ export function registerLiveArtifactRoutes(
         rows,
         signal,
       );
-      if (!result.replayed) options?.onSlotPushed?.(artifactId, slotName, result.version.version);
+      if (!result.replayed) options?.onSlotChanged?.(artifactId, slotName, result.version.version);
+      const freshness = slotStatus(
+        {
+          slotName,
+          version: result.version.version,
+          createdAt: result.version.createdAt,
+          staleAfter: result.staleAfter,
+        },
+        clock().getTime(),
+      );
       return {
         ...version(artifactId),
-        slotName,
-        version: result.version.version,
+        ...freshness,
         rowCount: result.version.rowCount,
         replayed: result.replayed,
       };

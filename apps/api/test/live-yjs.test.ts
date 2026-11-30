@@ -662,9 +662,9 @@ describePostgres('Yjs gateway with committed PostgreSQL state', () => {
         .getMap('tiles')
         .set('chart', { type: 'chart', title: 'Chart', slot: 'metrics', spec: chart });
       expect(await sendRawWrite(member, messageYjsUpdate, Y.encodeStateAsUpdate(doc))).toBe(1);
-      server.engine.slotPushed(artifactId, 'private-slot', 4);
+      server.engine.slotChanged(artifactId, 'private-slot', 4);
       await server.engine.drain();
-      server.engine.slotPushed(artifactId, 'metrics', 5);
+      server.engine.slotChanged(artifactId, 'metrics', 5);
       await vi.waitFor(() => {
         expect(member.messages).toContain('slot: private-slot v4');
         expect(visitor.messages).toContain('slot: metrics v5');

@@ -1,6 +1,7 @@
 import {
   LIVE_SNAPSHOT_PAYLOAD_FILE_LIMIT,
   type LiveSlot,
+  type LiveSlotHead,
   type LiveSlotKey,
   type LiveSlotPayload,
   type LiveSlotReference,
@@ -22,7 +23,7 @@ import {
 
 const slotColumns = sql`
   artifact_id as "artifactId", slot_name as "slotName", schema, mode,
-  row_cap as "rowCap", retain_versions as "retainVersions"
+  row_cap as "rowCap", retain_versions as "retainVersions", stale_after_seconds as "staleAfter"
 `;
 const versionColumns = sql`
   artifact_id as "artifactId", slot_name as "slotName", version, actor_id as "actorId",
@@ -185,7 +186,15 @@ async function findSlotPush(
 export function liveSlots(database: ShelfPostgresDatabase, leaseReads = false): LiveSlotRepository {
   return {
     declareSlot(input) {
-      const { artifactId, slotName, schema, mode, rowCap = 10_000, retainVersions = 50 } = input;
+      const {
+        artifactId,
+        slotName,
+        schema,
+        mode,
+        rowCap = 10_000,
+        retainVersions = 50,
+        staleAfter,
+      } = input;
       return inTransaction(database, async (transaction) => {
         await lockLive(transaction, artifactId);
         const {
@@ -202,11 +211,13 @@ export function liveSlots(database: ShelfPostgresDatabase, leaseReads = false): 
           );
         }
         const result = await sql<LiveSlot>`
-          insert into shelf_live_slots (artifact_id, slot_name, schema, mode, row_cap, retain_versions)
-          values (${artifactId}, ${slotName}, ${JSON.stringify(schema)}::jsonb, ${mode}, ${rowCap}, ${retainVersions})
+          insert into shelf_live_slots
+            (artifact_id, slot_name, schema, mode, row_cap, retain_versions, stale_after_seconds)
+          values (${artifactId}, ${slotName}, ${JSON.stringify(schema)}::jsonb, ${mode}, ${rowCap}, ${retainVersions}, ${staleAfter ?? null})
           on conflict (artifact_id, slot_name) do update
           set schema = excluded.schema, mode = excluded.mode, row_cap = excluded.row_cap,
             retain_versions = excluded.retain_versions
+            ${staleAfter === undefined ? sql`` : sql`, stale_after_seconds = excluded.stale_after_seconds`}
           returning ${slotColumns}
         `.execute(transaction);
         const slot = requireRow(result.rows[0]);
@@ -229,6 +240,22 @@ export function liveSlots(database: ShelfPostgresDatabase, leaseReads = false): 
     },
     getSlot(input) {
       return getSlot(database, input);
+    },
+    async listSlotHeads(artifactId, names) {
+      if (names.length === 0) return [];
+      const { rows } = await sql<LiveSlotHead>`
+        select slot.slot_name as "slotName", latest.version::float8 as version,
+          latest.created_at as "createdAt", slot.stale_after_seconds as "staleAfter"
+        from shelf_live_slots as slot
+        left join lateral (
+          select version, created_at from shelf_live_slot_versions
+          where artifact_id = slot.artifact_id and slot_name = slot.slot_name
+          order by version desc limit 1
+        ) as latest on true
+        where slot.artifact_id = ${artifactId} and slot.slot_name = any(${names}::text[])
+        order by slot.slot_name
+      `.execute(database);
+      return rows;
     },
     pushSlotVersion(input) {
       const { artifactId, slotName, actorId, idempotencyKey, requestHash, payload, rowCount } =
@@ -255,7 +282,7 @@ export function liveSlots(database: ShelfPostgresDatabase, leaseReads = false): 
         const result = await sql<VersionRow>`
           insert into shelf_live_slot_versions
             (artifact_id, slot_name, version, actor_id, idempotency_key, request_hash,
-              inline_rows, content_id, content_hash, byte_count, row_count)
+              inline_rows, content_id, content_hash, byte_count, row_count, created_at)
           values (
             ${artifactId}, ${slotName}, (
               select coalesce(max(version), 0) + 1 from shelf_live_slot_versions
@@ -264,13 +291,14 @@ export function liveSlots(database: ShelfPostgresDatabase, leaseReads = false): 
             ${actorId}, ${idempotencyKey}, ${requestHash}, ${inlineRows}::jsonb,
             ${'contentId' in payload ? payload.contentId : null},
             ${'contentHash' in payload ? payload.contentHash : null},
-            ${'byteCount' in payload ? payload.byteCount : null}, ${rowCount}
+            ${'byteCount' in payload ? payload.byteCount : null}, ${rowCount}, clock_timestamp()
           )
           returning ${versionColumns}
         `.execute(transaction);
+        const version = slotVersion(requireRow(result.rows[0]));
         await pruneSlotVersions(transaction, artifactId, slotName);
-        await touchArtifact(transaction, artifactId);
-        return { version: slotVersion(requireRow(result.rows[0])), replayed: false };
+        await touchArtifact(transaction, artifactId, version.createdAt);
+        return { version, replayed: false };
       });
     },
     findSlotPush(input) {

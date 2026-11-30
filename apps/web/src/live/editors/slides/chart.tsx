@@ -3,12 +3,16 @@ import { SlideChartNode, slideRecord, validateSlideChart } from '@shelf/core/liv
 import { type NodeViewProps, NodeViewWrapper, ReactNodeViewRenderer } from '@tiptap/react';
 import { createContext, useContext } from 'react';
 
+import { SlotFreshness } from '../../slot-freshness.js';
 import Chart from '../data/chart.js';
 import { type DataSlotSource, type SlotState, useSlots } from '../data/slot-data.js';
 
 export const ActiveChartSlide = createContext<string | undefined>(undefined);
 
-export const SlideSlots = createContext<ReadonlyMap<string, SlotState | undefined>>(new Map());
+export const SlideSlots = createContext({
+  slots: new Map() as ReadonlyMap<string, SlotState | undefined>,
+  sealed: false,
+});
 
 export function useSlideSlots(
   source: DataSlotSource | undefined,
@@ -16,25 +20,40 @@ export function useSlideSlots(
   names: string[],
   provider: HocuspocusProvider | null,
 ) {
-  return useSlots(
+  const slots = useSlots(
     source ?? { kind: 'member' },
     artifactId,
     source ? [...new Set(names)].sort() : [],
     provider,
   );
+  return { slots, sealed: source?.kind === 'sealed' };
 }
 
 export function SlideChart({ attrs }: { attrs: Record<string, unknown> }) {
-  const slots = useContext(SlideSlots);
+  const { slots, sealed } = useContext(SlideSlots);
   const slot = typeof attrs.slot === 'string' ? slots.get(attrs.slot) : undefined;
   const spec = slideRecord(attrs.spec);
   if (slot?.state === 'error') return <output>{slot.message}</output>;
   if (!slot) return <output>Chart · {String(attrs.slot ?? '')}</output>;
-  if (!spec || !validateSlideChart(spec, new Set(slot.data.fields))) {
-    if (slot.data.rows.length === 0) return <output>No chart data yet.</output>;
-    return <output>The chart specification is invalid.</output>;
-  }
-  return <Chart spec={spec} rows={slot.data.rows} />;
+  const { data } = slot;
+  const valid = spec && validateSlideChart(spec, new Set(data.fields));
+  return (
+    <div className="shelf-chart-content">
+      <SlotFreshness data={data} sealed={sealed} />
+      {data.version !== null && (
+        <div className="shelf-chart-plot">
+          {valid && <Chart spec={spec} rows={data.rows} />}
+          {!valid && (
+            <output>
+              {data.rows.length === 0
+                ? 'No chart data yet.'
+                : 'The chart specification is invalid.'}
+            </output>
+          )}
+        </div>
+      )}
+    </div>
+  );
 }
 
 function ChartNodeView({ editor, getPos, node }: NodeViewProps) {

@@ -370,7 +370,7 @@ it.skipIf(postgres === undefined).each(['data', 'sheet'] as const)(
       );
       const next = await read();
       if (liveType === 'data') expect(next.status).toBe(404);
-      else expect(await next.json()).toEqual({ cells: [] });
+      else expect(await next.json()).toEqual({ cells: [], slots: [] });
     });
   },
   45_000,

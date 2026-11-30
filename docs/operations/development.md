@@ -79,6 +79,20 @@ curl --fail http://127.0.0.1:3000/health/ready
 
 `pnpm dev:check` performs a non-running preflight when diagnosing an incomplete setup.
 
+## Live slot freshness
+
+Set a slot threshold a little above the expected gap between pushes. For a workflow that
+pushes every hour, declare `"staleAfter": 5400` in the slot JSON or use `shelf live slots set`
+with `--stale-after 90m`. The threshold can range from 60 to 7,776,000 seconds. Use
+`--stale-after never` or send `"staleAfter": null` through HTTP or MCP to clear the threshold.
+Leave it out to keep the current setting.
+
+Shelf stamps each version when it stores the push. The slot read response includes
+`updatedAt`, `staleAfter`, and `stale`. A working view displays the age and shows a Stale badge
+after the threshold passes. The next successful push clears the badge. An idempotent retry
+keeps its original version time. A sealed revision keeps the exact version time in
+`slots.json` and displays it as an absolute time.
+
 ## Browser qualification
 
 Install the browser builds matched to Shelf's pinned Playwright version once, then run the

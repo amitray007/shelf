@@ -1,4 +1,8 @@
-import { LIVE_PROJECTION_BYTES, LIVE_SNAPSHOT_FILES } from '@shelf/contracts';
+import {
+  LIVE_PROJECTION_BYTES,
+  LIVE_SNAPSHOT_FILES,
+  type LiveSealedSlotEntry,
+} from '@shelf/contracts';
 import {
   ArtifactNotFoundError,
   assertLiveSnapshotLimits,
@@ -185,10 +189,7 @@ export async function readSealedSheet(
   assertSheetInputBudget(index.content.byteCount);
   const slots = JSON.parse(
     (await readLiveBytes(reader, index.content, signal)).toString('utf8'),
-  ) as {
-    slotName: string;
-    path: string;
-  }[];
+  ) as LiveSealedSlotEntry[];
   const paths = new Map(slots.map(({ slotName, path }) => [slotName, path]));
   const sources = new Map<string, SealedContent>();
   for (const slot of boundSlotNames(bindings)) {
@@ -210,6 +211,7 @@ export async function readSealedSheet(
     widths,
     bindings,
     cells: [...cells, ...sheetInputs(rows, columns, projected)],
+    slots,
   };
 }
 
@@ -287,13 +289,20 @@ export async function readSheetBindings(
       return withCommittedSheet(snapshot, settings, async (doc) => {
         const bindings = sheetBindings(sheetModel(doc));
         const versions = await selectBoundSlots(snapshot, bindings, artifactId, signal);
-        return { bindings, versions };
+        const heads = await snapshot.listSlotHeads(artifactId, [...boundSlotNames(bindings)]);
+        return { bindings, versions, heads };
       });
     },
-    async (selection) =>
-      selection &&
-      projectBoundSlots(selection.bindings, selection.versions, options.contentReader, signal),
+    async (selection) => {
+      if (selection === undefined) return undefined;
+      const cells = await projectBoundSlots(
+        selection.bindings,
+        selection.versions,
+        options.contentReader,
+        signal,
+      );
+      return { cells: [...cells], heads: selection.heads };
+    },
   );
-  if (sheet === undefined) return undefined;
-  return [...sheet];
+  return sheet;
 }

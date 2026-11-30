@@ -103,7 +103,7 @@
 }
 
 .data-tile-heading h2,
-.data-tile-meta > * {
+.data-tile-meta > span:first-child {
   margin: 0;
   overflow: hidden;
   text-overflow: ellipsis;
@@ -116,12 +116,12 @@
 }
 
 .data-tile-meta {
+  display: flex;
+  flex-wrap: wrap;
+  align-items: baseline;
+  gap: 0.125rem 0.375rem;
   color: var(--text-muted);
   font-size: var(--font-meta);
-}
-
-.data-tile-meta time {
-  flex-shrink: 0;
 }
 
 .data-tile-body {

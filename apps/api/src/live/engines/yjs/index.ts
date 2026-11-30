@@ -328,12 +328,12 @@ export function createYjsEngine(options: YjsEngineOptions) {
     },
   });
 
-  async function broadcastSlot(artifactId: string, slotName: string, version: number) {
+  async function broadcastSlot(artifactId: string, slotName: string, version?: number) {
     const document = hocuspocus.documents.get(artifactId);
     const room = document === undefined ? undefined : rooms.get(document);
     if (document === undefined || room === undefined) return;
     const { epoch } = room;
-    const message = `slot: ${slotName} v${version}`;
+    const message = `slot: ${slotName} ${version === undefined ? 'settings' : `v${version}`}`;
     document.broadcastStateless(message, (c) => activeConnection(c, epoch) && !visitor(c));
     if (!document.getConnections().some((c) => activeConnection(c, epoch) && visitor(c))) return;
     const settings = await options.repositories.getSettings(artifactId);
@@ -353,7 +353,7 @@ export function createYjsEngine(options: YjsEngineOptions) {
     async drain(): Promise<void> {
       while (pending.size > 0) await Promise.allSettled(pending);
     },
-    slotPushed(artifactId: string, slotName: string, version: number): void {
+    slotChanged(artifactId: string, slotName: string, version?: number): void {
       void track(broadcastSlot(artifactId, slotName, version)).catch(
         options.reportError ?? (() => undefined),
       );
