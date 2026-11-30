@@ -33,9 +33,13 @@ jobs:
       - name: Check dependency licenses
         run: pnpm run licenses
 
-  test:
-    name: unit + integration (PostgreSQL)
+  test-shard:
+    name: unit + integration (PostgreSQL ${{ matrix.shard }}/4)
     runs-on: ubuntu-latest
+    strategy:
+      fail-fast: false
+      matrix:
+        shard: [1, 2, 3, 4]
     services:
       postgres:
         image: postgres:16-alpine
@@ -71,10 +75,20 @@ jobs:
       - run: pnpm build
       - run: |
           : "${SHELF_TEST_POSTGRES_URL:?Set SHELF_TEST_POSTGRES_URL for PostgreSQL tests}"
-          pnpm test --maxWorkers=1
+          pnpm test --maxWorkers=2 --shard=${{ matrix.shard }}/4
         env:
           SHELF_TEST_POSTGRES_URL: postgresql://postgres:postgres@localhost:5432/postgres
-      - run: pnpm test:streaming-memory
+      - if: matrix.shard == 1
+        run: pnpm test:streaming-memory
+
+  # Branch protection requires this check name, so it reports the result of every shard.
+  test:
+    name: unit + integration (PostgreSQL)
+    needs: test-shard
+    if: always()
+    runs-on: ubuntu-latest
+    steps:
+      - run: test "${{ needs.test-shard.result }}" = success
 
   browser:
     name: browser suite (Playwright)
