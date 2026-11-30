@@ -155,8 +155,12 @@ test('pinned board renders crisp text and revision-scoped images', async ({
   await signIn(page);
   await page.goto(board.editor);
   const canvas = page.locator('.tl-canvas');
-  await expect(canvas).toBeVisible();
-  await expect(page.getByLabel('Connection and save status')).toHaveText('Connected');
+  // tldraw renders its canvas only after the sync handshake. WebKit on a shared CI runner can take
+  // more than the default 5 s to finish that bootstrap.
+  await expect(page.getByLabel('Connection and save status')).toHaveText('Connected', {
+    timeout: 20_000,
+  });
+  await expect(canvas).toBeVisible({ timeout: 10_000 });
   await canvas.click({ position: { x: 160, y: 160 } });
   await page.keyboard.press('t');
   await canvas.click({ position: { x: 160, y: 160 } });
