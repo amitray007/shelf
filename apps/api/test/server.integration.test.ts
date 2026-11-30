@@ -7,7 +7,7 @@ import { Pool } from 'pg';
 import { afterEach, beforeEach, describe, expect, it } from 'vitest';
 
 import { createShelfPersistence } from '../src/persistence.js';
-import { createShelfServer, type ShelfServer } from '../src/server.js';
+import { createShelfServer } from '../src/server.js';
 import { DEFAULT_MAX_FILE_BYTES, type ShelfServerConfig } from '../src/server-config.js';
 
 const adminConnectionString = process.env.SHELF_TEST_POSTGRES_URL;
@@ -15,7 +15,6 @@ const describePostgres = adminConnectionString === undefined ? describe.skip : d
 let databaseName = '';
 let contentRoot = '';
 let config: ShelfServerConfig;
-let server: ShelfServer;
 
 beforeEach(async () => {
   if (adminConnectionString === undefined) return;
@@ -44,7 +43,6 @@ beforeEach(async () => {
   } finally {
     await admin.end();
   }
-  server = await createShelfServer(config);
 });
 
 afterEach(async () => {
@@ -60,6 +58,7 @@ afterEach(async () => {
 
 describePostgres('production server assembly', () => {
   it('refuses to start when migrations are missing', async () => {
+    const server = await createShelfServer(config);
     try {
       await expect(server.start()).rejects.toThrow('migrations');
     } finally {
@@ -68,13 +67,14 @@ describePostgres('production server assembly', () => {
   });
 
   it('serves health and closes idempotently after explicit migration', async () => {
+    const migration = createShelfPersistence(config.persistence);
     try {
-      const migration = createShelfPersistence(config.persistence);
-      try {
-        await migration.migrate();
-      } finally {
-        await migration.close();
-      }
+      await migration.migrate();
+    } finally {
+      await migration.close();
+    }
+    const server = await createShelfServer(config);
+    try {
       const address = await server.start();
       await expect(
         fetch(`${address}/health/live`).then((response) => response.json()),
