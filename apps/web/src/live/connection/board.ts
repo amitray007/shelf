@@ -116,6 +116,7 @@ interface BoardConnectionOptions {
   onPush(clientClock: number, diff: BoardDiff): void;
   onDisconnect(): void;
   onEpochChanged(): void;
+  onRoomChanged(): void;
 }
 
 function boardRoomId(data: unknown): string | undefined {
@@ -153,7 +154,21 @@ export class BoardSocket extends ClientWebSocketAdapter {
     this.#ticket = pending;
     this.onReceiveMessage((message) => {
       const frame = message as Incoming;
-      if (frame.type === 'custom') this.#roomId = boardRoomId(frame.data) ?? this.#roomId;
+      if (frame.type === 'custom') {
+        const { data } = frame;
+        if (
+          options.edit &&
+          typeof data === 'object' &&
+          data !== null &&
+          'type' in data &&
+          data.type === 'board-resync'
+        ) {
+          this.close();
+          options.onRoomChanged();
+          return;
+        }
+        this.#roomId = boardRoomId(data) ?? this.#roomId;
+      }
       if (frame.type === 'connect') {
         // Inspect the Store after SDK hydration, before its frame-throttled replay.
         queueMicrotask(() => {
@@ -174,6 +189,7 @@ export class BoardSocket extends ClientWebSocketAdapter {
         engine: 'tldraw',
         ticket: this.#ticket.current?.ticket,
         roomId: this.#roomId,
+        resyncOnRoomChange: this.#options.edit,
       });
       return;
     }
@@ -469,6 +485,9 @@ export function trackBoardSaves(onChange: (state: SaveState) => void) {
       reconnecting = true;
       publish();
     },
-    lostEdits: () => unsaved() || lost || lostOnRestart || lostOnRebase,
+    lostEdits() {
+      store?._flushHistory();
+      return unsaved() || lost || lostOnRestart || lostOnRebase;
+    },
   };
 }
