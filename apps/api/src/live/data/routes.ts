@@ -3,12 +3,14 @@ import { addAbortSignal, Readable } from 'node:stream';
 import { finished } from 'node:stream/promises';
 import {
   ErrorEnvelopeSchema,
+  type LiveSealedSlotEntry,
   LiveSlotNameSchema,
   LiveSlotParamsSchema,
-  LiveSlotRowSchema,
+  LiveSlotReadResultSchema,
   LiveSlotRowsQuerySchema,
   LiveSlotRowsResultSchema,
   type LiveSlotRowsQuery,
+  type LiveSlotStatus,
   OpaqueRevisionIdSchema,
   OpaqueShareIdSchema,
   PublicShareCodeSchema,
@@ -39,6 +41,7 @@ import {
   parseSlotRows,
   readLiveBytes,
   readLiveJson,
+  slotStatus,
 } from '../slots.js';
 import { committedSlotNames } from '../snapshot.js';
 import { liveVisitorReadLimiter, rejectLiveRateLimit } from '../visitor-limits.js';
@@ -65,23 +68,13 @@ const querystring = Type.Object({
   version: Type.Optional(Type.Integer({ minimum: 1, maximum: Number.MAX_SAFE_INTEGER })),
 });
 const response = {
-  200: Type.Object({
-    slotName: LiveSlotNameSchema,
-    fields: Type.Array(Type.String()),
-    version: Type.Union([Type.Integer(), Type.Null()]),
-    createdAt: Type.Union([Type.String(), Type.Null()]),
-    rows: Type.Array(LiveSlotRowSchema),
-  }),
+  200: LiveSlotReadResultSchema,
   304: Type.Null(),
   '4xx': ErrorEnvelopeSchema,
   '5xx': ErrorEnvelopeSchema,
 };
 
-interface SlotBody {
-  slotName: string;
-  version: number | null;
-  createdAt: string | null;
-}
+type SlotBody = LiveSlotStatus & { createdAt: string | null };
 
 function revalidate(reply: FastifyReply, identity: unknown[]): boolean {
   const hash = createHash('sha256').update(JSON.stringify(identity)).digest('hex');
@@ -109,6 +102,7 @@ async function selectWorkingSlot(
   artifactId: string,
   slotName: string,
   query: SlotQuery,
+  now: number,
   visitorEpoch?: number,
 ) {
   const key = { artifactId, slotName };
@@ -129,11 +123,16 @@ async function selectWorkingSlot(
   if (query.version !== undefined && version === undefined) {
     throw invalidSlot('The slot version is unavailable.', 'version', 'is unknown');
   }
-  const body = {
-    slotName,
-    version: version?.version ?? null,
-    createdAt: version?.createdAt.toISOString() ?? null,
-  };
+  const status = slotStatus(
+    {
+      slotName,
+      version: version?.version ?? null,
+      createdAt: version?.createdAt ?? null,
+      staleAfter: declaration.staleAfter,
+    },
+    now,
+  );
+  const body = { ...status, createdAt: status.updatedAt };
   const fields = [...slotFields(declaration.schema)];
   return {
     etagScope: [artifactId, visitorEpoch],
@@ -231,9 +230,11 @@ async function sealedSlot(
   const snapshot = await repositories.readLiveSnapshot(artifactId, revisionId);
   const index = snapshot?.entries.find((entry) => entry.path === 'slots.json');
   if (index?.kind !== 'file') throw new ShareNotFoundError();
-  const slots = await readLiveJson<
-    { slotName: string; version: number; path: string; createdAt?: string }[]
-  >(dependencies.contentReader, index.content, signal);
+  const slots = await readLiveJson<LiveSealedSlotEntry[]>(
+    dependencies.contentReader,
+    index.content,
+    signal,
+  );
   const found = slots.find((entry) => entry.slotName === slotName);
   if (found === undefined || (query.version !== undefined && found.version !== query.version))
     throw new ShareNotFoundError();
@@ -243,6 +244,9 @@ async function sealedSlot(
     slotName,
     version: found.version,
     createdAt: found.createdAt ?? null,
+    updatedAt: found.createdAt ?? null,
+    staleAfter: null,
+    stale: false,
   };
   if (revalidate(reply, ['sealed', artifactId, revisionId, body, file.content.contentHash]))
     return reply.code(304).send();
@@ -333,7 +337,14 @@ export function registerDataSlotRoutes(
         async (snapshot) => {
           const settings = await isProjectedSlot(snapshot, artifactId, slot);
           if (!settings) throw new ShareNotFoundError();
-          return selectWorkingSlot(snapshot, artifactId, slot, query, settings.epoch);
+          return selectWorkingSlot(
+            snapshot,
+            artifactId,
+            slot,
+            query,
+            clock().getTime(),
+            settings.epoch,
+          );
         },
         (selection) => captureWorkingSlot(selection, dependencies, signal, reply),
       ),
@@ -361,9 +372,8 @@ export function registerDataSlotRoutes(
         const captured = await captureSlots(() =>
           repository.withSlotRead(
             async (snapshot) => {
-              if (!isChartLiveType((await snapshot.getSettings(id))?.liveType))
-                throw new ArtifactNotFoundError();
-              return selectWorkingSlot(snapshot, id, slot, request.query);
+              if ((await snapshot.getSettings(id)) === undefined) throw new ArtifactNotFoundError();
+              return selectWorkingSlot(snapshot, id, slot, request.query, clock().getTime());
             },
             (selection) => captureWorkingSlot(selection, dependencies, signal, reply),
           ),
@@ -418,6 +428,7 @@ export function registerDataSlotRoutes(
                 artifactId,
                 slot,
                 targetVersion === undefined ? {} : { version: targetVersion },
+                clock().getTime(),
               );
             },
             async ({ body, rowCount, payload }) => {

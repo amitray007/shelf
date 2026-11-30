@@ -76,6 +76,12 @@ export interface LiveStep {
 
 export type LiveSlot = Required<LiveSlotDeclaration> & { artifactId: string };
 export type LiveSlotKey = Pick<LiveSlot, 'artifactId' | 'slotName'>;
+export interface LiveSlotHead {
+  slotName: string;
+  version: number | null;
+  createdAt: Date | null;
+  staleAfter: number | null;
+}
 export interface LiveSlotReference {
   slotName: string;
   version: number;
@@ -100,6 +106,7 @@ export type LiveSlotVersionSummary = Pick<
 >;
 export type LiveSlotSummary = Omit<LiveSlot, 'artifactId' | 'schema'> & {
   latestVersion: Pick<LiveSlotVersion, 'version' | 'rowCount'> | null;
+  createdAt: LiveSlotHead['createdAt'];
 };
 
 export interface LiveSettingsRepository {
@@ -162,6 +169,7 @@ export interface LiveSlotRepository {
   listSlotVersions(
     input: LiveSlotKey & { before?: number; limit: number },
   ): Promise<LiveSlotVersionSummary[]>;
+  listSlotHeads(artifactId: string, names: readonly string[]): Promise<LiveSlotHead[]>;
   pushSlotVersion(input: LiveSlotPush): Promise<{ version: LiveSlotVersion; replayed: boolean }>;
   findSlotPush(
     input: Pick<
@@ -222,6 +230,7 @@ export type LiveSlotReadRepositories = Pick<
   | 'readState'
   | 'getSlot'
   | 'listSlotSummaries'
+  | 'listSlotHeads'
   | 'listSlotVersions'
   | 'readSlotVersion'
 >;

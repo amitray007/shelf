@@ -104,6 +104,7 @@ describePostgres('artifact lifecycle migration', () => {
         { migrationName: '0024_live_retention', status: 'Success' },
         { migrationName: '0025_live_frozen_groups', status: 'Success' },
         { migrationName: '0026_live_frozen_slots', status: 'Success' },
+        { migrationName: '0027_live_slot_freshness', status: 'Success' },
       ]);
       await expect(
         new PostgresRevisionRepository(database).findArtifact('art_AAAAAAAAAAAAAAAAAAAAAA'),

@@ -102,8 +102,12 @@ export function writeLive<Result>(
 export async function touchArtifact(
   database: ShelfPostgresDatabase,
   artifactId: string,
+  activityAt?: Date,
 ): Promise<void> {
-  const now = sql<Date>`transaction_timestamp()`;
+  const now =
+    activityAt === undefined
+      ? sql<Date>`transaction_timestamp()`
+      : sql<Date>`${activityAt}::timestamptz`;
   await sql`
     update shelf_artifacts set
       updated_at = greatest(updated_at, ${now}),

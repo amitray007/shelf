@@ -446,24 +446,30 @@ it.skipIf(adminUrl === undefined)(
       );
       const storedRows = [{ cents: 123, label: 'x'.repeat(270_000) }, { cents: 456 }];
       const data = String((await create('data', '--slots', slots)).artifactId);
+      const slotArgs = ['--artifact', data, '--slot', 'revenue'];
       expect(
         await cli(
           [
             'live',
-            'push',
-            '--artifact',
-            data,
-            '--slot',
-            'revenue',
-            '--file',
+            'slots',
+            'set',
+            ...slotArgs,
+            '--schema',
             '-',
-            '--idempotency-key',
-            'push-revenue',
+            '--mode',
+            'replace',
+            '--stale-after',
+            '2hr',
           ],
-          { stdin: JSON.stringify(storedRows) },
+          { stdin: '{"type":"object"}' },
         ),
-      ).toMatchObject({ version: 1, rowCount: 2 });
-      const slotArgs = ['--artifact', data, '--slot', 'revenue'];
+      ).toMatchObject({ slot: { updatedAt: null, staleAfter: 7200, stale: false } });
+      const pushed = await cli(
+        ['live', 'push', ...slotArgs, '--file', '-', '--idempotency-key', 'push-revenue'],
+        { stdin: JSON.stringify(storedRows) },
+      );
+      expect(pushed).toMatchObject({ version: 1, rowCount: 2, updatedAt: expect.any(String) });
+      const freshness = { updatedAt: pushed.updatedAt, staleAfter: 7200, stale: false };
       const slotRead = (command: string, ...args: string[]) =>
         cli(['live', 'slots', command, ...slotArgs, ...args]);
       const summary = {
@@ -472,6 +478,7 @@ it.skipIf(adminUrl === undefined)(
         rowCap: 10000,
         retainVersions: 50,
         latestVersion: { version: 1, rowCount: 2 },
+        ...freshness,
       };
       const slotList = ['live', 'slots', 'list', '--artifact', data];
       expect(await cli(['live', 'show', '--artifact', data])).toMatchObject({
@@ -564,6 +571,7 @@ it.skipIf(adminUrl === undefined)(
       });
       const firstRows = await slotRead('rows', '--limit', '1');
       expect(firstRows).toMatchObject({
+        ...freshness,
         version: 1,
         rowCount: 2,
         rows: [storedRows[0]],
@@ -601,6 +609,9 @@ it.skipIf(adminUrl === undefined)(
       expect(await slotRead('rows', '--version', '1')).toMatchObject({ rows: storedRows });
       const versionPage = await slotRead('versions', '--limit', '1');
       expect(versionPage).toMatchObject({
+        updatedAt: expect.any(String),
+        staleAfter: 7200,
+        stale: false,
         items: [
           { version: 2, rowCount: 1, actorId: expect.any(String), createdAt: expect.any(String) },
         ],

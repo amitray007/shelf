@@ -190,6 +190,68 @@ describe('shelf live', () => {
     );
   });
 
+  it.each([
+    ['1m', 60],
+    ['60', 60],
+    ['2hr', 7200],
+    ['90d', 7_776_000],
+    ['never', null],
+  ])('sets --stale-after %s in seconds', async (duration, staleAfter) => {
+    const schema = { type: 'object' };
+    const path = join(await temporaryDir(), 'schema.json');
+    await writeFile(path, JSON.stringify(schema));
+    const fetch = vi.fn<typeof globalThis.fetch>().mockImplementation(async (_url, request) => {
+      const settings = JSON.parse(String(request?.body));
+      expect(settings).toMatchObject({ staleAfter });
+      return Response.json({
+        ...common,
+        slot: { ...settings, slotName: 'revenue', updatedAt: null, stale: false },
+      });
+    });
+    const result = await run(fetch, [
+      'slots',
+      'set',
+      '--artifact',
+      artifactId,
+      '--slot',
+      'revenue',
+      '--schema',
+      path,
+      '--mode',
+      'replace',
+      '--stale-after',
+      duration,
+    ]);
+    expect(result.code, result.stderr).toBe(0);
+    expect(JSON.parse(result.stdout)).toMatchObject({ slot: { staleAfter, stale: false } });
+    expect(fetch).toHaveBeenCalledOnce();
+  });
+
+  it.each(['59', '91d', '1.5m', 'NaN'])(
+    'rejects --stale-after %s before making a request',
+    async (duration) => {
+      const path = join(await temporaryDir(), 'schema.json');
+      await writeFile(path, '{}');
+      const fetch = vi.fn<typeof globalThis.fetch>();
+      const result = await run(fetch, [
+        'slots',
+        'set',
+        '--artifact',
+        artifactId,
+        '--slot',
+        'revenue',
+        '--schema',
+        path,
+        '--mode',
+        'replace',
+        '--stale-after',
+        duration,
+      ]);
+      expect(result.code).toBe(2);
+      expect(fetch).not.toHaveBeenCalled();
+    },
+  );
+
   it('reuses the generated push key after an interrupted request, with a new key after success', async () => {
     const directory = await temporaryDir();
     const path = join(directory, 'rows.json');
@@ -466,15 +528,14 @@ it('prints live groups in CLI artifact history', async () => {
   );
 });
 
+const freshness = { updatedAt: startedAt, staleAfter: 120, stale: true };
 const slot = {
   slotName: 'revenue',
   mode: 'replace',
   rowCap: 10,
   retainVersions: 2,
   latestVersion: { version: 3, rowCount: 2 },
-  updatedAt: startedAt,
-  staleAfter: 120,
-  stale: true,
+  ...freshness,
 };
 const showResult = {
   ...common,
@@ -491,12 +552,14 @@ const slotList = { ...common, items: [slot] };
 const slotShow = { ...common, slot: { ...slot, schema: { type: 'object' } } };
 const versionPage = {
   ...common,
+  ...freshness,
   slotName: 'revenue',
   items: [{ version: 3, rowCount: 2, actorId: 'agent-1', createdAt: startedAt }],
   nextCursor: 'version_page',
 };
 const rowPage = {
   ...common,
+  ...freshness,
   slotName: 'revenue',
   version: 3,
   createdAt: startedAt,
@@ -504,6 +567,54 @@ const rowPage = {
   rows: [{ cents: 123 }],
   nextCursor: 'row_page',
 };
+
+it('sets a stale threshold and reports freshness from both slot summaries', async () => {
+  const schema = { type: 'object' };
+  const schemaPath = join(await temporaryDir(), 'schema.json');
+  await writeFile(schemaPath, JSON.stringify(schema));
+  const declaration = {
+    slotName: 'revenue',
+    mode: 'replace',
+    schema,
+    rowCap: 10,
+    retainVersions: 2,
+    ...freshness,
+  };
+  const fetch = vi
+    .fn<typeof globalThis.fetch>()
+    .mockResolvedValueOnce(Response.json({ ...common, slot: declaration }))
+    .mockResolvedValueOnce(Response.json(slotList))
+    .mockResolvedValueOnce(Response.json(showResult));
+  const target = ['--artifact', artifactId];
+  const set = await run(fetch, [
+    'slots',
+    'set',
+    ...target,
+    '--slot',
+    'revenue',
+    '--schema',
+    schemaPath,
+    '--mode',
+    'replace',
+    '--stale-after',
+    '2m',
+  ]);
+  expect(set.code, set.stderr).toBe(0);
+  expect(fetch).toHaveBeenNthCalledWith(
+    1,
+    new URL(`${base}/${artifactId}/slots/revenue`),
+    expect.objectContaining({
+      method: 'PUT',
+      body: JSON.stringify({ schema, mode: 'replace', staleAfter: 120 }),
+    }),
+  );
+  const list = await run(fetch, ['slots', 'list', ...target]);
+  const show = await run(fetch, ['show', ...target]);
+  expect(list.code, list.stderr).toBe(0);
+  expect(show.code, show.stderr).toBe(0);
+  expect(JSON.parse(list.stdout)).toMatchObject({ items: [freshness] });
+  expect(JSON.parse(show.stdout)).toMatchObject({ slots: [freshness] });
+});
 
 it.each([
   { args: ['show'], path: '', payload: showResult },
@@ -706,7 +817,12 @@ it('serves all five live types and the added tools over MCP stdio', async () => 
   const path = '/api/v1/live/artifacts';
   const member = `${path}/${artifactId}`;
   const requests: { method: string | undefined; url: string | undefined; body: unknown }[] = [];
-  const declaration = { slotName: 'revenue', schema: { type: 'object' }, mode: 'replace' };
+  const declaration = {
+    slotName: 'revenue',
+    schema: { type: 'object' },
+    mode: 'replace',
+    staleAfter: 60,
+  };
   let active: (typeof examples)[number] = examples[0];
   const replies = {
     [`GET ${member}`]: showResult,
@@ -716,7 +832,10 @@ it('serves all five live types and the added tools over MCP stdio', async () => 
     [`GET ${member}/slots/revenue/rows?limit=2&cursor=row_page&version=3`]: rowPage,
     [`GET /api/v1/workspaces/${workspaceId}/artifacts?limit=20&sort=updated&order=desc&kind=live&liveType=sheet`]:
       { apiVersion: 'v1', items: [], nextCursor: null },
-    [`PUT ${member}/slots/revenue`]: { ...common, slot: declaration },
+    [`PUT ${member}/slots/revenue`]: {
+      ...common,
+      slot: { ...declaration, updatedAt: '2026-11-30T00:00:00.000Z', stale: true },
+    },
     [`POST ${member}/edit-mode`]: { ...common, editMode: 'open' },
     [`GET /api/v1/artifacts/${artifactId}/revisions?limit=20&order=newest&includeLiveGroups=true`]:
       history,
@@ -875,10 +994,26 @@ it('serves all five live types and the added tools over MCP stdio', async () => 
       structuredContent: { error: { code: 'INVALID_REQUEST' } },
     });
     expect(requests.at(-1)?.body).toHaveProperty('liveType', 'board');
-    expect(await call('live_slots_set', { artifactId, ...declaration })).toMatchObject({
-      slot: declaration,
+    const beforeSlotSet = requests.length;
+    const rejectedSlot = await client.callTool({
+      name: 'live_slots_set',
+      arguments: { artifactId, ...declaration, staleAfter: 59 },
     });
-    expect(requests.at(-1)?.body).toEqual({ schema: declaration.schema, mode: declaration.mode });
+    expect(rejectedSlot).toMatchObject({
+      isError: true,
+      structuredContent: { error: { code: 'INVALID_REQUEST' } },
+    });
+    expect(requests).toHaveLength(beforeSlotSet);
+    expect(await call('live_slots_set', { artifactId, ...declaration })).toMatchObject({
+      slot: { ...declaration, updatedAt: '2026-11-30T00:00:00.000Z', stale: true },
+    });
+    expect(requests.at(-1)?.body).toEqual({
+      schema: declaration.schema,
+      mode: declaration.mode,
+      staleAfter: 60,
+    });
+    await call('live_slots_set', { artifactId, ...declaration, staleAfter: null });
+    expect(requests.at(-1)?.body).toMatchObject({ staleAfter: null });
     expect(await call('live_unlock', { artifactId })).toMatchObject({ editMode: 'open' });
     expect(requests.at(-1)?.body).toEqual({ editMode: 'open' });
     expect(await call('live_history', { artifactId })).toEqual(history);

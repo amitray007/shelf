@@ -12,6 +12,18 @@ export const LiveIdempotencyKeySchema = Type.String({
   pattern: '\\S',
 });
 
+export const LIVE_SLOT_STALE_AFTER = { min: 60, max: 90 * 24 * 60 * 60 } as const;
+export const LiveSlotStaleAfterSchema = Type.Union(
+  [
+    Type.Integer({ minimum: LIVE_SLOT_STALE_AFTER.min, maximum: LIVE_SLOT_STALE_AFTER.max }),
+    Type.Null(),
+  ],
+  {
+    description:
+      'Seconds before data becomes stale. Omit to keep the current policy, or use null to clear it.',
+  },
+);
+
 const declaration = {
   schema: Type.Record(Type.String(), Type.Unknown()),
   mode: LiveSlotModeSchema,
@@ -25,6 +37,7 @@ const declaration = {
   retainVersions: Type.Optional(
     Type.Integer({ minimum: 1, default: LIVE_LIMITS.defaultSlotRetainVersions }),
   ),
+  staleAfter: Type.Optional(LiveSlotStaleAfterSchema),
 };
 
 export const LiveSlotSettingsSchema = Type.Object(declaration, { additionalProperties: false });
@@ -36,6 +49,37 @@ export const LiveSlotPushRequestSchema = Type.Object(
   { rows: Type.Array(LiveSlotRowSchema), idempotencyKey: LiveIdempotencyKeySchema },
   { additionalProperties: false },
 );
+
+export const LiveSlotStatusSchema = Type.Object({
+  slotName: LiveSlotNameSchema,
+  version: Type.Union([Type.Integer(), Type.Null()]),
+  updatedAt: Type.Union([Type.String({ format: 'date-time' }), Type.Null()]),
+  staleAfter: LiveSlotStaleAfterSchema,
+  stale: Type.Boolean(),
+});
+
+export const LiveSlotReadResultSchema = Type.Object({
+  ...LiveSlotStatusSchema.properties,
+  createdAt: LiveSlotStatusSchema.properties.updatedAt,
+  fields: Type.Array(Type.String()),
+  rows: Type.Array(LiveSlotRowSchema),
+});
+
+export type LiveSlotStatus = Static<typeof LiveSlotStatusSchema>;
+export type LiveSlotReadResult = Static<typeof LiveSlotReadResultSchema>;
+
+export interface LiveSealedSlotEntry {
+  slotName: string;
+  path: string;
+  version: number;
+  createdAt?: string;
+}
+
+export function isLiveSlotStale(updatedAt: string | null, staleAfter: number | null, now: number) {
+  return (
+    updatedAt !== null && staleAfter !== null && now - Date.parse(updatedAt) > staleAfter * 1_000
+  );
+}
 
 export type LiveSlotMode = Static<typeof LiveSlotModeSchema>;
 export type LiveSlotRow = Static<typeof LiveSlotRowSchema>;

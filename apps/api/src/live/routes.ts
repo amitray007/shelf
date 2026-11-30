@@ -33,6 +33,7 @@ import type { LiveEngine } from './engines.js';
 import { type LiveAdmissions, registerLiveGateway } from './gateway.js';
 import type { readSheetBindings } from './sheets/content.js';
 import { liveSlotCaptureLimiter } from './slot-captures.js';
+import { slotStatus } from './slots.js';
 import { liveRevocationsFor } from './revocations.js';
 import {
   createLiveRequestLimiter,
@@ -268,9 +269,13 @@ export async function registerLiveRoutes(
       );
       if (!access) throw new ShareNotFoundError();
       return captureSlots(async () => {
-        const cells = await sheetBindings(artifactId, access.epoch, signal);
-        if (!cells) throw new ShareNotFoundError();
-        return { cells };
+        const projection = await sheetBindings(artifactId, access.epoch, signal);
+        if (!projection) throw new ShareNotFoundError();
+        const readAt = now();
+        return {
+          cells: projection.cells,
+          slots: projection.heads.map((head) => slotStatus(head, readAt)),
+        };
       });
     };
     app.get<{ Params: { id: string } }>(

@@ -37,6 +37,7 @@ import {
   LiveSlotRowSchema,
   LiveSlotSetRequestSchema,
   LiveSlotSetResultSchema,
+  LiveSlotStaleAfterSchema,
   OpaqueArtifactIdSchema,
 } from '@shelf/contracts';
 import type { Command } from 'commander';
@@ -84,6 +85,20 @@ function slotPath(options: SlotOptions): string {
   if (!Value.Check(LiveSlotNameSchema, options.slot))
     throw usageFailure('The slot name is invalid.');
   return `${artifactPath(options.artifact)}/slots/${options.slot}`;
+}
+
+function parseStaleAfter(value: string): number | null {
+  if (value === 'never') return null;
+  const match = /^(\d+)(s|m|h|hr|d)?$/u.exec(value);
+  const unit = match?.[2];
+  const multiplier =
+    unit === 'd' ? 86_400 : unit === 'm' ? 60 : unit === 'h' || unit === 'hr' ? 3_600 : 1;
+  const seconds = Number(match?.[1]) * multiplier;
+  if (!Value.Check(LiveSlotStaleAfterSchema, seconds))
+    throw usageFailure(
+      'Use a stale threshold from 1m to 90d, in seconds or as a duration, or use never.',
+    );
+  return seconds;
 }
 
 function jsonInput(runtime: CliRuntime) {
@@ -609,6 +624,10 @@ export function registerLiveCommands(
     .requiredOption('--mode <mode>', 'replace or append')
     .option('--row-cap <count>', 'maximum rows in one slot version')
     .option('--retain-versions <count>', 'number of versions to keep')
+    .option(
+      '--stale-after <duration>',
+      'stale threshold in seconds or units such as 5m, 2hr, 7d. Use never to clear',
+    )
     .action(
       async (
         options: SlotOptions & {
@@ -616,6 +635,7 @@ export function registerLiveCommands(
           mode: string;
           rowCap?: string;
           retainVersions?: string;
+          staleAfter?: string;
         },
       ) => {
         const path = slotPath(options);
@@ -627,6 +647,9 @@ export function registerLiveCommands(
           ...(options.retainVersions === undefined
             ? {}
             : { retainVersions: Number(options.retainVersions) }),
+          ...(options.staleAfter === undefined
+            ? {}
+            : { staleAfter: parseStaleAfter(options.staleAfter) }),
         };
         if (!Value.Check(LiveSlotSetRequestSchema, body))
           throw usageFailure('The slot declaration is invalid.');

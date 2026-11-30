@@ -361,7 +361,7 @@ export async function createShelfServer(
         },
         restore,
         onEditModeChanged: yjs.lockChanged,
-        onSlotPushed: yjs.slotPushed,
+        onSlotChanged: yjs.slotChanged,
         checkpoint: grouping.checkpoint,
         lifecycle: {
           beforeTrash,

@@ -4,6 +4,7 @@ import { describe, expect, it } from 'vitest';
 import {
   DashboardCredentialActionSchema,
   exitCodeForError,
+  isLiveSlotStale,
   LiveCreateRequestSchema,
   LiveEditRequestSchema,
   LivePacedEditRequestSchema,
@@ -12,6 +13,16 @@ import {
 } from '../src/index.js';
 
 describe('live wire contracts', () => {
+  it('marks a slot stale only after its threshold', () => {
+    const updatedAt = '2026-11-30T00:00:00.000Z';
+    const committed = Date.parse(updatedAt);
+    expect(isLiveSlotStale(updatedAt, 60, committed + 59_999)).toBe(false);
+    expect(isLiveSlotStale(updatedAt, 60, committed + 60_000)).toBe(false);
+    expect(isLiveSlotStale(updatedAt, 60, committed + 60_001)).toBe(true);
+    expect(isLiveSlotStale(null, 60, committed + 60_001)).toBe(false);
+    expect(isLiveSlotStale(updatedAt, null, committed + 60_001)).toBe(false);
+  });
+
   it('recognizes deferred sheet creation for the service to reject as unavailable', () => {
     expect(
       Check(LiveCreateRequestSchema, {

@@ -28,6 +28,7 @@ import {
   LiveSlotNameSchema,
   LiveSlotRowSchema,
   LiveSlotSettingsSchema,
+  LiveSlotStatusSchema,
 } from './slots.js';
 
 const additionalProperties = false;
@@ -213,9 +214,11 @@ export const LiveCheckpointResultSchema = Type.Object(
 );
 
 const slotVersion = Type.Integer({ minimum: 1, maximum: Number.MAX_SAFE_INTEGER });
-const nullableString = Type.Union([Type.String(), Type.Null()]);
 const cursor = Type.Optional(Type.String({ pattern: '^[A-Za-z0-9_-]{1,2048}$' }));
 const nextCursor = Type.Union([Type.String(), Type.Null()]);
+
+const { updatedAt, staleAfter, stale } = LiveSlotStatusSchema.properties;
+const slotFreshnessFields = { updatedAt, staleAfter, stale };
 
 // Slot fields can grow independently of the CLI release.
 const slotSummary = Type.Object(
@@ -224,6 +227,7 @@ const slotSummary = Type.Object(
     mode: LiveSlotModeSchema,
     rowCap: Type.Integer({ minimum: 1 }),
     retainVersions: Type.Integer({ minimum: 1 }),
+    ...slotFreshnessFields,
     latestVersion: Type.Union([
       Type.Object({ version: slotVersion, rowCount: counter }),
       Type.Null(),
@@ -280,6 +284,7 @@ export const LiveSlotVersionsResultSchema = Type.Object(
   {
     ...version,
     slotName: LiveSlotNameSchema,
+    ...slotFreshnessFields,
     items: Type.Array(
       Type.Object({
         version: slotVersion,
@@ -309,7 +314,8 @@ export const LiveSlotRowsResultSchema = Type.Object(
     ...version,
     slotName: LiveSlotNameSchema,
     version: Type.Union([slotVersion, Type.Null()]),
-    createdAt: nullableString,
+    createdAt: updatedAt,
+    ...slotFreshnessFields,
     rowCount: counter,
     rows: Type.Array(LiveSlotRowSchema),
     nextCursor,
@@ -318,8 +324,19 @@ export const LiveSlotRowsResultSchema = Type.Object(
 );
 
 export const LiveSlotSetRequestSchema = LiveSlotSettingsSchema;
+const slotFreshness = {
+  updatedAt: Type.Optional(updatedAt),
+  staleAfter: Type.Optional(staleAfter),
+  stale: Type.Optional(stale),
+};
 export const LiveSlotSetResultSchema = Type.Object(
-  { ...version, slot: LiveSlotDeclarationSchema },
+  {
+    ...version,
+    slot: Type.Object(
+      { ...LiveSlotDeclarationSchema.properties, ...slotFreshness },
+      { additionalProperties },
+    ),
+  },
   { additionalProperties },
 );
 export const LiveSlotPushResultSchema = Type.Object(
@@ -329,6 +346,7 @@ export const LiveSlotPushResultSchema = Type.Object(
     version: Type.Integer({ minimum: 1, maximum: Number.MAX_SAFE_INTEGER }),
     rowCount: counter,
     replayed: Type.Boolean(),
+    ...slotFreshness,
   },
   { additionalProperties },
 );

@@ -1,8 +1,9 @@
 import type { HocuspocusProvider } from '@hocuspocus/provider';
-import type { LiveSlotRow } from '@shelf/contracts';
+import type { LiveSealedSlotEntry, LiveSlotRow } from '@shelf/contracts';
 import { useEffect, useState } from 'react';
 
 import type { LiveSyncSource, SealedDataSource } from '../../editor-module.js';
+import type { SlotFreshnessData } from '../../slot-freshness.js';
 
 const MAX_SLOT_DOWNLOADS = 4;
 const pendingDownloads = new Set<() => void>();
@@ -78,27 +79,24 @@ export function fetchLiveRead<T>(
   });
 }
 
-export interface SlotData {
-  version: number | null;
-  createdAt: string | null;
+export interface SlotData extends SlotFreshnessData {
   fields: string[];
   rows: LiveSlotRow[];
 }
 
-interface SealedSlot {
-  slotName: string;
-  path: string;
-  version: number;
-  createdAt?: string;
-}
+export type DataSlotSource =
+  | LiveSyncSource
+  | (SealedDataSource & { slots: readonly LiveSealedSlotEntry[] });
 
-export type DataSlotSource = LiveSyncSource | (SealedDataSource & { slots: readonly SealedSlot[] });
+export function sealedSlotFreshness(slot: LiveSealedSlotEntry | undefined): SlotFreshnessData {
+  return { version: slot?.version ?? null, updatedAt: slot?.createdAt ?? null, staleAfter: null };
+}
 
 export function useSealedSlotSource(
   source: SealedDataSource | undefined,
 ): Extract<DataSlotSource, { kind: 'sealed' }> | undefined {
   const path = source?.entryUrl('slots.json');
-  const [index, setIndex] = useState<{ path: string; slots: readonly SealedSlot[] }>();
+  const [index, setIndex] = useState<{ path: string; slots: readonly LiveSealedSlotEntry[] }>();
   useEffect(() => {
     if (path === undefined) return;
     const controller = new AbortController();
@@ -111,7 +109,7 @@ export function useSealedSlotSource(
           signal,
         });
         if (!response.ok) throw new Error('Slot index unavailable.');
-        const slots = (await response.json()) as SealedSlot[];
+        const slots = (await response.json()) as LiveSealedSlotEntry[];
         if (!signal.aborted) setIndex({ path: url, slots: Array.isArray(slots) ? slots : [] });
       } catch {
         if (!signal.aborted) setIndex({ path: url, slots: [] });
@@ -155,7 +153,7 @@ function keepPrevious(next: SlotState, current: SlotState | undefined): SlotStat
   return next;
 }
 
-type SlotRequest = { path: string; sealed?: SealedSlot };
+type SlotRequest = { path: string; sealed?: LiveSealedSlotEntry };
 
 function slotRequest(source: DataSlotSource, artifactId: string, name: string): SlotRequest | null {
   if (source.kind !== 'sealed') return { path: slotPath(source, artifactId, name) };
@@ -180,8 +178,7 @@ async function fetchSlot({ path, sealed }: SlotRequest, signal: AbortSignal): Pr
       data: {
         rows,
         fields: [...new Set(rows.flatMap(Object.keys))],
-        version: sealed.version,
-        createdAt: sealed.createdAt ?? null,
+        ...sealedSlotFreshness(sealed),
       },
     };
   }
@@ -216,7 +213,7 @@ export function useSlots(
       try {
         next =
           request === null
-            ? { state: 'error', message: 'The slot is missing or unavailable.' }
+            ? { state: 'ready', data: { rows: [], fields: [], ...sealedSlotFreshness(undefined) } }
             : await fetchSlot(request, signal);
       } catch (error) {
         next = {
@@ -230,7 +227,9 @@ export function useSlots(
       setSlots((current) => new Map(current).set(key, keepPrevious(next, current.get(key))));
     }
     function stateless({ payload }: { payload: string }) {
-      const name = /^slot: ([A-Za-z0-9][A-Za-z0-9_-]{0,127}) v[1-9][0-9]*$/u.exec(payload)?.[1];
+      const name = /^slot: ([A-Za-z0-9][A-Za-z0-9_-]{0,127}) (?:v[1-9][0-9]*|settings)$/u.exec(
+        payload,
+      )?.[1];
       if (name === undefined) return;
       const request = routes.get(name);
       if (request !== undefined) void read(name, request);

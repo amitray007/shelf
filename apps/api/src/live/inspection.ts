@@ -14,10 +14,11 @@ import {
   type LiveArtifactHeader,
   type LiveRepositories,
   type LiveSlotReadRepositories,
+  type LiveSlotSummary,
 } from '@shelf/core';
 import type { FastifyInstance, FastifyReply, FastifyRequest } from 'fastify';
 
-import { invalidSlot } from './slots.js';
+import { invalidSlot, slotStatus } from './slots.js';
 
 const base = '/api/v1/live/artifacts/:id';
 const errors = { '4xx': ErrorEnvelopeSchema, '5xx': ErrorEnvelopeSchema };
@@ -47,6 +48,19 @@ export function readSlotCursor(scope: string[], cursor: string, size: number): n
   throw invalidSlot('The slot page cursor is invalid.', 'cursor', 'does not match this slot read');
 }
 
+function describeSlot({ createdAt, ...slot }: LiveSlotSummary, now: number) {
+  const { updatedAt, stale } = slotStatus(
+    {
+      slotName: slot.slotName,
+      version: slot.latestVersion?.version ?? null,
+      createdAt,
+      staleAfter: slot.staleAfter,
+    },
+    now,
+  );
+  return { ...slot, updatedAt, stale };
+}
+
 interface ArtifactRequest {
   Params: { id: string };
 }
@@ -57,6 +71,7 @@ interface SlotRequest extends ArtifactRequest {
 export function registerLiveInspectionRoutes(
   app: FastifyInstance,
   repositories: () => LiveRepositories,
+  clock: () => Date,
   authorize: (request: FastifyRequest<ArtifactRequest>, reply: FastifyReply) => Promise<unknown>,
 ): void {
   async function inspect<Result>(
@@ -92,6 +107,8 @@ export function registerLiveInspectionRoutes(
         const state = await snapshot.getSettings(artifactId);
         if (state === undefined) throw new ArtifactNotFoundError();
         const group = await snapshot.getOpenGroup(artifactId);
+        const slots = await snapshot.listSlotSummaries(artifactId);
+        const now = clock().getTime();
         return {
           apiVersion: 'v1',
           artifactId,
@@ -111,7 +128,7 @@ export function registerLiveInspectionRoutes(
                     ? {}
                     : { throughSequence: group.throughSequence }),
                 },
-          slots: await snapshot.listSlotSummaries(artifactId),
+          slots: slots.map((slot) => describeSlot(slot, now)),
         };
       });
     },
@@ -129,11 +146,15 @@ export function registerLiveInspectionRoutes(
     },
     async (request, reply) => {
       const artifactId = request.params.id;
-      return inspect(request, reply, async (snapshot) => ({
-        apiVersion: 'v1',
-        artifactId,
-        items: await snapshot.listSlotSummaries(artifactId),
-      }));
+      return inspect(request, reply, async (snapshot) => {
+        const slots = await snapshot.listSlotSummaries(artifactId);
+        const now = clock().getTime();
+        return {
+          apiVersion: 'v1',
+          artifactId,
+          items: slots.map((slot) => describeSlot(slot, now)),
+        };
+      });
     },
   );
 
@@ -154,7 +175,11 @@ export function registerLiveInspectionRoutes(
         const [summary] = await snapshot.listSlotSummaries(artifactId, slotName);
         if (declaration === undefined || summary === undefined)
           throw invalidSlot('The slot has not been declared.', 'slot', 'is unknown');
-        return { apiVersion: 'v1', artifactId, slot: { ...summary, schema: declaration.schema } };
+        return {
+          apiVersion: 'v1',
+          artifactId,
+          slot: { ...describeSlot(summary, clock().getTime()), schema: declaration.schema },
+        };
       });
     },
   );
@@ -190,10 +215,14 @@ export function registerLiveInspectionRoutes(
           createdAt: item.createdAt.toISOString(),
         }));
         const last = items.at(-1);
+        const { updatedAt, staleAfter, stale } = describeSlot(slot, clock().getTime());
         return {
           apiVersion: 'v1',
           artifactId,
           slotName,
+          updatedAt,
+          staleAfter,
+          stale,
           items,
           nextCursor:
             versions.length > limit && last !== undefined ? slotCursor(scope, last.version) : null,
