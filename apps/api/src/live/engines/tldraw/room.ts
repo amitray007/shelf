@@ -213,9 +213,17 @@ export class BoardRoom {
           this.#room.handleSocketMessage(sessionId, JSON.stringify(message), transport);
         if (message.type === 'connect') {
           delete message.ticket;
-          // A different room may reuse clocks from an uncommitted timeline.
-          if (message.roomId !== this.#roomId) message.lastServerClock = -1;
+          if (message.roomId !== this.#roomId) {
+            if (typeof message.roomId === 'string' && message.resyncOnRoomChange === true) {
+              // tldraw replays speculative edits even when the handshake wipes the document.
+              socket.send(JSON.stringify({ type: 'custom', data: { type: 'board-resync' } }));
+              socket.close();
+              return;
+            }
+            message.lastServerClock = -1;
+          }
           delete message.roomId;
+          delete message.resyncOnRoomChange;
           forward();
           this.#room.sendCustomMessage(sessionId, {
             ...this.#saveMessage(),

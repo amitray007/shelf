@@ -35,10 +35,14 @@ function BoardSession({
   licenseKey,
   onSync,
   onRestore,
+  onResync,
+  resyncedWithLoss,
 }: LiveEditorProps & {
   source: LiveSyncSource;
   licenseKey: string;
   onRestore: (lost: boolean) => void;
+  onResync: (lost: boolean) => void;
+  resyncedWithLoss: boolean;
 }) {
   const [editor, setEditor] = useState<Editor>();
   const [saveState, setSaveState] = useState<Pick<LiveSyncState, 'save' | 'lostEdits'>>({
@@ -65,8 +69,9 @@ function BoardSession({
         onPush: tracker.sent,
         onDisconnect: tracker.disconnected,
         onEpochChanged: () => onRestore(tracker.lostEdits()),
+        onRoomChanged: () => onResync(tracker.lostEdits()),
       }),
-    [artifactId, assetCommits, edit, onRestore, source, tracker],
+    [artifactId, assetCommits, edit, onRestore, onResync, source, tracker],
   );
   const store = useSync({
     connect,
@@ -123,8 +128,9 @@ function BoardSession({
       permission: edit && !readOnly ? 'edit' : 'read-only',
       presence,
       ...saveState,
+      lostEdits: saveState.lostEdits || resyncedWithLoss,
     });
-  }, [edit, onSync, presence, readOnly, store, saveState]);
+  }, [edit, onSync, presence, readOnly, resyncedWithLoss, store, saveState]);
 
   return (
     <div className="live-board" style={{ '--live-board-font': shelf.fontFamily } as CSSProperties}>
@@ -144,9 +150,24 @@ function BoardSession({
 }
 
 function Board(props: LiveEditorProps) {
-  const [session, setSession] = useState({ generation: 0, lost: false });
+  const [session, setSession] = useState({
+    generation: 0,
+    restoredWithLoss: false,
+    resyncedWithLoss: false,
+  });
   const onRestore = useCallback((lost: boolean) => {
-    setSession(({ generation }) => ({ generation: generation + 1, lost }));
+    setSession(({ generation }) => ({
+      generation: generation + 1,
+      restoredWithLoss: lost,
+      resyncedWithLoss: false,
+    }));
+  }, []);
+  const onResync = useCallback((lost: boolean) => {
+    setSession((previous) => ({
+      ...previous,
+      generation: previous.generation + 1,
+      resyncedWithLoss: previous.resyncedWithLoss || lost,
+    }));
   }, []);
   if (props.boardLicenseKey === undefined) return null;
   if (Array.isArray(props.snapshot?.records) && props.sealedSource !== undefined)
@@ -161,13 +182,17 @@ function Board(props: LiveEditorProps) {
   if (props.sync === undefined) return null;
   return (
     <>
-      {session.lost && <output>Whiteboard restored before some edits were confirmed.</output>}
+      {session.restoredWithLoss && (
+        <output>Whiteboard restored before some edits were confirmed.</output>
+      )}
       <BoardSession
         {...props}
         source={props.sync}
         licenseKey={props.boardLicenseKey}
         key={session.generation}
         onRestore={onRestore}
+        onResync={onResync}
+        resyncedWithLoss={session.resyncedWithLoss}
       />
     </>
   );
