@@ -8,7 +8,7 @@ import { fileURLToPath } from 'node:url';
 
 import { HocuspocusProviderWebsocket } from '@hocuspocus/provider';
 import { MessageType } from '@hocuspocus/server';
-import { LIVE_YJS_UPDATE_REJECTED } from '@shelf/contracts';
+import { LIVE_YJS_SAVE_ID_TRAILER, LIVE_YJS_UPDATE_REJECTED } from '@shelf/contracts';
 import {
   createLiveGroupingService,
   createLiveInitialSeal,
@@ -104,6 +104,7 @@ async function sendRawWrite(
   client: ReturnType<typeof peer>,
   subtype: number,
   update: Uint8Array,
+  saveId?: number,
 ): Promise<number> {
   const socket = client.socket();
   const response = Promise.withResolvers<number>();
@@ -118,6 +119,10 @@ async function sendRawWrite(
   encoding.writeVarUint(encoder, MessageType.Sync);
   encoding.writeVarUint(encoder, subtype);
   encoding.writeVarUint8Array(encoder, update);
+  if (saveId !== undefined) {
+    encoding.writeVarUint(encoder, LIVE_YJS_SAVE_ID_TRAILER);
+    encoding.writeVarUint(encoder, saveId);
+  }
   socket.on('message', onMessage);
   socket.once('close', onClose);
   try {
@@ -936,7 +941,7 @@ describePostgres('Yjs gateway with committed PostgreSQL state', () => {
     expect(fresh.document.getMap('doc').toJSON()).toEqual({ block: 'start', counter: 65 });
   });
 
-  it('sends a saved marker only after the journal transaction commits', async () => {
+  it('echoes the save ID only after the journal transaction commits', async () => {
     const artifactId = await artifact();
     const entered = Promise.withResolvers<undefined>();
     const release = Promise.withResolvers<undefined>();
@@ -948,7 +953,13 @@ describePostgres('Yjs gateway with committed PostgreSQL state', () => {
     });
     const editor = await connect(server, { artifactId });
     const viewer = await connect(server, { artifactId, permission: 'view' });
-    editor.document.getMap('doc').set('block', 'committed');
+    const change = new Y.Doc();
+    Y.applyUpdate(change, Y.encodeStateAsUpdate(editor.document));
+    const before = Y.encodeStateVector(change);
+    change.getMap('doc').set('block', 'committed');
+    const update = Y.encodeStateAsUpdate(change, before);
+    change.destroy();
+    const sending = sendRawWrite(editor, messageYjsUpdate, update, 17);
     try {
       await entered.promise;
       expect(editor.messages).toEqual([]);
@@ -961,7 +972,8 @@ describePostgres('Yjs gateway with committed PostgreSQL state', () => {
     } finally {
       release.resolve(undefined);
     }
-    await vi.waitFor(() => expect(editor.messages).toEqual(['saved: 1']));
+    expect(await sending).toBe(1);
+    await vi.waitFor(() => expect(editor.messages).toEqual(['saved: 1/17']));
     expect((await repos.readState(artifactId))?.state.committedSequence).toBe(1);
   });
 

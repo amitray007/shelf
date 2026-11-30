@@ -2,9 +2,12 @@ import { HocuspocusProvider, HocuspocusProviderWebsocket, MessageType } from '@h
 import {
   LIVE_UPDATE_TOO_LARGE_NOTICE,
   LIVE_WS_MESSAGE_TOO_LARGE,
+  LIVE_YJS_SAVE_IDS_HEADER,
+  LIVE_YJS_SAVE_ID_TRAILER,
   LIVE_YJS_UPDATE_REJECTED,
 } from '@shelf/contracts';
 import { createDecoder, readVarString, readVarUint, readVarUint8Array } from 'lib0/decoding';
+import { createEncoder, toUint8Array, writeUint8Array, writeVarUint } from 'lib0/encoding';
 import { Doc } from 'yjs';
 
 import type { LiveSyncSource, LiveSyncState, LiveParticipant } from '../editor-module.js';
@@ -15,6 +18,7 @@ const INITIAL_DELAY = 500;
 const MAX_DELAY = 15_000;
 const MAX_EPOCH_RETRIES = 5;
 const EPOCH_STABILITY_MS = 30_000;
+const SAVE_ACK_TIMEOUT_MS = 15_000;
 const SYNC_STEP_TWO = 1;
 const SYNC_UPDATE = 2;
 
@@ -35,7 +39,7 @@ export async function mintYjsTicket(
   edit: boolean,
   signal: AbortSignal,
 ): Promise<
-  | { ticket: string; editable: boolean; epoch: number; retryAfter?: never }
+  | { ticket: string; editable: boolean; epoch: number; saveIds: boolean; retryAfter?: never }
   | { ticket?: never; retryAfter?: number }
 > {
   let path = '/api/v1/live/tickets';
@@ -80,7 +84,12 @@ export async function mintYjsTicket(
     result.epoch < 0
   )
     throw new Error('Invalid live ticket');
-  return { ticket: result.ticket, editable, epoch: result.epoch };
+  return {
+    ticket: result.ticket,
+    editable,
+    epoch: result.epoch,
+    saveIds: response.headers.get(LIVE_YJS_SAVE_IDS_HEADER) === '1',
+  };
 }
 
 function collaborators(provider: HocuspocusProvider): LiveParticipant[] {
@@ -104,8 +113,16 @@ function decodeSyncFrame(decoder: ReturnType<typeof createDecoder>) {
   const message = readVarUint(decoder);
   if (message !== SYNC_UPDATE && message !== SYNC_STEP_TWO) return 'other';
   const update = readVarUint8Array(decoder);
-  if (message === SYNC_UPDATE) return 'edit';
-  return update.length === 2 && update[0] === 0 && update[1] === 0 ? 'empty' : 'handshake';
+  if (update.length === 2 && update[0] === 0 && update[1] === 0) return 'empty';
+  return message === SYNC_UPDATE ? 'edit' : 'handshake';
+}
+
+function withSaveId(bytes: Uint8Array, saveId: number): Uint8Array {
+  const encoder = createEncoder();
+  writeUint8Array(encoder, bytes);
+  writeVarUint(encoder, LIVE_YJS_SAVE_ID_TRAILER);
+  writeVarUint(encoder, saveId);
+  return toUint8Array(encoder);
 }
 
 export function decodeOutgoingFrame(bytes: Uint8Array) {
@@ -197,7 +214,7 @@ export function connectLiveYjs(options: YjsConnectionOptions): () => void {
       return;
     }
 
-    const { ticket, editable, epoch } = result;
+    const { ticket, editable, epoch, saveIds } = result;
     if (displayed !== undefined && displayed.epoch !== epoch) {
       restorePending = true;
     }
@@ -210,10 +227,13 @@ export function connectLiveYjs(options: YjsConnectionOptions): () => void {
     const replay = reuse && lostEdits;
     const address = new URL('/api/v1/live/connect', location.href);
     address.protocol = address.protocol === 'https:' ? 'wss:' : 'ws:';
-    const tracker = createLiveSaveTracker();
+    const tracker = createLiveSaveTracker(saveIds);
+    const queuedEdits = new Set<Uint8Array>();
+    const saveProgress = () => tracker.progress(queuedEdits.size > 0);
     let ended = false;
     let readyAt: number | undefined;
     let publishQueued = false;
+    let saveDeadline: ReturnType<typeof setTimeout> | undefined;
 
     function end(reason: 'network' | 'epoch' | 'rejected', notice?: string) {
       if (ended || signal.aborted) return;
@@ -222,7 +242,7 @@ export function connectLiveYjs(options: YjsConnectionOptions): () => void {
         discardPending = true;
         lostEdits = false;
         editNotice = notice || 'The edit could not be applied to the current document.';
-      } else lostEdits ||= tracker.progress().editedThrough !== null;
+      } else lostEdits ||= saveProgress().editedThrough !== null;
       if (reason === 'epoch') {
         restorePending = true;
         if (readyAt !== undefined && Date.now() - readyAt >= EPOCH_STABILITY_MS) epochCloses = 0;
@@ -233,16 +253,27 @@ export function connectLiveYjs(options: YjsConnectionOptions): () => void {
 
     class TrackedSocket extends HocuspocusProviderWebsocket {
       override send(bytes: Uint8Array): void {
+        if (ended) return;
         const frame = decodeOutgoingFrame(bytes);
         if (
-          ended ||
           frame === 'invalid' ||
           (!editable && (frame === 'awareness' || frame === 'edit' || frame === 'handshake'))
         )
           return;
-        super.send(bytes);
-        if (frame !== 'edit' && frame !== 'handshake') return;
-        tracker.sent(frame === 'edit' || replay);
+        if (frame !== 'edit' && frame !== 'handshake') {
+          super.send(bytes);
+          return;
+        }
+        const edit = frame === 'edit' || replay;
+        // Hocuspocus calls send again when it flushes its queue. Assign IDs in wire order.
+        if (this.webSocket?.readyState !== WebSocket.OPEN) {
+          if (edit) queuedEdits.add(bytes);
+          super.send(bytes);
+        } else {
+          queuedEdits.delete(bytes);
+          const id = tracker.sent(edit);
+          super.send(saveIds ? withSaveId(bytes, id) : bytes);
+        }
         publish();
       }
     }
@@ -288,11 +319,14 @@ export function connectLiveYjs(options: YjsConnectionOptions): () => void {
       queueMicrotask(() => {
         publishQueued = false;
         if (readyAt === undefined || ended || signal.aborted) return;
+        const save = saveProgress();
+        if (save.editedThrough !== null)
+          saveDeadline ??= setTimeout(() => end('network'), SAVE_ACK_TIMEOUT_MS);
         options.onState({
           connection: 'connected',
           permission: editable ? 'edit' : 'read-only',
           presence: collaborators(provider),
-          save: tracker.progress(),
+          save,
           lostEdits,
           editNotice,
         });
@@ -302,9 +336,11 @@ export function connectLiveYjs(options: YjsConnectionOptions): () => void {
     const deadline = setTimeout(() => end('network'), 10_000);
     const authenticationFailed = () => end('network');
     function saved({ payload }: { payload: string }) {
-      if (!tracker.saved(payload)) return;
+      if (ended || !tracker.saved(payload)) return;
+      clearTimeout(saveDeadline);
+      saveDeadline = undefined;
       editNotice = undefined;
-      if (tracker.progress().editedThrough === null) lostEdits = false;
+      if (saveProgress().editedThrough === null) lostEdits = false;
       publish();
     }
     function synced({ state }: { state: boolean }) {
@@ -312,7 +348,7 @@ export function connectLiveYjs(options: YjsConnectionOptions): () => void {
       clearTimeout(deadline);
       readyAt = Date.now();
       delay = INITIAL_DELAY;
-      if (tracker.progress().editedThrough === null) lostEdits = false;
+      if (saveProgress().editedThrough === null) lostEdits = false;
       const previous = displayed;
       displayed = current;
       options.onDocument(provider, restorePending, editable);
@@ -328,6 +364,7 @@ export function connectLiveYjs(options: YjsConnectionOptions): () => void {
     disconnect = () => {
       ended = true;
       clearTimeout(deadline);
+      clearTimeout(saveDeadline);
       provider.off('synced', synced);
       provider.off('authenticationFailed', authenticationFailed);
       provider.off('awarenessUpdate', publish);

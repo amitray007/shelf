@@ -17,6 +17,8 @@ export const LIVE_PROJECTION_BYTES = 32 * 1024 * 1024;
 export const LIVE_TREE_LIMITS = { depth: 64, nodes: 100_000 } as const;
 
 export const LIVE_YJS_UPDATE_REJECTED = 4002;
+export const LIVE_YJS_SAVE_IDS_HEADER = 'Shelf-Yjs-Save-Ids';
+export const LIVE_YJS_SAVE_ID_TRAILER = 0x53;
 export const LIVE_WS_MESSAGE_TOO_LARGE = 1009;
 export const LIVE_UPDATE_TOO_LARGE_NOTICE = 'The edit exceeds 1 MiB. Paste a smaller section.';
 

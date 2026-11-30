@@ -1,5 +1,5 @@
 import { MessageType } from '@hocuspocus/server';
-import type { LiveTicketProof } from '@shelf/contracts';
+import { LIVE_YJS_SAVE_ID_TRAILER, type LiveTicketProof } from '@shelf/contracts';
 import * as decoding from 'lib0/decoding';
 import * as encoding from 'lib0/encoding';
 import { messageYjsSyncStep2, messageYjsUpdate } from 'y-protocols/sync';
@@ -51,8 +51,15 @@ export function readYjsUpdate(bytes: Uint8Array) {
   const subtype = decoding.readVarUint(decoder);
   if (subtype !== messageYjsSyncStep2 && subtype !== messageYjsUpdate) return undefined;
   const update = decoding.readVarUint8Array(decoder);
-  if (decoding.hasContent(decoder)) throw new Error('Trailing data in Yjs update.');
-  return { update, handshake: subtype === messageYjsSyncStep2 };
+  let saveId: number | undefined;
+  if (decoding.hasContent(decoder)) {
+    if (decoding.readVarUint(decoder) !== LIVE_YJS_SAVE_ID_TRAILER)
+      throw new Error('Trailing data in Yjs update.');
+    saveId = decoding.readVarUint(decoder);
+    if (!Number.isSafeInteger(saveId) || saveId < 1 || decoding.hasContent(decoder))
+      throw new Error('Invalid Yjs save ID.');
+  }
+  return { update, handshake: subtype === messageYjsSyncStep2, saveId };
 }
 
 export function writeYjsUpdate(address: string, update: Uint8Array): Uint8Array {

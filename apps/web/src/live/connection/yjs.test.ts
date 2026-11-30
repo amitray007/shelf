@@ -21,6 +21,7 @@ const mocks = vi.hoisted(() => {
 
   class FakeSocket {
     readonly options: { url: string; onClose(event: Close): void };
+    readonly webSocket = { readyState: 1 };
 
     constructor(options: FakeSocket['options']) {
       this.options = options;
@@ -151,6 +152,7 @@ describe('mintYjsTicket', () => {
       ticket,
       editable: false,
       epoch: 7,
+      saveIds: false,
     });
     expect(
       fetch.mock.calls.map(([, options]) => JSON.parse(String(options?.body)).permission),
@@ -172,6 +174,7 @@ describe('decodeOutgoingFrame', () => {
   it('distinguishes edits, sync handshakes, and awareness', () => {
     expect(decodeOutgoingFrame(frame(MessageType.Sync, 2, [4]))).toBe('edit');
     expect(decodeOutgoingFrame(frame(MessageType.Sync, 1, [0, 0]))).toBe('empty');
+    expect(decodeOutgoingFrame(frame(MessageType.Sync, 2, [0, 0]))).toBe('empty');
     expect(decodeOutgoingFrame(frame(MessageType.Sync, 1, [1, 2]))).toBe('handshake');
     expect(decodeOutgoingFrame(frame(MessageType.Sync, 0))).toBe('other');
     expect(decodeOutgoingFrame(frame(MessageType.Awareness))).toBe('awareness');
@@ -180,6 +183,33 @@ describe('decodeOutgoingFrame', () => {
 });
 
 describe('connectLiveYjs', () => {
+  it('reconnects with the local document if the final save acknowledgement stalls', async () => {
+    const { connect, fetch, onState } = setup();
+    const stop = connect();
+    try {
+      await vi.advanceTimersByTimeAsync(0);
+      providers[0]?.emit('synced');
+      sockets[0]?.send(frame(MessageType.Sync, 2, [4]));
+      await vi.advanceTimersByTimeAsync(0);
+      expect(onState).toHaveBeenLastCalledWith(
+        expect.objectContaining({
+          connection: 'connected',
+          save: { editedThrough: 1, persistedThrough: null },
+        }),
+      );
+
+      await vi.advanceTimersByTimeAsync(15_000);
+      expect(onState).toHaveBeenLastCalledWith(
+        expect.objectContaining({ connection: 'offline', lostEdits: true }),
+      );
+      await vi.advanceTimersByTimeAsync(500);
+      expect(fetch).toHaveBeenCalledTimes(2);
+      expect(providers).toHaveLength(1);
+    } finally {
+      stop();
+    }
+  });
+
   it('backs off and caps consecutive 4001 closes even after sync', async () => {
     const { connect, fetch, onDocument } = setup();
     const stop = connect();
