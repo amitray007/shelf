@@ -10,6 +10,9 @@ import {
 import { LiveTypeSchema } from './live/model.js';
 import { ShareCreateResultSchema } from './shares.js';
 
+export const ArtifactListKindSchema = Type.Union([Type.Literal('live'), Type.Literal('static')]);
+export type ArtifactListKind = Static<typeof ArtifactListKindSchema>;
+
 const IsoInstantSchema = Type.String({
   pattern: '^\\d{4}-\\d{2}-\\d{2}T\\d{2}:\\d{2}:\\d{2}\\.\\d{3}Z$',
 });

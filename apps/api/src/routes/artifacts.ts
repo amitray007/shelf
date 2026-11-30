@@ -1,6 +1,10 @@
 import { createHash } from 'node:crypto';
 
 import {
+  ArtifactListKindSchema,
+  LiveTypeSchema,
+  type ArtifactListKind,
+  type LiveType,
   ArtifactDeletionResultSchema,
   ArtifactNameSchema,
   ArtifactPageSchema,
@@ -99,6 +103,8 @@ const PageQuerySchema = Type.Object(
     sort: Type.Optional(Type.Union([Type.Literal('created'), Type.Literal('updated')])),
     order: Type.Optional(Type.Union([Type.Literal('asc'), Type.Literal('desc')])),
     search: Type.Optional(Type.String({ minLength: 1, maxLength: 200 })),
+    kind: Type.Optional(ArtifactListKindSchema),
+    liveType: Type.Optional(LiveTypeSchema),
   },
   { additionalProperties: false },
 );
@@ -379,6 +385,8 @@ export async function registerArtifactRoutes(
       const query = request.query as {
         limit?: number;
         cursor?: string;
+        kind?: ArtifactListKind;
+        liveType?: LiveType;
         sort?: 'created' | 'updated';
         order?: 'asc' | 'desc';
         search?: string;
@@ -390,6 +398,8 @@ export async function registerArtifactRoutes(
         limit: query.limit ?? 20,
         sort: query.sort ?? 'updated',
         order: query.order ?? 'desc',
+        ...(query.kind === undefined ? {} : { kind: query.kind }),
+        ...(query.liveType === undefined ? {} : { liveType: query.liveType }),
         ...(query.search === undefined ? {} : { search: query.search }),
         ...(query.cursor === undefined ? {} : { cursor: query.cursor }),
         signal: requestCancellationSignal(request, reply),

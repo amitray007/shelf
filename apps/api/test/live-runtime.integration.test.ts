@@ -182,16 +182,26 @@ it.skipIf(adminUrl === undefined)(
         '--grant',
         'workspace-main:revision.read',
       ]);
+      const editor = await runAdmin([
+        'credential',
+        'issue',
+        '--name',
+        'Edit Only',
+        '--grant',
+        'workspace-main:live.edit',
+      ]);
       let baseUrl = await server.start();
-      const cli = async (args: string[]) => {
-        const { stdout } = await exec(
+      const cli = async (args: string[], options: { stdin?: string; token?: unknown } = {}) => {
+        const processResult = exec(
           process.execPath,
           ['apps/cli/dist/index.js', ...args, '--url', baseUrl, '--allow-insecure-loopback'],
           {
             cwd,
-            env: { ...environment, SHELF_TOKEN: String(credential.token) },
+            env: { ...environment, SHELF_TOKEN: String(options.token ?? credential.token) },
           },
         );
+        if (options.stdin !== undefined) processResult.child.stdin?.end(options.stdin);
+        const { stdout } = await processResult;
         return JSON.parse(stdout) as Record<string, unknown>;
       };
       const exportFile = async (artifactId: string, format: string) => {
@@ -430,28 +440,75 @@ it.skipIf(adminUrl === undefined)(
       expect(fresh.document.getXmlFragment('default').length).toBe(0);
       expect(freshSecond.document.getXmlFragment('default').length).toBe(0);
       const slots = join(root, 'slots.json');
-      const rows = join(root, 'rows.json');
       await writeFile(
         slots,
         JSON.stringify([{ slotName: 'revenue', mode: 'replace', schema: { type: 'object' } }]),
       );
       const storedRows = [{ cents: 123, label: 'x'.repeat(270_000) }, { cents: 456 }];
-      await writeFile(rows, JSON.stringify(storedRows));
       const data = String((await create('data', '--slots', slots)).artifactId);
+      const slotArgs = ['--artifact', data, '--slot', 'revenue'];
       expect(
-        await cli([
-          'live',
-          'push',
-          '--artifact',
-          data,
-          '--slot',
-          'revenue',
-          '--file',
-          rows,
-          '--idempotency-key',
-          'push-revenue',
-        ]),
-      ).toMatchObject({ version: 1, rowCount: 2 });
+        await cli(
+          [
+            'live',
+            'slots',
+            'set',
+            ...slotArgs,
+            '--schema',
+            '-',
+            '--mode',
+            'replace',
+            '--stale-after',
+            '2hr',
+          ],
+          { stdin: '{"type":"object"}' },
+        ),
+      ).toMatchObject({ slot: { updatedAt: null, staleAfter: 7200, stale: false } });
+      const pushed = await cli(
+        ['live', 'push', ...slotArgs, '--file', '-', '--idempotency-key', 'push-revenue'],
+        { stdin: JSON.stringify(storedRows) },
+      );
+      expect(pushed).toMatchObject({ version: 1, rowCount: 2, updatedAt: expect.any(String) });
+      const freshness = { updatedAt: pushed.updatedAt, staleAfter: 7200, stale: false };
+      const slotRead = (command: string, ...args: string[]) =>
+        cli(['live', 'slots', command, ...slotArgs, ...args]);
+      const summary = {
+        slotName: 'revenue',
+        mode: 'replace',
+        rowCap: 10000,
+        retainVersions: 50,
+        latestVersion: { version: 1, rowCount: 2 },
+        ...freshness,
+      };
+      const slotList = ['live', 'slots', 'list', '--artifact', data];
+      expect(await cli(['live', 'show', '--artifact', data])).toMatchObject({
+        liveType: 'data',
+        title: 'Test data',
+        epoch: 1,
+        editMode: 'open',
+        openGroup: null,
+        latestSealedRevisionId: (await history(data))[0]?.revisionId,
+        slots: [summary],
+      });
+      expect(await cli(slotList)).toMatchObject({ items: [summary] });
+      expect(await slotRead('show')).toMatchObject({
+        slot: { ...summary, schema: { type: 'object' } },
+      });
+      for (const command of [
+        ['live', 'show', '--artifact', data],
+        slotList,
+        ...['show', 'versions', 'rows'].map((name) => ['live', 'slots', name, ...slotArgs]),
+      ]) {
+        await expect(cli(command, { token: editor.token })).rejects.toMatchObject({
+          code: 4,
+          stdout: '',
+          stderr: expect.stringContaining('AUTHORIZATION_DENIED'),
+        });
+      }
+      await expect(slotRead('rows')).rejects.toMatchObject({
+        code: 5,
+        stderr: expect.stringContaining('Raw rows are unavailable'),
+      });
       const shareData = async (key: string, accessType: string, target: object) => {
         const response = await fetch(
           `${baseUrl}/api/v1/workspaces/workspace-main/artifacts/${data}/shares`,
@@ -505,6 +562,22 @@ it.skipIf(adminUrl === undefined)(
       expect(etag).toBeTruthy();
       const conditional = () => fetch(publicSlot, { headers: { 'if-none-match': etag ?? '' } });
       expect((await conditional()).status).toBe(304);
+      expect(await cli(['live', 'show', '--artifact', data])).toMatchObject({
+        openGroup: {
+          groupId: expect.any(String),
+          openedAt: expect.any(String),
+          lastEditAt: expect.any(String),
+        },
+      });
+      const firstRows = await slotRead('rows', '--limit', '1');
+      expect(firstRows).toMatchObject({
+        ...freshness,
+        version: 1,
+        rowCount: 2,
+        rows: [storedRows[0]],
+        nextCursor: expect.any(String),
+      });
+      expect((await fetch(`${publicSlot}/rows`)).status).toBe(404);
       const checkpoint = await cli(['live', 'checkpoint', '--artifact', data]);
       const pin = await shareData('data-pinned-public', 'public', {
         mode: 'pinned',
@@ -519,6 +592,37 @@ it.skipIf(adminUrl === undefined)(
         version: 1,
         fields: ['cents', 'label'],
         rows: storedRows,
+      });
+      await cli(['live', 'push', ...slotArgs, '--file', '-', '--idempotency-key', 'push-later'], {
+        stdin: '[{"cents":789}]',
+      });
+      expect(await slotRead('rows')).toMatchObject({
+        version: 2,
+        rows: [{ cents: 789 }],
+        nextCursor: null,
+      });
+      expect(await slotRead('rows', '--cursor', String(firstRows.nextCursor))).toMatchObject({
+        version: 1,
+        rows: [storedRows[1]],
+        nextCursor: null,
+      });
+      expect(await slotRead('rows', '--version', '1')).toMatchObject({ rows: storedRows });
+      const versionPage = await slotRead('versions', '--limit', '1');
+      expect(versionPage).toMatchObject({
+        updatedAt: expect.any(String),
+        staleAfter: 7200,
+        stale: false,
+        items: [
+          { version: 2, rowCount: 1, actorId: expect.any(String), createdAt: expect.any(String) },
+        ],
+        nextCursor: expect.any(String),
+      });
+      await expect(
+        slotRead('rows', '--cursor', String(versionPage.nextCursor)),
+      ).rejects.toMatchObject({ code: 5 });
+      expect(await slotRead('versions', '--cursor', String(versionPage.nextCursor))).toMatchObject({
+        items: [{ version: 1, rowCount: 2 }],
+        nextCursor: null,
       });
       expect(
         (await editData('data-unreference', [{ op: 'deleteTile', tileId: 'revenue' }])).ok,
@@ -651,8 +755,22 @@ it.skipIf(adminUrl === undefined)(
         ],
       };
       const agentBoard = String((await create('board')).artifactId);
-      const agentOnly = await post(`/${agentBoard}/edits`, boardEdit);
-      expect(agentOnly.status, await agentOnly.clone().text()).toBe(200);
+      const agentEdit = [
+        'live',
+        'edit',
+        '--artifact',
+        agentBoard,
+        '--ops',
+        '-',
+        '--idempotency-key',
+        boardEdit.idempotencyKey,
+      ];
+      const boardInput = { stdin: JSON.stringify(boardEdit.operations), token: editor.token };
+      await expect(cli([...agentEdit, '--type', 'doc'], boardInput)).rejects.toMatchObject({
+        code: 5,
+        stderr: expect.stringContaining('The operation type does not match the artifact.'),
+      });
+      expect(await cli(agentEdit, boardInput)).toMatchObject({ committedProgress: 1 });
       expect(await history(agentBoard)).toHaveLength(1);
       const agentCheckpoint = await cli(['live', 'checkpoint', '--artifact', agentBoard]);
       expect(agentCheckpoint.revisionId).toBe((await history(agentBoard))[0]?.revisionId);
@@ -844,8 +962,6 @@ it.skipIf(adminUrl === undefined)(
         'edit',
         '--artifact',
         sheetId,
-        '--type',
-        'sheet',
         '--ops',
         operations,
         '--idempotency-key',
@@ -854,6 +970,44 @@ it.skipIf(adminUrl === undefined)(
       const model = sheetModel(sheet.document);
       // A second projection lets the identical final content seal as a new revision.
       await vi.waitFor(() => expect(model.bindings.size).toBe(1));
+      await expect(
+        cli(['live', 'slots', 'rows', '--artifact', sheetId, '--slot', 'revenue']),
+      ).rejects.toMatchObject({
+        code: 5,
+        stderr: expect.stringContaining('Raw rows are unavailable'),
+      });
+      const list = ['artifacts', 'list', '--workspace', 'workspace-main'];
+      expect(await cli([...list, '--kind', 'live', '--live-type', 'sheet'])).toMatchObject({
+        items: [{ artifactId: sheetId, kind: 'live', liveType: 'sheet' }],
+        nextCursor: null,
+      });
+      const staticPath = join(root, 'static-list.txt');
+      await writeFile(staticPath, 'Static artifact');
+      const staticResult = await cli([
+        'publish',
+        '--workspace',
+        'workspace-main',
+        '--file',
+        staticPath,
+        '--title',
+        'Static list test',
+        '--description',
+        'Static list fixture',
+        '--idempotency-key',
+        'static-list-test',
+      ]);
+      expect(await cli([...list, '--kind', 'static'])).toMatchObject({
+        items: [{ artifactId: staticResult.artifactId, kind: 'file' }],
+        nextCursor: null,
+      });
+      const artifactPage = await cli([...list, '--kind', 'live', '--limit', '1']);
+      expect(artifactPage.nextCursor).toEqual(expect.any(String));
+      await expect(
+        cli([...list, '--kind', 'static', '--cursor', String(artifactPage.nextCursor)]),
+      ).rejects.toMatchObject({ code: 5 });
+      expect(
+        (await cli([...list, '--kind', 'live', '--cursor', String(artifactPage.nextCursor)])).items,
+      ).toEqual(expect.arrayContaining([expect.objectContaining({ kind: 'live' })]));
       expect((await exportFile(sheetId, 'csv')).toString()).toContain('123');
       expect((await exportFile(sheetId, 'xlsx')).subarray(0, 2).toString()).toBe('PK');
       await cli(['live', 'checkpoint', '--artifact', sheetId]);

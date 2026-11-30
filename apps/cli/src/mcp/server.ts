@@ -8,16 +8,18 @@ import {
   type Tool,
 } from '@modelcontextprotocol/sdk/types.js';
 import {
+  ArtifactListKindSchema,
   LiveCheckpointResultSchema,
   LiveCreateRequestSchema,
   LiveCreateResultSchema,
   LiveEditModeResultSchema,
-  LiveEditRequestSchema,
   LiveEditResultSchema,
   LiveIdempotencyKeySchema,
   LiveRestoreRequestSchema,
   LiveRestoreResultSchema,
   LiveSlotNameSchema,
+  LiveSlotRowsQuerySchema,
+  LiveSlotVersionsQuerySchema,
   LiveSlotPushRequestSchema,
   LiveSlotPushResultSchema,
   LiveSlotSetRequestSchema,
@@ -39,6 +41,11 @@ import {
   LiveExportFormatSchema,
   LiveReadFormatSchema,
   readLive,
+  showLive,
+  listLiveSlots,
+  showLiveSlot,
+  listLiveSlotVersions,
+  listLiveSlotRows,
 } from '../commands/live.js';
 import type { WorkspaceRemoteContext } from '../context.js';
 import { CliFailure, failure, redactEnvelope } from '../output.js';
@@ -108,7 +115,41 @@ function liveTools(
   fetch: CliRuntime['fetch'],
   exportRoot: string,
 ) {
+  const slot = { artifactId, slotName: LiveSlotNameSchema };
   return [
+    tool(
+      'live_show',
+      'Show live artifact metadata and slot summaries.',
+      Type.Object({ artifactId }, exact),
+      ({ artifactId: id }) => showLive(context, id, fetch),
+    ),
+    tool(
+      'live_slots_list',
+      'List live slots and their latest versions.',
+      Type.Object({ artifactId }, exact),
+      ({ artifactId: id }) => listLiveSlots(context, id, fetch),
+    ),
+    tool(
+      'live_slots_show',
+      'Show a live slot and its JSON Schema.',
+      Type.Object(slot, exact),
+      ({ artifactId: id, slotName }) =>
+        showLiveSlot(context, { artifact: id, slot: slotName }, fetch),
+    ),
+    tool(
+      'live_slots_versions',
+      'List retained versions for a live slot. Pass nextCursor back as cursor.',
+      Type.Object({ ...slot, ...LiveSlotVersionsQuerySchema.properties }, exact),
+      ({ artifactId: id, slotName, ...page }) =>
+        listLiveSlotVersions(context, { artifact: id, slot: slotName }, page, fetch),
+    ),
+    tool(
+      'live_slots_rows',
+      'Read a page from a projected chart slot. Pass nextCursor back as cursor.',
+      Type.Object({ ...slot, ...LiveSlotRowsQuerySchema.properties }, exact),
+      ({ artifactId: id, slotName, ...page }) =>
+        listLiveSlotRows(context, { artifact: id, slot: slotName }, page, fetch),
+    ),
     tool(
       'live_create',
       'Create a live doc, sheet, slides, data or board artifact.',
@@ -201,7 +242,7 @@ function liveTools(
           artifactId,
           liveType: Type.Optional({
             ...LiveTypeSchema,
-            description: 'Artifact type. Defaults to doc.',
+            description: 'Defaults to the artifact type.',
           }),
           operations: Type.Array(McpLiveOperationSchema, {
             minItems: 1,
@@ -218,11 +259,8 @@ function liveTools(
         },
         exact,
       ),
-      async ({ artifactId: id, liveType = 'doc', ...input }) => {
-        const body = { ...input, liveType };
-        if (!Value.Check(LiveEditRequestSchema, body))
-          throw failure('INVALID_REQUEST', 'The live edit operations are invalid.');
-        return requestLiveArtifact(
+      ({ artifactId: id, ...body }) =>
+        requestLiveArtifact(
           context,
           {
             path: `/${id}/edits`,
@@ -231,8 +269,7 @@ function liveTools(
           },
           LiveEditResultSchema,
           fetch,
-        );
-      },
+        ),
     ),
     tool(
       'live_checkpoint',
@@ -354,6 +391,8 @@ function catalogTools(context: WorkspaceRemoteContext, fetch: CliRuntime['fetch'
       Type.Object(
         {
           search: Type.Optional(Type.String({ maxLength: 255 })),
+          kind: Type.Optional(ArtifactListKindSchema),
+          liveType: Type.Optional(LiveTypeSchema),
           cursor: Type.Optional(Type.String({ maxLength: 1024 })),
           limit: Type.Optional(Type.Integer({ minimum: 1, maximum: 100 })),
         },

@@ -3,12 +3,14 @@ import { openAsBlob } from 'node:fs';
 import { extname, resolve } from 'node:path';
 import {
   LIVE_CONTENT_RESPONSE_BYTES,
+  LIVE_CREATE_BODY_BYTES,
   LIVE_LIMITS,
+  LIVE_SLOT_ROWS_RESPONSE_BYTES,
   LIVE_XLSX_IMPORT_BYTES,
   LiveBinaryExportFormatSchema,
   LiveCheckpointResultSchema,
   LiveContentResultSchema,
-  LiveEditRequestSchema,
+  LiveEditInputSchema,
   LiveEditResultSchema,
   LiveCreateRequestSchema,
   LiveCreateResultSchema,
@@ -20,7 +22,16 @@ import {
   LiveEditModeResultSchema,
   LiveRestoreRequestSchema,
   LiveRestoreResultSchema,
+  LiveShowResultSchema,
+  LiveSlotsListResultSchema,
+  LiveSlotShowResultSchema,
   LiveSlotNameSchema,
+  LiveSlotRowsQuerySchema,
+  LiveSlotRowsResultSchema,
+  LiveSlotVersionsQuerySchema,
+  LiveSlotVersionsResultSchema,
+  type LiveSlotRowsQuery,
+  type LiveSlotVersionsQuery,
   LiveSlotPushRequestSchema,
   LiveSlotPushResultSchema,
   LiveSlotRowSchema,
@@ -90,14 +101,141 @@ function parseStaleAfter(value: string): number | null {
   return seconds;
 }
 
-async function readJson(path: string): Promise<unknown> {
-  try {
-    const blob = await openAsBlob(path);
-    if (blob.size <= LIVE_LIMITS.stateBytes) return JSON.parse(await blob.text()) as unknown;
-  } catch {
-    throw usageFailure('The input must be a readable JSON file.');
-  }
-  throw usageFailure('The input file exceeds 10 MiB.');
+function jsonInput(runtime: CliRuntime) {
+  let stdinUsed = false;
+  return async (path: string) => {
+    if (path === '-' && stdinUsed) throw usageFailure('Only one option can read from stdin.');
+    let bytes: Buffer | undefined;
+    try {
+      if (path === '-') {
+        stdinUsed = true;
+        let size = 0;
+        const chunks: Uint8Array[] = [];
+        for await (const chunk of runtime.stdin ?? process.stdin) {
+          size += chunk.byteLength;
+          if (size > LIVE_LIMITS.stateBytes) break;
+          chunks.push(chunk);
+        }
+        if (size <= LIVE_LIMITS.stateBytes) bytes = Buffer.concat(chunks, size);
+      } else {
+        const blob = await openAsBlob(path);
+        if (blob.size <= LIVE_LIMITS.stateBytes) bytes = Buffer.from(await blob.arrayBuffer());
+      }
+      if (bytes !== undefined) {
+        return {
+          value: JSON.parse(bytes.toString('utf8').replace(/^\uFEFF/u, '')) as unknown,
+          identity:
+            path === '-'
+              ? `stdin:${createHash('sha256').update(bytes).digest('hex')}`
+              : resolve(path),
+        };
+      }
+    } catch {
+      throw usageFailure('The input must be readable JSON.');
+    }
+    throw usageFailure('The input exceeds 10 MiB.');
+  };
+}
+
+export function showLive(context: RemoteContext, id: string, fetch: CliRuntime['fetch']) {
+  return requestLiveArtifact(
+    context,
+    {
+      path: artifactPath(id),
+      method: 'GET',
+      maxResponseBytes: LIVE_SLOT_ROWS_RESPONSE_BYTES,
+    },
+    LiveShowResultSchema,
+    fetch,
+  );
+}
+
+export function listLiveSlots(context: RemoteContext, id: string, fetch: CliRuntime['fetch']) {
+  return requestLiveArtifact(
+    context,
+    {
+      path: `${artifactPath(id)}/slots`,
+      method: 'GET',
+      maxResponseBytes: LIVE_SLOT_ROWS_RESPONSE_BYTES,
+    },
+    LiveSlotsListResultSchema,
+    fetch,
+  );
+}
+
+export function showLiveSlot(
+  context: RemoteContext,
+  options: SlotOptions,
+  fetch: CliRuntime['fetch'],
+) {
+  return requestLiveArtifact(
+    context,
+    {
+      path: `${slotPath(options)}/settings`,
+      method: 'GET',
+      maxResponseBytes: LIVE_CREATE_BODY_BYTES,
+    },
+    LiveSlotShowResultSchema,
+    fetch,
+  );
+}
+
+function slotPagePath(options: SlotOptions, path: string, page: LiveSlotRowsQuery): string {
+  const query = new URLSearchParams();
+  if (page.limit !== undefined) query.set('limit', String(page.limit));
+  if (page.cursor !== undefined) query.set('cursor', page.cursor);
+  if (page.version !== undefined) query.set('version', String(page.version));
+  const search = query.toString();
+  return `${slotPath(options)}/${path}${search === '' ? '' : `?${search}`}`;
+}
+
+export function listLiveSlotVersions(
+  context: RemoteContext,
+  options: SlotOptions,
+  page: LiveSlotVersionsQuery,
+  fetch: CliRuntime['fetch'],
+) {
+  return requestLiveArtifact(
+    context,
+    {
+      path: slotPagePath(options, 'versions', page),
+      method: 'GET',
+    },
+    LiveSlotVersionsResultSchema,
+    fetch,
+  );
+}
+
+export function listLiveSlotRows(
+  context: RemoteContext,
+  options: SlotOptions,
+  page: LiveSlotRowsQuery,
+  fetch: CliRuntime['fetch'],
+) {
+  return requestLiveArtifact(
+    context,
+    {
+      path: slotPagePath(options, 'rows', page),
+      method: 'GET',
+      maxResponseBytes: LIVE_SLOT_ROWS_RESPONSE_BYTES,
+    },
+    LiveSlotRowsResultSchema,
+    fetch,
+  );
+}
+
+function positiveInteger(text: string | undefined, field: string) {
+  if (text === undefined) return undefined;
+  const value = Number(text);
+  if (!/^\d+$/u.test(text) || !Number.isSafeInteger(value) || value < 1)
+    throw usageFailure(`The ${field} must be a positive integer.`);
+  return value;
+}
+
+function withPage(command: Command, limit: string) {
+  return command
+    .option('--limit <count>', limit)
+    .option('--cursor <cursor>', 'cursor from the previous page');
 }
 
 async function setEditMode(options: ArtifactOptions, editMode: LiveEditMode, runtime: CliRuntime) {
@@ -234,6 +372,8 @@ export function registerLiveCommands(
   runtime: CliRuntime,
   finish: (result: unknown, finalize?: () => Promise<void>) => void,
 ): void {
+  const readInput = jsonInput(runtime);
+  const readJson = async (path: string) => (await readInput(path)).value;
   const live = program.command('live').description('Manage live artifacts and push slot data');
   withContext(live.command('create').description('Create a live artifact'))
     .option('--workspace <id>', 'workspace for the new artifact')
@@ -241,7 +381,7 @@ export function registerLiveCommands(
     .requiredOption('--title <title>', 'artifact title')
     .requiredOption('--description <description>', 'artifact description')
     .option('--from <file>', 'import Markdown into a doc or slides, or CSV or XLSX into a sheet')
-    .option('--slots <file>', 'JSON array of slot declarations')
+    .option('--slots <file>', 'JSON array of slot declarations, or - for stdin')
     .action(
       async (
         options: RemoteContextOptions & {
@@ -277,6 +417,13 @@ export function registerLiveCommands(
       },
     );
 
+  withArtifact(
+    live.command('show').description('Show live artifact metadata and slot summaries'),
+  ).action(async (options: ArtifactOptions) => {
+    const context = await resolveRemoteContext(options, runtime);
+    finish(await showLive(context, options.artifact, runtime.fetch));
+  });
+
   withArtifact(live.command('read').description('Read working live artifact content'))
     .requiredOption('--format <format>', readFormats)
     .action(async (options: ArtifactOptions & { format: string }) => {
@@ -287,32 +434,32 @@ export function registerLiveCommands(
     });
 
   withArtifact(live.command('edit').description('Apply typed operations to a live artifact'))
-    .requiredOption('--ops <file>', 'JSON array of live edit operations')
-    .option('--type <type>', liveTypes, 'doc')
+    .requiredOption('--ops <file>', 'JSON array of live edit operations, or - for stdin')
+    .option('--type <type>', `${liveTypes}; defaults to the artifact type`)
     .option('--status <text>', 'status displayed to viewers')
     .option('--idempotency-key <key>', 'stable operation key for retries')
     .action(
       async (
         options: ArtifactOptions & {
           ops: string;
-          type: string;
+          type?: string;
           status?: string;
           idempotencyKey?: string;
         },
       ) => {
-        validateLiveType(options.type);
+        if (options.type !== undefined) validateLiveType(options.type);
         const path = `${artifactPath(options.artifact)}/edits`;
-        const operations = await readJson(options.ops);
+        const { value: operations, identity } = await readInput(options.ops);
         const context = await resolveRemoteContext(options, runtime);
         const request = {
-          liveType: options.type,
+          ...(options.type === undefined ? {} : { liveType: options.type }),
           operations,
           ...(options.status === undefined ? {} : { status: options.status }),
           ...(options.idempotencyKey === undefined
             ? {}
             : { idempotencyKey: options.idempotencyKey }),
         };
-        if (!Value.Check(LiveEditRequestSchema, request))
+        if (!Value.Check(LiveEditInputSchema, request))
           throw usageFailure('The live edit operations are invalid.');
         const fingerprint = createHash('sha256')
           .update(
@@ -321,7 +468,7 @@ export function registerLiveCommands(
               context.installationUrl,
               options.profile,
               path,
-              resolve(options.ops),
+              identity,
               request,
             ]),
           )
@@ -424,6 +571,53 @@ export function registerLiveCommands(
     });
 
   const slots = live.command('slots').description('Manage live data slots');
+  withArtifact(
+    slots.command('list').description('List live slots and their latest versions'),
+  ).action(async (options: ArtifactOptions) => {
+    const context = await resolveRemoteContext(options, runtime);
+    finish(await listLiveSlots(context, options.artifact, runtime.fetch));
+  });
+  withArtifact(slots.command('show').description('Show a live slot and its JSON Schema'))
+    .requiredOption('--slot <name>', 'slot name')
+    .action(async (options: SlotOptions) => {
+      const context = await resolveRemoteContext(options, runtime);
+      finish(await showLiveSlot(context, options, runtime.fetch));
+    });
+  withPage(
+    withArtifact(
+      slots.command('versions').description('List retained versions for a live slot'),
+    ).requiredOption('--slot <name>', 'slot name'),
+    'versions per page (1-100, default 20)',
+  ).action(async (options: SlotOptions & { limit?: string; cursor?: string }) => {
+    const limit = positiveInteger(options.limit, 'limit');
+    const page = {
+      ...(limit === undefined ? {} : { limit }),
+      ...(options.cursor === undefined ? {} : { cursor: options.cursor }),
+    };
+    if (!Value.Check(LiveSlotVersionsQuerySchema, page))
+      throw usageFailure('The version page options are invalid.');
+    const context = await resolveRemoteContext(options, runtime);
+    finish(await listLiveSlotVersions(context, options, page, runtime.fetch));
+  });
+  withPage(
+    withArtifact(slots.command('rows').description('Read rows from a projected chart slot'))
+      .requiredOption('--slot <name>', 'slot name')
+      .option('--version <id>', 'slot version number, defaults to the latest'),
+    'rows per page (1-1000, default 100)',
+  ).action(async (options: SlotOptions & { version?: string; limit?: string; cursor?: string }) => {
+    const version = positiveInteger(options.version, 'version');
+    const limit = positiveInteger(options.limit, 'limit');
+    const page = {
+      ...(version === undefined ? {} : { version }),
+      ...(limit === undefined ? {} : { limit }),
+      ...(options.cursor === undefined ? {} : { cursor: options.cursor }),
+    };
+    if (!Value.Check(LiveSlotRowsQuerySchema, page))
+      throw usageFailure('The row page options are invalid.');
+    const context = await resolveRemoteContext(options, runtime);
+    finish(await listLiveSlotRows(context, options, page, runtime.fetch));
+  });
+
   withArtifact(slots.command('set').description('Declare or update a live data slot'))
     .requiredOption('--slot <name>', 'slot name')
     .requiredOption('--schema <file>', 'JSON Schema for one row')
@@ -472,12 +666,12 @@ export function registerLiveCommands(
 
   withArtifact(live.command('push').description('Push a version to a live data slot'))
     .requiredOption('--slot <name>', 'slot name')
-    .requiredOption('--file <path>', 'JSON array of rows')
+    .requiredOption('--file <path>', 'JSON array of rows, or - for stdin')
     .option('--idempotency-key <key>', 'reuse a specific operation key')
     .action(async (options: SlotOptions & { file: string; idempotencyKey?: string }) => {
       const path = `${slotPath(options)}/versions`;
       const context = await resolveRemoteContext(options, runtime);
-      const rows = await readJson(options.file);
+      const { value: rows, identity } = await readInput(options.file);
       if (!Value.Check(Type.Array(LiveSlotRowSchema), rows))
         throw usageFailure('The file must contain an array of row objects.');
 
@@ -489,7 +683,7 @@ export function registerLiveCommands(
             workspaceId: context.workspaceId,
             path,
             profile: options.profile,
-            file: resolve(options.file),
+            file: identity,
             rows,
           }),
         )

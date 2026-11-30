@@ -5,7 +5,9 @@ import {
   type Artifact,
   type ArtifactDefaultShares,
   type ArtifactDeletionResult,
+  type ArtifactListKind,
   type ArtifactPage,
+  type LiveType,
   type ArtifactPermanentDeletionResult,
   type ArtifactRecoveryResult,
   type ArtifactRetentionMode,
@@ -86,6 +88,8 @@ export interface ListArtifactsOptions {
   sort: 'created' | 'updated';
   order: 'asc' | 'desc';
   search?: string;
+  kind?: ArtifactListKind;
+  liveType?: LiveType;
   cursor?: string;
   token: string;
   allowInsecureLoopback?: boolean;
@@ -524,6 +528,8 @@ export async function listArtifacts(
   url.searchParams.set('limit', String(options.limit));
   url.searchParams.set('sort', options.sort);
   url.searchParams.set('order', options.order);
+  if (options.kind !== undefined) url.searchParams.set('kind', options.kind);
+  if (options.liveType !== undefined) url.searchParams.set('liveType', options.liveType);
   if (options.search !== undefined && options.search.length > 0) {
     url.searchParams.set('search', options.search);
   }

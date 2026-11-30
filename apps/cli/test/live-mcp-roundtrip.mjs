@@ -26,7 +26,12 @@ try {
     'live_push',
     'live_read',
     'live_restore',
+    'live_show',
+    'live_slots_list',
+    'live_slots_rows',
     'live_slots_set',
+    'live_slots_show',
+    'live_slots_versions',
     'live_unlock',
   ]);
   const call = (name, args) => client.callTool({ name, arguments: args });

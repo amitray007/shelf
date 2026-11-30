@@ -6,6 +6,8 @@ import {
   type LiveSlotPayload,
   type LiveSlotReference,
   type LiveSlotRepository,
+  type LiveSlotSummary,
+  type LiveSlotVersionSummary,
   type LiveSlotVersion,
   ShelfCoreError,
 } from '@shelf/core';
@@ -240,6 +242,36 @@ export function liveSlots(database: ShelfPostgresDatabase, leaseReads = false): 
     },
     getSlot(input) {
       return getSlot(database, input);
+    },
+    async listSlotSummaries(artifactId, slotName) {
+      const result = await sql<LiveSlotSummary>`
+        select slot.slot_name as "slotName", slot.mode, slot.row_cap as "rowCap",
+          slot.retain_versions as "retainVersions",
+          slot.stale_after_seconds as "staleAfter", latest.created_at as "createdAt",
+          case when latest.version is not null
+            then jsonb_build_object('version', latest.version, 'rowCount', latest.row_count)
+          end as "latestVersion"
+        from shelf_live_slots as slot
+        left join lateral (
+          select version, row_count, created_at from shelf_live_slot_versions
+          where artifact_id = slot.artifact_id and slot_name = slot.slot_name
+          order by version desc limit 1
+        ) as latest on true
+        where slot.artifact_id = ${artifactId}
+          ${slotName === undefined ? sql`` : sql`and slot.slot_name = ${slotName}`}
+        order by slot.slot_name
+      `.execute(database);
+      return result.rows;
+    },
+    async listSlotVersions({ artifactId, slotName, before, limit }) {
+      const result = await sql<LiveSlotVersionSummary>`
+        select version::float8 as version, row_count as "rowCount",
+          actor_id as "actorId", created_at as "createdAt"
+        from shelf_live_slot_versions where artifact_id = ${artifactId} and slot_name = ${slotName}
+          ${before === undefined ? sql`` : sql`and version < ${before}`}
+        order by version desc limit ${limit}
+      `.execute(database);
+      return result.rows;
     },
     async listSlotHeads(artifactId, names) {
       if (names.length === 0) return [];

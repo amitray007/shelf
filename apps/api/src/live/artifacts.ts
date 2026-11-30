@@ -15,7 +15,8 @@ import {
   type LiveEditModeRequest,
   LiveEditModeRequestSchema,
   LiveEditModeResultSchema,
-  type LiveEditRequest,
+  type LiveEditInput,
+  LiveEditInputSchema,
   LiveEditRequestSchema,
   LiveEditResultSchema,
   type LiveRestoreRequest,
@@ -55,6 +56,7 @@ import type { LiveContentRegistry } from './content/registry.js';
 import { importSheet } from './sheets/import.js';
 import type { registerLiveRoutes } from './routes.js';
 import { registerDataSlotRoutes } from './data/routes.js';
+import { registerLiveInspectionRoutes } from './inspection.js';
 import { registerLiveExportRoute } from './export-route.js';
 import { resolveShelfExportImage } from './export-images.js';
 import { liveSlotCaptureLimiter } from './slot-captures.js';
@@ -334,6 +336,13 @@ export function registerLiveArtifactRoutes(
     },
   );
 
+  registerLiveInspectionRoutes(
+    app,
+    () => persistence().repositories,
+    clock,
+    (request, reply) => authorize(request, reply, READ_REVISION_OPERATION),
+  );
+
   registerDataSlotRoutes(
     app,
     dependencies,
@@ -491,11 +500,20 @@ export function registerLiveArtifactRoutes(
         const authority = await dependencies.authenticator.authenticateLive?.(request);
         if (authority?.kind !== 'access-credential' || authority.actorId !== actor.actorId)
           throw new AuthorizationDeniedError();
-        if (request.body.liveType !== current.liveType)
+        if (request.body.liveType !== undefined && request.body.liveType !== current.liveType)
           throw new ShelfCoreError(
             'INVALID_REQUEST',
             'The operation type does not match the artifact.',
             { retryable: false },
+          );
+        const body = { ...request.body, liveType: current.liveType };
+        if (!Value.Check(LiveEditRequestSchema, body))
+          throw new ShelfCoreError(
+            'INVALID_REQUEST',
+            'The live edit operations are invalid for this artifact type.',
+            {
+              retryable: false,
+            },
           );
         if (options?.content === undefined || mint === undefined)
           throw unavailable('Live edits are unavailable.');
@@ -526,7 +544,7 @@ export function registerLiveArtifactRoutes(
               return ticket.ticket;
             },
           },
-          request.body,
+          body,
         );
       },
       async checkpoint(request, reply) {
@@ -543,7 +561,7 @@ interface ArtifactRequest {
   Params: { id: string };
 }
 type ContentRequest = ArtifactRequest & { Querystring: LiveContentQuery };
-type EditRequest = ArtifactRequest & { Body: LiveEditRequest };
+type EditRequest = ArtifactRequest & { Body: LiveEditInput };
 
 function registerEngineRoutes(
   app: FastifyInstance,
@@ -607,7 +625,7 @@ function registerEngineRoutes(
       schema: {
         operationId: 'applyLiveEditsV1',
         params: LiveArtifactParamsSchema,
-        body: LiveEditRequestSchema,
+        body: LiveEditInputSchema,
         response: { 200: LiveEditResultSchema, ...errors },
         security,
       },

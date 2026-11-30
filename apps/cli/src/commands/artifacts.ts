@@ -1,18 +1,21 @@
 import { randomUUID } from 'node:crypto';
 
-import type {
-  Artifact,
-  ArtifactDeletionResult,
-  ArtifactPage,
-  ArtifactPermanentDeletionResult,
-  ArtifactRecoveryResult,
-  ArtifactRevisionPage,
-  RestoreResult,
-  ShareManagementSummary,
-  TrashEmptyResult,
-  TrashedArtifact,
-  TrashPage,
+import {
+  ArtifactListKindSchema,
+  LiveTypeSchema,
+  type Artifact,
+  type ArtifactDeletionResult,
+  type ArtifactPage,
+  type ArtifactPermanentDeletionResult,
+  type ArtifactRecoveryResult,
+  type ArtifactRevisionPage,
+  type RestoreResult,
+  type ShareManagementSummary,
+  type TrashEmptyResult,
+  type TrashedArtifact,
+  type TrashPage,
 } from '@shelf/contracts';
+import { Value } from 'typebox/value';
 
 import {
   deleteArtifact,
@@ -42,6 +45,8 @@ export interface ListArtifactsCommandOptions {
   sort?: string;
   order?: string;
   search?: string;
+  kind?: string;
+  liveType?: string;
   allowInsecureLoopback?: boolean;
 }
 
@@ -163,6 +168,11 @@ export async function executeListArtifacts(
   options: ListArtifactsCommandOptions,
   runtime: CliRuntime,
 ): Promise<ArtifactPage> {
+  const { kind, liveType } = options;
+  if (kind !== undefined && !Value.Check(ArtifactListKindSchema, kind))
+    throw usageFailure('The artifact kind must be live or static.');
+  if (liveType !== undefined && !Value.Check(LiveTypeSchema, liveType))
+    throw usageFailure('The live type must be doc, sheet, slides, data, or board.');
   const context = await resolveWorkspaceContext(options, runtime);
   return listArtifacts(
     {
@@ -170,6 +180,8 @@ export async function executeListArtifacts(
       workspaceId: context.workspaceId,
       limit: pageLimit(options.limit),
       sort: artifactSort(options.sort),
+      ...(kind === undefined ? {} : { kind }),
+      ...(liveType === undefined ? {} : { liveType }),
       order: artifactSortOrder(options.order),
       ...(options.search === undefined ? {} : { search: options.search }),
       ...(options.cursor === undefined ? {} : { cursor: options.cursor }),

@@ -7,7 +7,12 @@ import {
   PUBLISHER_METADATA_LIMITS,
 } from '../publish.js';
 import { WorkspaceIdSchema } from '../workspaces.js';
-import { LIVE_XLSX_EXPORT_BYTES, LiveEditModeSchema, LiveTypeSchema } from './model.js';
+import {
+  LIVE_LIMITS,
+  LIVE_XLSX_EXPORT_BYTES,
+  LiveEditModeSchema,
+  LiveTypeSchema,
+} from './model.js';
 import {
   LIVE_BOARD_EDIT_LIMIT,
   LiveBoardOperationSchema,
@@ -19,7 +24,9 @@ import {
 import {
   LiveIdempotencyKeySchema,
   LiveSlotDeclarationSchema,
+  LiveSlotModeSchema,
   LiveSlotNameSchema,
+  LiveSlotRowSchema,
   LiveSlotSettingsSchema,
   LiveSlotStatusSchema,
 } from './slots.js';
@@ -171,6 +178,25 @@ export const LiveEditRequestSchema = Type.Union([
   edits('board', LiveBoardOperationSchema, LIVE_BOARD_EDIT_LIMIT),
 ]);
 
+export const LiveEditInputSchema = Type.Object(
+  {
+    liveType: Type.Optional(LiveTypeSchema),
+    operations: Type.Array(
+      Type.Union([
+        LiveDocOperationSchema,
+        LiveSlidesOperationSchema,
+        LiveSheetOperationSchema,
+        LiveDataOperationSchema,
+        LiveBoardOperationSchema,
+      ]),
+      { minItems: 1 },
+    ),
+    status: Type.Optional(Type.String({ maxLength: 128 })),
+    idempotencyKey: Type.Optional(LiveIdempotencyKeySchema),
+  },
+  { additionalProperties },
+);
+
 // Validate this shape after the server decides that the edit should be paced.
 export const LivePacedEditRequestSchema = Type.Intersect([
   LiveEditRequestSchema,
@@ -187,8 +213,117 @@ export const LiveCheckpointResultSchema = Type.Object(
   { additionalProperties },
 );
 
-export const LiveSlotSetRequestSchema = LiveSlotSettingsSchema;
+const slotVersion = Type.Integer({ minimum: 1, maximum: Number.MAX_SAFE_INTEGER });
+const cursor = Type.Optional(Type.String({ pattern: '^[A-Za-z0-9_-]{1,2048}$' }));
+const nextCursor = Type.Union([Type.String(), Type.Null()]);
+
 const { updatedAt, staleAfter, stale } = LiveSlotStatusSchema.properties;
+const slotFreshnessFields = { updatedAt, staleAfter, stale };
+
+// Slot fields can grow independently of the CLI release.
+const slotSummary = Type.Object(
+  {
+    slotName: LiveSlotNameSchema,
+    mode: LiveSlotModeSchema,
+    rowCap: Type.Integer({ minimum: 1 }),
+    retainVersions: Type.Integer({ minimum: 1 }),
+    ...slotFreshnessFields,
+    latestVersion: Type.Union([
+      Type.Object({ version: slotVersion, rowCount: counter }),
+      Type.Null(),
+    ]),
+  },
+  { additionalProperties: true },
+);
+
+export const LiveShowResultSchema = Type.Object(
+  {
+    ...version,
+    kind: Type.Literal('live'),
+    liveType: LiveTypeSchema,
+    editMode: LiveEditModeSchema,
+    epoch: counter,
+    title: Type.String(),
+    latestSealedRevisionId: Type.Union([OpaqueRevisionIdSchema, Type.Null()]),
+    openGroup: Type.Union([
+      Type.Object({
+        groupId: Type.String(),
+        openedAt: Type.String(),
+        lastEditAt: Type.String(),
+        throughSequence: Type.Optional(counter),
+      }),
+      Type.Null(),
+    ]),
+    slots: Type.Array(slotSummary),
+  },
+  { additionalProperties },
+);
+
+export const LiveSlotsListResultSchema = Type.Object(
+  { ...version, items: Type.Array(slotSummary) },
+  { additionalProperties },
+);
+
+export const LiveSlotShowResultSchema = Type.Object(
+  {
+    ...version,
+    slot: Type.Object(
+      { ...slotSummary.properties, schema: LiveSlotSettingsSchema.properties.schema },
+      { additionalProperties: true },
+    ),
+  },
+  { additionalProperties },
+);
+
+export const LiveSlotVersionsQuerySchema = Type.Object(
+  { limit: Type.Optional(Type.Integer({ minimum: 1, maximum: 100 })), cursor },
+  { additionalProperties },
+);
+
+export const LiveSlotVersionsResultSchema = Type.Object(
+  {
+    ...version,
+    slotName: LiveSlotNameSchema,
+    ...slotFreshnessFields,
+    items: Type.Array(
+      Type.Object({
+        version: slotVersion,
+        rowCount: counter,
+        actorId: Type.String(),
+        createdAt: Type.String(),
+      }),
+    ),
+    nextCursor,
+  },
+  { additionalProperties },
+);
+
+export const LiveSlotRowsQuerySchema = Type.Object(
+  {
+    version: Type.Optional(slotVersion),
+    limit: Type.Optional(Type.Integer({ minimum: 1, maximum: 1000 })),
+    cursor,
+  },
+  { additionalProperties },
+);
+
+export const LIVE_SLOT_ROWS_RESPONSE_BYTES = LIVE_LIMITS.stateBytes + 4096;
+
+export const LiveSlotRowsResultSchema = Type.Object(
+  {
+    ...version,
+    slotName: LiveSlotNameSchema,
+    version: Type.Union([slotVersion, Type.Null()]),
+    createdAt: updatedAt,
+    ...slotFreshnessFields,
+    rowCount: counter,
+    rows: Type.Array(LiveSlotRowSchema),
+    nextCursor,
+  },
+  { additionalProperties: true },
+);
+
+export const LiveSlotSetRequestSchema = LiveSlotSettingsSchema;
 const slotFreshness = {
   updatedAt: Type.Optional(updatedAt),
   staleAfter: Type.Optional(staleAfter),
@@ -229,6 +364,9 @@ export type LiveCreateRequest = Static<typeof LiveCreateRequestSchema>;
 export type LiveCreateResult = Static<typeof LiveCreateResultSchema>;
 export type LiveContentQuery = Static<typeof LiveContentQuerySchema>;
 export type LiveContentResult = Static<typeof LiveContentResultSchema>;
+export type LiveEditInput = Static<typeof LiveEditInputSchema>;
+export type LiveSlotVersionsQuery = Static<typeof LiveSlotVersionsQuerySchema>;
+export type LiveSlotRowsQuery = Static<typeof LiveSlotRowsQuerySchema>;
 export type LiveEditRequest = Static<typeof LiveEditRequestSchema>;
 export type LiveEditResult = Static<typeof LiveEditResultSchema>;
 export type LiveCheckpointResult = Static<typeof LiveCheckpointResultSchema>;

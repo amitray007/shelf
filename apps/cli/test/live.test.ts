@@ -12,6 +12,7 @@ import {
 import { createServer, type IncomingMessage } from 'node:http';
 import { tmpdir } from 'node:os';
 import { join } from 'node:path';
+import { Readable } from 'node:stream';
 import { fileURLToPath } from 'node:url';
 import { Client } from '@modelcontextprotocol/sdk/client/index.js';
 import { StdioClientTransport } from '@modelcontextprotocol/sdk/client/stdio.js';
@@ -38,11 +39,17 @@ async function temporaryDir() {
   return directory;
 }
 
-async function run(fetch: typeof globalThis.fetch, args: string[], dataDirectory?: string) {
+async function run(
+  fetch: typeof globalThis.fetch,
+  args: string[],
+  dataDirectory?: string,
+  input?: string,
+) {
   let stdout = '';
   let stderr = '';
   const code = await runCli(['node', 'shelf', 'live', ...args, '--url', origin], {
     env: { SHELF_TOKEN: 'token-secret', SHELF_DATA_DIR: dataDirectory },
+    ...(input === undefined ? {} : { stdin: Readable.from([Buffer.from(input)]) }),
     fetch,
     stdout: (text) => {
       stdout += text;
@@ -521,6 +528,284 @@ it('prints live groups in CLI artifact history', async () => {
   );
 });
 
+const freshness = { updatedAt: startedAt, staleAfter: 120, stale: true };
+const slot = {
+  slotName: 'revenue',
+  mode: 'replace',
+  rowCap: 10,
+  retainVersions: 2,
+  latestVersion: { version: 3, rowCount: 2 },
+  ...freshness,
+};
+const showResult = {
+  ...common,
+  kind: 'live',
+  liveType: 'data',
+  editMode: 'locked',
+  epoch: 2,
+  title: 'Revenue',
+  latestSealedRevisionId: revisionId,
+  openGroup: null,
+  slots: [slot],
+};
+const slotList = { ...common, items: [slot] };
+const slotShow = { ...common, slot: { ...slot, schema: { type: 'object' } } };
+const versionPage = {
+  ...common,
+  ...freshness,
+  slotName: 'revenue',
+  items: [{ version: 3, rowCount: 2, actorId: 'agent-1', createdAt: startedAt }],
+  nextCursor: 'version_page',
+};
+const rowPage = {
+  ...common,
+  ...freshness,
+  slotName: 'revenue',
+  version: 3,
+  createdAt: startedAt,
+  rowCount: 2,
+  rows: [{ cents: 123 }],
+  nextCursor: 'row_page',
+};
+
+it('sets a stale threshold and reports freshness from both slot summaries', async () => {
+  const schema = { type: 'object' };
+  const schemaPath = join(await temporaryDir(), 'schema.json');
+  await writeFile(schemaPath, JSON.stringify(schema));
+  const declaration = {
+    slotName: 'revenue',
+    mode: 'replace',
+    schema,
+    rowCap: 10,
+    retainVersions: 2,
+    ...freshness,
+  };
+  const fetch = vi
+    .fn<typeof globalThis.fetch>()
+    .mockResolvedValueOnce(Response.json({ ...common, slot: declaration }))
+    .mockResolvedValueOnce(Response.json(slotList))
+    .mockResolvedValueOnce(Response.json(showResult));
+  const target = ['--artifact', artifactId];
+  const set = await run(fetch, [
+    'slots',
+    'set',
+    ...target,
+    '--slot',
+    'revenue',
+    '--schema',
+    schemaPath,
+    '--mode',
+    'replace',
+    '--stale-after',
+    '2m',
+  ]);
+  expect(set.code, set.stderr).toBe(0);
+  expect(fetch).toHaveBeenNthCalledWith(
+    1,
+    new URL(`${base}/${artifactId}/slots/revenue`),
+    expect.objectContaining({
+      method: 'PUT',
+      body: JSON.stringify({ schema, mode: 'replace', staleAfter: 120 }),
+    }),
+  );
+  const list = await run(fetch, ['slots', 'list', ...target]);
+  const show = await run(fetch, ['show', ...target]);
+  expect(list.code, list.stderr).toBe(0);
+  expect(show.code, show.stderr).toBe(0);
+  expect(JSON.parse(list.stdout)).toMatchObject({ items: [freshness] });
+  expect(JSON.parse(show.stdout)).toMatchObject({ slots: [freshness] });
+});
+
+it.each([
+  { args: ['show'], path: '', payload: showResult },
+  { args: ['slots', 'list'], path: '/slots', payload: slotList },
+  {
+    args: ['slots', 'show', '--slot', 'revenue'],
+    path: '/slots/revenue/settings',
+    payload: slotShow,
+  },
+  {
+    args: ['slots', 'versions', '--slot', 'revenue', '--limit', '1', '--cursor', 'version_page'],
+    path: '/slots/revenue/versions?limit=1&cursor=version_page',
+    payload: versionPage,
+  },
+  {
+    args: [
+      'slots',
+      'rows',
+      '--slot',
+      'revenue',
+      '--cursor',
+      'row_page',
+      '--version',
+      '3',
+      '--limit',
+      '2',
+    ],
+    path: '/slots/revenue/rows?limit=2&cursor=row_page&version=3',
+    payload: rowPage,
+  },
+])('reads $args and keeps server fields', async ({ args, path, payload }) => {
+  const fetch = vi.fn<typeof globalThis.fetch>().mockResolvedValue(Response.json(payload));
+  expect(await run(fetch, [...args, '--artifact', artifactId])).toEqual({
+    code: 0,
+    stdout: `${JSON.stringify(payload)}\n`,
+    stderr: '',
+  });
+  expect(fetch).toHaveBeenCalledWith(
+    new URL(`${base}/${artifactId}${path}`),
+    expect.objectContaining({ method: 'GET' }),
+  );
+});
+
+it.each(
+  [
+    ['show', '--artifact', 'bad'],
+    ['slots', 'show', '--artifact', artifactId, '--slot', '../revenue'],
+    ['slots', 'versions', '--artifact', artifactId, '--slot', 'revenue', '--limit', '101'],
+    ['slots', 'rows', '--artifact', artifactId, '--slot', 'revenue', '--version', '0'],
+  ].map((args) => ({ args })),
+)('rejects invalid $args before fetching', async ({ args }) => {
+  const fetch = vi.fn<typeof globalThis.fetch>();
+  expect(await run(fetch, args)).toMatchObject({ code: 2, stdout: '' });
+  expect(fetch).not.toHaveBeenCalled();
+});
+
+it('pipes slot declarations and schemas from stdin', async () => {
+  const declaration = { slotName: 'revenue', mode: 'replace', schema: { type: 'object' } };
+  const fetch = vi
+    .fn<typeof globalThis.fetch>()
+    .mockResolvedValueOnce(
+      Response.json(
+        { ...common, workspaceId, kind: 'live', liveType: 'data', editMode: 'open', epoch: 1 },
+        { status: 201 },
+      ),
+    )
+    .mockResolvedValueOnce(Response.json({ ...common, slot: declaration }));
+  expect(
+    await run(
+      fetch,
+      [
+        'create',
+        '--workspace',
+        workspaceId,
+        '--type',
+        'data',
+        '--title',
+        'Revenue',
+        '--description',
+        'Feed',
+        '--slots',
+        '-',
+      ],
+      undefined,
+      JSON.stringify([declaration]),
+    ),
+  ).toMatchObject({ code: 0 });
+  expect(
+    await run(
+      fetch,
+      [
+        'slots',
+        'set',
+        '--artifact',
+        artifactId,
+        '--slot',
+        'revenue',
+        '--mode',
+        'replace',
+        '--schema',
+        '-',
+      ],
+      undefined,
+      JSON.stringify(declaration.schema),
+    ),
+  ).toMatchObject({ code: 0 });
+  expect(JSON.parse(String(fetch.mock.calls[0]?.[1]?.body))).toHaveProperty('slots', [declaration]);
+  expect(JSON.parse(String(fetch.mock.calls[1]?.[1]?.body))).toEqual({
+    mode: 'replace',
+    schema: declaration.schema,
+  });
+});
+
+it.each([
+  {
+    args: ['push', '--slot', 'revenue', '--file', '-'],
+    input: '[{"cents":123}]',
+    payload: { ...common, slotName: 'revenue', version: 1, rowCount: 1, replayed: true },
+  },
+  {
+    args: ['edit', '--ops', '-'],
+    input: '[{"op":"setCells","cells":[{"cell":"A1","input":"123"}]}]',
+    payload: { ...common, epoch: 1, committedSequence: 1, committedProgress: 1 },
+  },
+])('journals $args using the exact stdin bytes', async ({ args, input, payload }) => {
+  const directory = await temporaryDir();
+  const retry = () =>
+    Response.json(
+      {
+        error: {
+          code: 'SERVICE_UNAVAILABLE',
+          message: 'Try again',
+          retryable: true,
+          requestId: 'test',
+        },
+      },
+      { status: 503 },
+    );
+  const fetch = vi
+    .fn<typeof globalThis.fetch>()
+    .mockResolvedValueOnce(retry())
+    .mockResolvedValueOnce(retry())
+    .mockResolvedValueOnce(Response.json(payload));
+  const command = [...args, '--artifact', artifactId];
+  for (const [bytes, code] of [
+    [input, 6],
+    [`${input}\n`, 6],
+    [input, 0],
+  ] as const) {
+    expect(await run(fetch, command, directory, bytes)).toMatchObject({ code });
+  }
+  const bodies = fetch.mock.calls.map(([, init]) => JSON.parse(String(init?.body)));
+  const [first, different, replay] = bodies;
+  expect(first.idempotencyKey).toEqual(expect.any(String));
+  expect(different.idempotencyKey).not.toBe(first.idempotencyKey);
+  expect(replay).toEqual(first);
+  expect(first).not.toHaveProperty('liveType');
+});
+
+it('reports a server edit type mismatch with exit 5', async () => {
+  const error = {
+    error: {
+      code: 'INVALID_REQUEST',
+      message: 'The operation type does not match the artifact.',
+      retryable: false,
+      requestId: 'test',
+    },
+  };
+  const fetch = vi
+    .fn<typeof globalThis.fetch>()
+    .mockResolvedValue(Response.json(error, { status: 400 }));
+  const result = await run(
+    fetch,
+    [
+      'edit',
+      '--artifact',
+      artifactId,
+      '--type',
+      'doc',
+      '--ops',
+      '-',
+      '--idempotency-key',
+      'mismatch',
+    ],
+    undefined,
+    '[{"op":"setCells","cells":[{"cell":"A1","input":"123"}]}]',
+  );
+  expect(result).toEqual({ code: 5, stderr: `${JSON.stringify(error)}\n`, stdout: '' });
+  expect(JSON.parse(String(fetch.mock.calls[0]?.[1]?.body))).toHaveProperty('liveType', 'doc');
+});
+
 async function requestBody(request: IncomingMessage): Promise<Record<string, unknown>> {
   const chunks: Buffer[] = [];
   for await (const chunk of request) chunks.push(chunk as Buffer);
@@ -540,6 +825,13 @@ it('serves all five live types and the added tools over MCP stdio', async () => 
   };
   let active: (typeof examples)[number] = examples[0];
   const replies = {
+    [`GET ${member}`]: showResult,
+    [`GET ${member}/slots`]: slotList,
+    [`GET ${member}/slots/revenue/settings`]: slotShow,
+    [`GET ${member}/slots/revenue/versions?limit=1&cursor=version_page`]: versionPage,
+    [`GET ${member}/slots/revenue/rows?limit=2&cursor=row_page&version=3`]: rowPage,
+    [`GET /api/v1/workspaces/${workspaceId}/artifacts?limit=20&sort=updated&order=desc&kind=live&liveType=sheet`]:
+      { apiVersion: 'v1', items: [], nextCursor: null },
     [`PUT ${member}/slots/revenue`]: {
       ...common,
       slot: { ...declaration, updatedAt: '2026-11-30T00:00:00.000Z', stale: true },
@@ -572,6 +864,20 @@ it('serves all five live types and the added tools over MCP stdio', async () => 
           liveType: body.liveType,
           editMode: 'open',
           epoch: 1,
+        }),
+      );
+      return;
+    }
+    if (url === `${member}/edits` && body.idempotencyKey === 'wrong-kind') {
+      response.writeHead(400);
+      response.end(
+        JSON.stringify({
+          error: {
+            code: 'INVALID_REQUEST',
+            message: 'The operation type does not match the artifact.',
+            retryable: false,
+            requestId: 'test',
+          },
         }),
       );
       return;
@@ -656,7 +962,24 @@ it('serves all five live types and the added tools over MCP stdio', async () => 
         content,
       });
     }
-    const before = requests.length;
+    const operationArgs = { operations: active.operations, idempotencyKey: 'infer' };
+    expect(await call('live_edit', { artifactId, ...operationArgs })).toMatchObject({
+      committedProgress: 1,
+    });
+    expect(requests.at(-1)?.body).toEqual(operationArgs);
+    expect(await call('live_show', { artifactId })).toEqual(showResult);
+    expect(await call('live_slots_list', { artifactId })).toEqual(slotList);
+    const slotArgs = { artifactId, slotName: 'revenue' };
+    expect(await call('live_slots_show', slotArgs)).toEqual(slotShow);
+    expect(
+      await call('live_slots_versions', { ...slotArgs, limit: 1, cursor: 'version_page' }),
+    ).toEqual(versionPage);
+    expect(
+      await call('live_slots_rows', { ...slotArgs, version: 3, limit: 2, cursor: 'row_page' }),
+    ).toEqual(rowPage);
+    expect(await call('artifacts_list', { kind: 'live', liveType: 'sheet' })).toMatchObject({
+      items: [],
+    });
     const mismatched = await client.callTool({
       name: 'live_edit',
       arguments: {
@@ -670,7 +993,8 @@ it('serves all five live types and the added tools over MCP stdio', async () => 
       isError: true,
       structuredContent: { error: { code: 'INVALID_REQUEST' } },
     });
-    expect(requests).toHaveLength(before);
+    expect(requests.at(-1)?.body).toHaveProperty('liveType', 'board');
+    const beforeSlotSet = requests.length;
     const rejectedSlot = await client.callTool({
       name: 'live_slots_set',
       arguments: { artifactId, ...declaration, staleAfter: 59 },
@@ -679,7 +1003,7 @@ it('serves all five live types and the added tools over MCP stdio', async () => 
       isError: true,
       structuredContent: { error: { code: 'INVALID_REQUEST' } },
     });
-    expect(requests).toHaveLength(before);
+    expect(requests).toHaveLength(beforeSlotSet);
     expect(await call('live_slots_set', { artifactId, ...declaration })).toMatchObject({
       slot: { ...declaration, updatedAt: '2026-11-30T00:00:00.000Z', stale: true },
     });

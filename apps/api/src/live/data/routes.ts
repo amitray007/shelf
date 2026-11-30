@@ -7,6 +7,9 @@ import {
   LiveSlotNameSchema,
   LiveSlotParamsSchema,
   LiveSlotReadResultSchema,
+  LiveSlotRowsQuerySchema,
+  LiveSlotRowsResultSchema,
+  type LiveSlotRowsQuery,
   type LiveSlotStatus,
   OpaqueRevisionIdSchema,
   OpaqueShareIdSchema,
@@ -29,9 +32,17 @@ import type { ShelfAppDependencies } from '../../app.js';
 import { matchesEntityTag } from '../../content-delivery.js';
 import { requestCancellationSignal } from '../../request-cancellation.js';
 import { readViewerSessionCookie } from '../../routes/shares.js';
+import { readSlotCursor, slotCursor } from '../inspection.js';
 import { readSealedSheet } from '../sheets/content.js';
 import { liveSlotCaptureLimiter } from '../slot-captures.js';
-import { invalidSlot, MAX_SLOT_BYTES, readLiveBytes, readLiveJson, slotStatus } from '../slots.js';
+import {
+  invalidSlot,
+  MAX_SLOT_BYTES,
+  parseSlotRows,
+  readLiveBytes,
+  readLiveJson,
+  slotStatus,
+} from '../slots.js';
 import { committedSlotNames } from '../snapshot.js';
 import { liveVisitorReadLimiter, rejectLiveRateLimit } from '../visitor-limits.js';
 
@@ -123,7 +134,13 @@ async function selectWorkingSlot(
   );
   const body = { ...status, createdAt: status.updatedAt };
   const fields = [...slotFields(declaration.schema)];
-  return { etagScope: [artifactId, visitorEpoch], body, fields, payload: version?.payload };
+  return {
+    etagScope: [artifactId, visitorEpoch],
+    body,
+    fields,
+    payload: version?.payload,
+    rowCount: version?.rowCount ?? 0,
+  };
 }
 
 function invalidPayload(): ShelfCoreError {
@@ -187,6 +204,17 @@ function slotDownloadLimiter() {
 
 function isChartLiveType(type: string | undefined): type is 'data' | 'slides' | 'doc' {
   return type === 'data' || type === 'slides' || type === 'doc';
+}
+
+async function isProjectedSlot(
+  snapshot: LiveSlotReadRepositories,
+  artifactId: string,
+  slot: string,
+) {
+  const settings = await snapshot.getSettings(artifactId);
+  if (!settings || !isChartLiveType(settings.liveType)) return undefined;
+  const slots = await committedSlotNames(snapshot, { ...settings, liveType: settings.liveType });
+  return slots?.has(slot) ? settings : undefined;
 }
 
 async function sealedSlot(
@@ -307,14 +335,8 @@ export function registerDataSlotRoutes(
     const captured = await captureSlots(() =>
       repository.withSlotRead(
         async (snapshot) => {
-          const settings = await snapshot.getSettings(artifactId);
-          if (!settings || !isChartLiveType(settings.liveType)) throw new ShareNotFoundError();
-          const slots = await committedSlotNames(snapshot, {
-            artifactId,
-            epoch: settings.epoch,
-            liveType: settings.liveType,
-          });
-          if (!slots?.has(slot)) throw new ShareNotFoundError();
+          const settings = await isProjectedSlot(snapshot, artifactId, slot);
+          if (!settings) throw new ShareNotFoundError();
           return selectWorkingSlot(
             snapshot,
             artifactId,
@@ -357,6 +379,83 @@ export function registerDataSlotRoutes(
           ),
         );
         return sendWorkingSlot(reply, captured, signal);
+      });
+    },
+  );
+
+  app.get<{ Params: MemberParams; Querystring: LiveSlotRowsQuery }>(
+    '/api/v1/live/artifacts/:id/slots/:slot/rows',
+    {
+      schema: {
+        operationId: 'listLiveSlotRowsV1',
+        params: LiveSlotParamsSchema,
+        querystring: LiveSlotRowsQuerySchema,
+        response: {
+          200: LiveSlotRowsResultSchema,
+          '4xx': ErrorEnvelopeSchema,
+          '5xx': ErrorEnvelopeSchema,
+        },
+        security: [{ bearerAuth: [] }, { cookieAuth: [] }],
+      },
+    },
+    async (request, reply) => {
+      protect(reply);
+      const { signal } = await authorizeMember(request, reply);
+      const { id: artifactId, slot } = request.params;
+      const { version, limit = 100, cursor } = request.query;
+      const scope = ['rows', artifactId, slot];
+      const [pinnedVersion, offset = 0] =
+        cursor === undefined ? [] : readSlotCursor(scope, cursor, 2);
+      if (version !== undefined && pinnedVersion !== undefined && version !== pinnedVersion)
+        throw invalidSlot(
+          'The cursor points to a different slot version.',
+          'cursor',
+          'does not match version',
+        );
+      const targetVersion = pinnedVersion ?? version;
+      return memberDownload(reply, async () => {
+        const captured = await captureSlots(() =>
+          repositories().withSlotRead(
+            async (snapshot) => {
+              if (!(await isProjectedSlot(snapshot, artifactId, slot)))
+                throw invalidSlot(
+                  'Raw rows are unavailable for this slot.',
+                  'slot',
+                  'is not exposed by the live projection',
+                );
+              return selectWorkingSlot(
+                snapshot,
+                artifactId,
+                slot,
+                targetVersion === undefined ? {} : { version: targetVersion },
+                clock().getTime(),
+              );
+            },
+            async ({ body, rowCount, payload }) => {
+              if (payload === undefined || 'inlineRows' in payload)
+                return { body, rowCount, rows: payload?.inlineRows ?? [] };
+              if (payload.byteCount > MAX_SLOT_BYTES) throw invalidPayload();
+              return {
+                body,
+                rowCount,
+                rows: await readLiveBytes(dependencies.contentReader, payload, signal),
+              };
+            },
+          ),
+        );
+        const rows = parseSlotRows(captured.rows).slice(offset, offset + limit);
+        const next = offset + rows.length;
+        return reply.send({
+          apiVersion: 'v1',
+          artifactId,
+          ...captured.body,
+          rowCount: captured.rowCount,
+          rows,
+          nextCursor:
+            next < captured.rowCount && captured.body.version !== null
+              ? slotCursor(scope, captured.body.version, next)
+              : null,
+        });
       });
     },
   );

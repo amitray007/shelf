@@ -52,6 +52,7 @@ export function createPostgresLiveRepositories(database: ShelfPostgresDatabase):
               const repos = {
                 ...liveSettings(transaction),
                 ...liveState(transaction, true),
+                ...liveGroups(transaction),
                 ...liveSlots(transaction, true),
               };
               const selection = await select(repos);
