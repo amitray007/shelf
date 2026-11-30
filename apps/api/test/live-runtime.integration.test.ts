@@ -1147,8 +1147,11 @@ it.skipIf(adminUrl === undefined)(
       });
       expect(repair.status, await repair.clone().text()).toBe(200);
       expect(await repair.json()).toMatchObject({ committedSequence: 2 });
-      const repaired = await cli(['live', 'checkpoint', '--artifact', legacySheetId]);
-      const repairedRevision = String(repaired.revisionId);
+      // The scheduled seal retry may finish before the explicit checkpoint.
+      await cli(['live', 'checkpoint', '--artifact', legacySheetId]);
+      const repairedHistory = await history(legacySheetId);
+      expect(repairedHistory).toHaveLength(2);
+      const repairedRevision = repairedHistory[0]?.revisionId;
       expect(JSON.parse(await readSnapshotFile(repairedRevision, 'slots.json'))).toMatchObject([
         { slotName: 'legacy-997', version: 1, path: 'slots/legacy-997.json' },
       ]);
