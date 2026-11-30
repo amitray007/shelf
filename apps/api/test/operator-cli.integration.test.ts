@@ -116,7 +116,7 @@ describePostgres('host-local operator CLI', () => {
     const createdWorkspace = await command(env, ['workspace', 'create', '--id', 'workspace-work']);
     expect(JSON.parse(createdWorkspace.stdout)).toEqual({
       workspaceId: 'workspace-work',
-      actions: ['file.publish', 'revision.read'],
+      actions: ['file.publish', 'revision.read', 'live.edit', 'live.push'],
     });
     expect((await command(env, ['workspace', 'create', '--id', 'workspace-work'])).code).toBe(1);
     expect(

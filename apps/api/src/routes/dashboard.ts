@@ -311,7 +311,7 @@ export function registerDashboardRoutes(
     {
       schema: {
         operationId: 'updateDashboardCredentialGrantsV1',
-        summary: 'Replace the permissions on one active access credential',
+        summary: 'Replace all or workspace-scoped permissions on one active access credential',
         security: [{ cookieAuth: [] }],
         tags: ['access'],
         params: CredentialParamsSchema,

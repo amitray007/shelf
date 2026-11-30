@@ -32,6 +32,7 @@ import { liveFrozenGroupsMigration } from './migrations/0025_live_frozen_groups.
 import { liveFrozenSlotsMigration } from './migrations/0026_live_frozen_slots.js';
 import { liveSlotFreshnessMigration } from './migrations/0027_live_slot_freshness.js';
 import { credentialGrantsMigration } from './migrations/0028_credential_grants.js';
+import { humanLiveGrantsMigration } from './migrations/0029_human_live_grants.js';
 
 const migrations = Object.freeze<Record<string, Migration>>({
   '0001_initial': initialMigration,
@@ -62,6 +63,7 @@ const migrations = Object.freeze<Record<string, Migration>>({
   '0026_live_frozen_slots': liveFrozenSlotsMigration,
   '0027_live_slot_freshness': liveSlotFreshnessMigration,
   '0028_credential_grants': credentialGrantsMigration,
+  '0029_human_live_grants': humanLiveGrantsMigration,
 });
 
 const provider: MigrationProvider = {

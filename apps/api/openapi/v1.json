@@ -34263,7 +34263,7 @@
     "/api/v1/access-credentials/{credentialId}": {
       "patch": {
         "operationId": "updateDashboardCredentialGrantsV1",
-        "summary": "Replace the permissions on one active access credential",
+        "summary": "Replace all or workspace-scoped permissions on one active access credential",
         "tags": ["access"],
         "requestBody": {
           "required": true,
@@ -34273,6 +34273,12 @@
                 "type": "object",
                 "required": ["grants", "expectedGrants"],
                 "properties": {
+                  "workspaceId": {
+                    "type": "string",
+                    "minLength": 1,
+                    "maxLength": 128,
+                    "description": "Replace and compare only the grants in this workspace when supplied."
+                  },
                   "grants": {
                     "type": "array",
                     "items": {
@@ -34307,7 +34313,6 @@
                       },
                       "additionalProperties": false
                     },
-                    "minItems": 1,
                     "maxItems": 200,
                     "uniqueItems": true
                   },

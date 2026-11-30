@@ -274,8 +274,8 @@ test('renders a sealed slide through the shared schema without deck controls', a
 test('edits an existing credential from Access', async ({ page }, testInfo) => {
   await page.setViewportSize({ width: 1440, height: 900 });
   await signIn(page);
-  const actorName = `Release agent (${testInfo.project.name})`;
-  const workspaceId = 'workspace-main';
+  const actorName = `Outpost (${testInfo.project.name})`;
+  const workspaceId = 'private';
   const issue = await page.request.post('/api/v1/access-credentials', {
     headers: { origin: new URL(page.url()).origin },
     data: {
@@ -283,17 +283,38 @@ test('edits an existing credential from Access', async ({ page }, testInfo) => {
       grants: [
         { workspaceId, action: 'file.publish' },
         { workspaceId, action: 'revision.read' },
+        { workspaceId: 'scaleup', action: 'live.push' },
       ],
     },
   });
   expect(issue.status()).toBe(201);
-  await page.getByRole('link', { name: 'Access', exact: true }).click();
+  await page.goto('/app/w/private/access');
+  const assertScopedPicker = async (dialog: ReturnType<Page['getByRole']>) => {
+    await expect(dialog.getByText('private', { exact: true })).toBeVisible();
+    await expect(dialog.getByText('scaleup', { exact: true })).toHaveCount(0);
+    await expect(dialog.getByText('workspace-main', { exact: true })).toHaveCount(0);
+    await expect(dialog.getByRole('checkbox')).toHaveCount(4);
+    for (const name of [
+      'Publish files',
+      'Read revisions',
+      'Edit live artifacts',
+      'Push live data',
+    ]) {
+      await expect(dialog.getByRole('checkbox', { name })).toBeVisible();
+    }
+  };
+  await page.getByRole('button', { name: 'Create Credential' }).click();
+  const create = page.getByRole('dialog', { name: 'Create credential' });
+  await assertScopedPicker(create);
+  await create.getByRole('button', { name: 'Cancel' }).click();
   const row = page.getByRole('row').filter({ hasText: actorName });
   await expect(row.getByText('Publish files', { exact: true })).toBeVisible();
+  await expect(row.getByText('Push live data', { exact: true })).toHaveCount(0);
   const actions = row.getByRole('button', { name: `Actions for ${actorName}` });
   await actions.press('Enter');
   await page.getByRole('menuitem', { name: 'Edit permissions' }).press('Enter');
   const dialog = page.getByRole('dialog', { name: 'Edit permissions' });
+  await assertScopedPicker(dialog);
   await expect(dialog.getByRole('button', { name: 'Cancel' })).toBeFocused();
   const live = dialog.getByRole('checkbox', { name: 'Edit live artifacts' });
   await live.press('Space');
@@ -347,4 +368,8 @@ test('edits an existing credential from Access', async ({ page }, testInfo) => {
   await expect(row.getByText(/Permissions changed/u)).toBeVisible();
   await expect(actions).toBeFocused();
   await capture('row');
+
+  await page.goto('/app/w/scaleup/access');
+  await expect(row.getByText('Push live data', { exact: true })).toBeVisible();
+  await expect(row.getByText('Edit live artifacts', { exact: true })).toHaveCount(0);
 });

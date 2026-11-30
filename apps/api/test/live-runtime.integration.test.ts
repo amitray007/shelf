@@ -1278,7 +1278,7 @@ it.skipIf(adminUrl === undefined)(
         '--grant',
         'workspace-main:file.publish',
         '--grant',
-        'workspace-main:live.edit',
+        'read-only:revision.read',
       ]);
       server = await createBuiltServer({ ...(await loadShelfServerConfig(env)), port: 0 });
       const baseUrl = await server.start();
@@ -1297,7 +1297,15 @@ it.skipIf(adminUrl === undefined)(
           .join('; '),
       };
       const session = await fetch(`${baseUrl}/api/v1/dashboard/session`, { headers });
-      const { actorId: ownerId } = (await session.json()) as { actorId: string };
+      expect(session.status).toBe(200);
+      const sessionBody = await session.json();
+      expect(sessionBody).toMatchObject({
+        workspaces: [
+          { workspaceId: 'read-only', actions: ['revision.read'] },
+          { workspaceId, actions: ['file.publish', 'live.edit', 'live.push', 'revision.read'] },
+        ],
+      });
+      const { actorId: ownerId } = sessionBody as { actorId: string };
       const read = { workspaceId, action: 'revision.read' } as const;
       const publish = { workspaceId, action: 'file.publish' } as const;
       const edit = { workspaceId, action: 'live.edit' } as const;
@@ -1322,11 +1330,12 @@ it.skipIf(adminUrl === undefined)(
         expectedGrants: DashboardCredentialGrant[],
         grants: DashboardCredentialGrant[],
         requestHeaders: HeadersInit = headers,
+        scope?: string,
       ) =>
         fetch(`${baseUrl}/api/v1/access-credentials/${credentialId}`, {
           method: 'PATCH',
           headers: requestHeaders,
-          body: JSON.stringify({ grants, expectedGrants }),
+          body: JSON.stringify({ grants, expectedGrants, workspaceId: scope }),
         });
       const agentRequest = (path: string, token: string, body?: object) =>
         fetch(`${baseUrl}/api/v1${path}`, {
@@ -1347,7 +1356,7 @@ it.skipIf(adminUrl === undefined)(
         (
           await patch(agent.credentialId, initial, [
             ...initial,
-            { workspaceId, action: 'live.push' },
+            { workspaceId: 'read-only', action: 'live.push' },
           ])
         ).status,
       ).toBe(403);
@@ -1471,6 +1480,63 @@ it.skipIf(adminUrl === undefined)(
           credentialId: agent.credentialId,
         })),
       );
+
+      for (const newWorkspaceId of ['private', 'scaleup']) {
+        const response = await fetch(`${baseUrl}/api/v1/workspaces`, {
+          method: 'POST',
+          headers,
+          body: JSON.stringify({ workspaceId: newWorkspaceId }),
+        });
+        expect(response.status).toBe(201);
+        expect(await response.json()).toMatchObject({
+          workspaceId: newWorkspaceId,
+          actions: ['file.publish', 'revision.read', 'live.edit', 'live.push'],
+        });
+      }
+      const privateRead = { workspaceId: 'private', action: 'revision.read' } as const;
+      const privateEdit = { workspaceId: 'private', action: 'live.edit' } as const;
+      const scaleupPublish = { workspaceId: 'scaleup', action: 'file.publish' } as const;
+      const scoped = await credentials.issueAgent({
+        installationId,
+        actorName: 'Multi-workspace agent',
+        createdByActorId: ownerId,
+        grants: [privateRead, scaleupPublish],
+      });
+      for (const [expected, next] of [
+        [[privateRead], [privateEdit, scaleupPublish]],
+        [[privateRead, scaleupPublish], [privateEdit]],
+      ]) {
+        const response = await patch(scoped.credentialId, expected, next, headers, 'private');
+        expect(response.status).toBe(400);
+        expect(await response.json()).toMatchObject({
+          error: {
+            code: 'INVALID_REQUEST',
+            message: expect.stringContaining('requested workspace'),
+          },
+        });
+      }
+      const scopedEdit = await patch(
+        scoped.credentialId,
+        [privateRead],
+        [privateEdit],
+        headers,
+        'private',
+      );
+      expect(scopedEdit.status).toBe(200);
+      expect(await scopedEdit.json()).toMatchObject({
+        grants: expect.arrayContaining([privateEdit, scaleupPublish]),
+      });
+      await expect(
+        repository.findInstallationCredential(installationId, scoped.credentialId),
+      ).resolves.toMatchObject({ grants: [privateEdit, scaleupPublish] });
+      expect((await patch(scoped.credentialId, [privateEdit], [], headers, 'private')).status).toBe(
+        200,
+      );
+      const lastGrant = await patch(scoped.credentialId, [scaleupPublish], [], headers, 'scaleup');
+      expect(lastGrant.status).toBe(400);
+      await expect(
+        repository.findInstallationCredential(installationId, scoped.credentialId),
+      ).resolves.toMatchObject({ grants: [scaleupPublish] });
     } finally {
       for (const peer of peers) peer.dispose();
       await server?.close();

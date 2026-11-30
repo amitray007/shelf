@@ -162,7 +162,12 @@ describePostgres('hybrid HTTP authentication', () => {
     expect(dashboardSession.json()).toMatchObject({
       actorId: owner.actorId,
       canManageSettings: true,
-      workspaces: [{ workspaceId: 'workspace-main', actions: ['file.publish', 'revision.read'] }],
+      workspaces: [
+        {
+          workspaceId: 'workspace-main',
+          actions: ['file.publish', 'live.edit', 'live.push', 'revision.read'],
+        },
+      ],
     });
 
     const settingsUrl = '/api/v1/dashboard/settings/html-preview';

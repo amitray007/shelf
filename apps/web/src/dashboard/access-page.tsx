@@ -38,12 +38,6 @@ function dateTime(value: string | null): string {
   return dateTimeFormatter.format(new Date(value));
 }
 
-type GrantKey = `${string}\u0000${DashboardCredentialAction}`;
-
-function grantKey(workspaceId: string, action: DashboardCredentialAction): GrantKey {
-  return `${workspaceId}\u0000${action}`;
-}
-
 const grantCopy: Record<DashboardCredentialAction, { label: string; description: string }> = {
   'file.publish': {
     label: 'Publish files',
@@ -64,65 +58,50 @@ const grantCopy: Record<DashboardCredentialAction, { label: string; description:
 };
 
 function GrantPicker({
-  description,
   disabled = false,
   onChange,
   selected,
-  workspaces,
+  workspace,
 }: {
-  readonly description: string;
   readonly disabled?: boolean;
-  readonly onChange: (
-    workspaceId: string,
-    action: DashboardCredentialAction,
-    checked: boolean,
-  ) => void;
-  readonly selected: ReadonlySet<GrantKey>;
-  readonly workspaces: readonly DashboardWorkspace[];
+  readonly onChange: (action: DashboardCredentialAction, checked: boolean) => void;
+  readonly selected: ReadonlySet<DashboardCredentialAction>;
+  readonly workspace: DashboardWorkspace;
 }) {
   return (
     <fieldset className="grant-fieldset" disabled={disabled}>
       <legend className="field-label">Permissions</legend>
-      <p>{description}</p>
-      {workspaces.map((workspace) => (
-        <div className="grant-workspace" key={workspace.workspaceId}>
-          <div className="grant-workspace-heading">
-            <span>Workspace</span>
-            <code title={workspace.workspaceId}>{workspace.workspaceId}</code>
-          </div>
-          <div className="grant-actions">
-            {workspace.actions.map((action) => (
-              <div className="grant-action" key={action}>
-                <Checkbox
-                  checked={selected.has(grantKey(workspace.workspaceId, action))}
-                  controlFirst
-                  label={grantCopy[action].label}
-                  onCheckedChange={(checked) => onChange(workspace.workspaceId, action, checked)}
-                />
-                <span>{grantCopy[action].description}</span>
-              </div>
-            ))}
-          </div>
+      <p>Choose what this credential can do in the current workspace.</p>
+      <div className="grant-workspace">
+        <div className="grant-workspace-heading">
+          <span>Workspace</span>
+          <code title={workspace.workspaceId}>{workspace.workspaceId}</code>
         </div>
-      ))}
+        <div className="grant-actions">
+          {workspace.actions.map((action) => (
+            <div className="grant-action" key={action}>
+              <Checkbox
+                checked={selected.has(action)}
+                controlFirst
+                label={grantCopy[action].label}
+                onCheckedChange={(checked) => onChange(action, checked)}
+              />
+              <span>{grantCopy[action].description}</span>
+            </div>
+          ))}
+        </div>
+      </div>
     </fieldset>
   );
 }
 
 function useGrantSelection(initial: DashboardCredentialGrant[] = []) {
-  const [selected, setSelected] = useState(
-    () => new Set(initial.map(({ workspaceId, action }) => grantKey(workspaceId, action))),
-  );
-  const selectGrant = (
-    workspaceId: string,
-    action: DashboardCredentialAction,
-    checked: boolean,
-  ) => {
-    const key = grantKey(workspaceId, action);
+  const [selected, setSelected] = useState(() => new Set(initial.map(({ action }) => action)));
+  const selectGrant = (action: DashboardCredentialAction, checked: boolean) => {
     setSelected((current) => {
       const next = new Set(current);
-      if (checked) next.add(key);
-      else next.delete(key);
+      if (checked) next.add(action);
+      else next.delete(action);
       return next;
     });
   };
@@ -130,14 +109,12 @@ function useGrantSelection(initial: DashboardCredentialGrant[] = []) {
 }
 
 function selectedGrants(
-  workspaces: readonly DashboardWorkspace[],
-  selected: ReadonlySet<GrantKey>,
+  { workspaceId, actions }: DashboardWorkspace,
+  selected: ReadonlySet<DashboardCredentialAction>,
 ): DashboardCredentialGrant[] {
-  return workspaces.flatMap(({ workspaceId, actions }) =>
-    actions
-      .filter((action) => selected.has(grantKey(workspaceId, action)))
-      .map((action) => ({ workspaceId, action })),
-  );
+  return actions
+    .filter((action) => selected.has(action))
+    .map((action) => ({ workspaceId, action }));
 }
 
 function CredentialGrantBadges({
@@ -161,13 +138,11 @@ function CredentialGrantBadges({
 }
 
 function IssueCredentialDialog({
-  session,
-  workspaceId,
+  workspace,
   open,
   onOpenChange,
 }: {
-  readonly session: DashboardSession;
-  readonly workspaceId: string;
+  readonly workspace: DashboardWorkspace;
   readonly open: boolean;
   readonly onOpenChange: (open: boolean) => void;
 }) {
@@ -192,10 +167,7 @@ function IssueCredentialDialog({
   };
   const submit = async (event: FormEvent) => {
     event.preventDefault();
-    const grants = selectedGrants(
-      session.workspaces.filter((workspace) => workspace.workspaceId === workspaceId),
-      selected,
-    );
+    const grants = selectedGrants(workspace, selected);
     if (grants.length === 0) {
       setError('Select at least one permission.');
       return;
@@ -241,13 +213,10 @@ function IssueCredentialDialog({
             value={actorName}
           />
           <GrantPicker
-            description="Choose what this credential can do in the current workspace."
             disabled={busy}
             onChange={selectGrant}
             selected={selected}
-            workspaces={session.workspaces.filter(
-              (workspace) => workspace.workspaceId === workspaceId,
-            )}
+            workspace={workspace}
           />
           <Input
             label="Expires (optional)"
@@ -310,7 +279,7 @@ function GrantChanges({
       <strong>{title}</strong>
       <ul>
         {grants.map(({ workspaceId, action }) => (
-          <li key={grantKey(workspaceId, action)}>
+          <li key={action}>
             {grantCopy[action].label} <span>· {workspaceId}</span>
           </li>
         ))}
@@ -322,30 +291,28 @@ function GrantChanges({
 function EditCredentialDialog({
   credential,
   onClose,
-  session,
+  workspace,
 }: {
   readonly credential: DashboardCredentialSummary;
   readonly onClose: (saved?: boolean) => void;
-  readonly session: DashboardSession;
+  readonly workspace: DashboardWorkspace;
 }) {
   const revalidator = useRevalidator();
-  const { selected, selectGrant } = useGrantSelection(credential.grants);
+  const expectedGrants = credential.grants.filter(
+    (grant) => grant.workspaceId === workspace.workspaceId,
+  );
+  const hasOtherGrants = expectedGrants.length < credential.grants.length;
+  const { selected, selectGrant } = useGrantSelection(expectedGrants);
   const [confirming, setConfirming] = useState(false);
   const [busy, setBusy] = useState(false);
   const [error, setError] = useState<string>();
   const pickerFocus = useRef<HTMLButtonElement>(null);
   const reviewFocus = useRef<HTMLButtonElement>(null);
-  const grants = selectedGrants(session.workspaces, selected);
-  const previousKeys = new Set(
-    credential.grants.map(({ workspaceId, action }) => grantKey(workspaceId, action)),
-  );
-  const nextKeys = new Set(grants.map(({ workspaceId, action }) => grantKey(workspaceId, action)));
-  const added = grants.filter(
-    ({ workspaceId, action }) => !previousKeys.has(grantKey(workspaceId, action)),
-  );
-  const removed = credential.grants.filter(
-    ({ workspaceId, action }) => !nextKeys.has(grantKey(workspaceId, action)),
-  );
+  const grants = selectedGrants(workspace, selected);
+  const previousActions = new Set(expectedGrants.map(({ action }) => action));
+  const nextActions = new Set(grants.map(({ action }) => action));
+  const added = grants.filter(({ action }) => !previousActions.has(action));
+  const removed = expectedGrants.filter(({ action }) => !nextActions.has(action));
 
   const submit = async (event: FormEvent) => {
     event.preventDefault();
@@ -357,8 +324,9 @@ function EditCredentialDialog({
     setError(undefined);
     try {
       await updateDashboardCredentialGrants(credential.credentialId, {
+        workspaceId: workspace.workspaceId,
         grants,
-        expectedGrants: credential.grants,
+        expectedGrants,
       });
       void revalidator.revalidate();
       onClose(true);
@@ -402,12 +370,7 @@ function EditCredentialDialog({
             ) : null}
           </>
         ) : (
-          <GrantPicker
-            description="Choose at least one permission across your workspaces."
-            onChange={selectGrant}
-            selected={selected}
-            workspaces={session.workspaces}
-          />
+          <GrantPicker onChange={selectGrant} selected={selected} workspace={workspace} />
         )}
         {error === undefined ? null : (
           <Banner
@@ -441,7 +404,9 @@ function EditCredentialDialog({
               Cancel
             </Button>
             <Button
-              disabled={grants.length === 0 || added.length + removed.length === 0}
+              disabled={
+                (!hasOtherGrants && grants.length === 0) || added.length + removed.length === 0
+              }
               type="submit"
               variant="primary"
             >
@@ -712,9 +677,14 @@ function RevokeCredentialDialog({
 }
 
 export function AccessPage() {
+  const { workspaceId = '' } = useParams();
+  return <WorkspaceAccessPage key={workspaceId} workspaceId={workspaceId} />;
+}
+
+function WorkspaceAccessPage({ workspaceId }: { readonly workspaceId: string }) {
   const page = useLoaderData() as DashboardCredentialPage;
   const session = useRouteLoaderData('dashboard') as DashboardSession;
-  const { workspaceId = '' } = useParams();
+  const workspace = session.workspaces.find((entry) => entry.workspaceId === workspaceId);
   const [issueOpen, setIssueOpen] = useState(false);
   const [detailsCredential, setDetailsCredential] = useState<DashboardCredentialSummary>();
   const [editCredential, setEditCredential] = useState<DashboardCredentialSummary>();
@@ -728,7 +698,7 @@ export function AccessPage() {
           <p>Scoped credentials for CLI and non-interactive agent workflows.</p>
         </div>
         <Button
-          disabled={!session.workspaces.some((workspace) => workspace.workspaceId === workspaceId)}
+          disabled={workspace === undefined}
           onClick={() => setIssueOpen(true)}
           type="button"
           variant="primary"
@@ -814,12 +784,9 @@ export function AccessPage() {
           </Link>
         </footer>
       )}
-      <IssueCredentialDialog
-        onOpenChange={setIssueOpen}
-        open={issueOpen}
-        session={session}
-        workspaceId={workspaceId}
-      />
+      {workspace === undefined ? null : (
+        <IssueCredentialDialog onOpenChange={setIssueOpen} open={issueOpen} workspace={workspace} />
+      )}
       <CredentialDetailsDialog
         credential={detailsCredential}
         onOpenChange={(open) => {
@@ -828,7 +795,7 @@ export function AccessPage() {
         workspaceId={workspaceId}
       />
       <output className="visually-hidden">{permissionsStatus}</output>
-      {editCredential === undefined ? null : (
+      {editCredential === undefined || workspace === undefined ? null : (
         <EditCredentialDialog
           credential={editCredential}
           key={editCredential.credentialId}
@@ -836,7 +803,7 @@ export function AccessPage() {
             if (saved) setPermissionsStatus(`Permissions saved for ${editCredential.actorName}.`);
             setEditCredential(undefined);
           }}
-          session={session}
+          workspace={workspace}
         />
       )}
       <RevokeCredentialDialog
