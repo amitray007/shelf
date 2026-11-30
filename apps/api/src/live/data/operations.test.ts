@@ -21,6 +21,7 @@ const repository = {
       mode: 'replace' as const,
       rowCap: 50,
       retainVersions: 2,
+      staleAfter: null,
     };
   },
 };
@@ -61,9 +62,11 @@ describe('live dashboard model', () => {
     const current = new Y.Doc();
     const client = new Y.Doc();
     client.getMap('rows').set('revenue', [{ total: 12 }]);
-    expect(() => validateDataTransition(current, client)).toThrow(expect.objectContaining({
-      code: 'INVALID_REQUEST',
-    }));
+    expect(() => validateDataTransition(current, client)).toThrow(
+      expect.objectContaining({
+        code: 'INVALID_REQUEST',
+      }),
+    );
     current.destroy();
     client.destroy();
   });

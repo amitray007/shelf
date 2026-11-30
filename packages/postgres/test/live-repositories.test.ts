@@ -72,6 +72,7 @@ describePostgres('live repositories', () => {
       { migrationName: '0024_live_retention', status: 'Success' },
       { migrationName: '0025_live_frozen_groups', status: 'Success' },
       { migrationName: '0026_live_frozen_slots', status: 'Success' },
+      { migrationName: '0027_live_slot_freshness', status: 'Success' },
     ]);
   });
 
@@ -110,6 +111,44 @@ describePostgres('live repositories', () => {
     });
     return { artifactId, epoch: 1 };
   }
+
+  it('adds and removes the optional threshold while retaining legacy slot data', async () => {
+    const { artifactId } = await initialize('slot-freshness-migration');
+    const slot = { artifactId, slotName: 'metrics', schema: {}, mode: 'replace' as const };
+    await repos.declareSlot({ ...slot, staleAfter: 60 });
+    const migrator = createPostgresMigrator(database);
+    try {
+      const down = await migrator.migrateTo('0026_live_frozen_slots');
+      expect(down.error).toBeUndefined();
+      expect(down.results).toEqual([
+        { migrationName: '0027_live_slot_freshness', status: 'Success', direction: 'Down' },
+      ]);
+      expect(
+        (
+          await sql`select slot_name from shelf_live_slots where artifact_id = ${artifactId}`.execute(
+            database,
+          )
+        ).rows,
+      ).toHaveLength(1);
+      expect(
+        (
+          await sql`select 1 from information_schema.columns where table_name = 'shelf_live_slots'
+          and column_name = 'stale_after_seconds'`.execute(database)
+        ).rows,
+      ).toHaveLength(0);
+    } finally {
+      await expect(migratePostgresToLatest(database)).resolves.toEqual([
+        { migrationName: '0027_live_slot_freshness', status: 'Success' },
+      ]);
+    }
+    await expect(repos.getSlot(slot)).resolves.toMatchObject({ ...slot, staleAfter: null });
+    await expect(repos.declareSlot({ ...slot, staleAfter: 59 })).rejects.toMatchObject({
+      code: '23514',
+    });
+    await expect(repos.declareSlot({ ...slot, staleAfter: 7_776_001 })).rejects.toMatchObject({
+      code: '23514',
+    });
+  });
 
   function lifecycle(
     options: {
@@ -1253,6 +1292,7 @@ describePostgres('live repositories', () => {
       schema: { type: 'object' },
       rowCap: 2,
       retainVersions: 3,
+      staleAfter: null,
     };
     await expect(repos.declareSlot(declaration)).resolves.toEqual(declaration);
     await expect(repos.getSlot(slot)).resolves.toEqual(declaration);

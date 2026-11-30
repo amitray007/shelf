@@ -1,11 +1,18 @@
 import { createHash } from 'node:crypto';
 import { isDeepStrictEqual } from 'node:util';
-import { LIVE_LIMITS, type LiveSlotRow, type LiveSlotSetRequest } from '@shelf/contracts';
+import {
+  isLiveSlotStale,
+  LIVE_LIMITS,
+  type LiveSlotRow,
+  type LiveSlotSetRequest,
+  type LiveSlotStatus,
+} from '@shelf/contracts';
 import {
   ShelfCoreError,
   type ContentStore,
   type ContentReader,
   type LiveRepositories,
+  type LiveSlotHead,
   type LiveSlotPayload,
   type LiveSlotRepository,
   type LiveSlotVersion,
@@ -43,6 +50,20 @@ const slotSchemaKeywords = new Set([
   'const',
 ]);
 export const MAX_SLOT_BYTES = LIVE_LIMITS.stateBytes;
+
+export function slotStatus(
+  { createdAt, slotName, staleAfter, version }: LiveSlotHead,
+  now: number,
+): LiveSlotStatus {
+  const updatedAt = createdAt?.toISOString() ?? null;
+  return {
+    slotName,
+    version,
+    updatedAt,
+    staleAfter,
+    stale: isLiveSlotStale(updatedAt, staleAfter, now),
+  };
+}
 
 export function invalidSlot(message: string, field: string, reason: string): ShelfCoreError {
   return new ShelfCoreError('INVALID_REQUEST', message, {
@@ -208,8 +229,6 @@ export async function storeSlotPayload(
 }
 
 type SlotPushKey = Omit<Parameters<LiveSlotRepository['findSlotPush']>[0], 'requestHash'>;
-type SlotPushResult = Awaited<ReturnType<LiveSlotRepository['pushSlotVersion']>>;
-
 interface SlotPushDependencies {
   repositories: LiveRepositories;
   contentReader: ContentReader;
@@ -228,20 +247,25 @@ export async function pushLiveSlot(
   key: SlotPushKey,
   rows: LiveSlotRow[],
   signal: AbortSignal,
-): Promise<SlotPushResult> {
+) {
   const { repositories, contentStore, writableEpoch } = dependencies;
   const { artifactId } = key;
   const push = { ...key, requestHash: slotRequestHash(rows) };
   const plan = await repositories.transaction(artifactId, async (transaction) => {
     const old = await transaction.findSlotPush(push);
-    if (old !== undefined) return { replay: old };
+    if (old !== undefined)
+      return {
+        replay: old,
+        staleAfter: (await transaction.getSlot(key))?.staleAfter ?? null,
+      };
     const epoch = await writableEpoch(transaction);
     const slot = await transaction.getSlot(key);
     if (slot === undefined)
       throw invalidSlot('The slot has not been declared.', 'slot', 'is unknown');
     return { epoch, slot };
   });
-  if (plan.replay !== undefined) return { version: plan.replay, replayed: true };
+  if (plan.replay !== undefined)
+    return { version: plan.replay, replayed: true, staleAfter: plan.staleAfter };
   const { slot, epoch } = plan;
 
   const enforceRowCap = (count: number) => {
@@ -276,7 +300,12 @@ export async function pushLiveSlot(
     try {
       return await repositories.transaction(artifactId, async (transaction) => {
         const old = await transaction.findSlotPush(push);
-        if (old !== undefined) return { version: old, replayed: true };
+        if (old !== undefined)
+          return {
+            version: old,
+            replayed: true,
+            staleAfter: (await transaction.getSlot(key))?.staleAfter ?? null,
+          };
         signal.throwIfAborted();
         if ((await writableEpoch(transaction)) !== epoch)
           pushConflict('The live artifact epoch changed.');
@@ -292,7 +321,7 @@ export async function pushLiveSlot(
           rowCount: combined.length,
         });
         mayHaveCommitted = !committed.replayed;
-        return committed;
+        return { ...committed, staleAfter: slot.staleAfter };
       });
     } finally {
       if (!mayHaveCommitted && 'contentId' in payload)

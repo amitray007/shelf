@@ -21,6 +21,7 @@ import {
   LiveSlotDeclarationSchema,
   LiveSlotNameSchema,
   LiveSlotSettingsSchema,
+  LiveSlotStatusSchema,
 } from './slots.js';
 
 const additionalProperties = false;
@@ -187,8 +188,20 @@ export const LiveCheckpointResultSchema = Type.Object(
 );
 
 export const LiveSlotSetRequestSchema = LiveSlotSettingsSchema;
+const { updatedAt, staleAfter, stale } = LiveSlotStatusSchema.properties;
+const slotFreshness = {
+  updatedAt: Type.Optional(updatedAt),
+  staleAfter: Type.Optional(staleAfter),
+  stale: Type.Optional(stale),
+};
 export const LiveSlotSetResultSchema = Type.Object(
-  { ...version, slot: LiveSlotDeclarationSchema },
+  {
+    ...version,
+    slot: Type.Object(
+      { ...LiveSlotDeclarationSchema.properties, ...slotFreshness },
+      { additionalProperties },
+    ),
+  },
   { additionalProperties },
 );
 export const LiveSlotPushResultSchema = Type.Object(
@@ -198,6 +211,7 @@ export const LiveSlotPushResultSchema = Type.Object(
     version: Type.Integer({ minimum: 1, maximum: Number.MAX_SAFE_INTEGER }),
     rowCount: counter,
     replayed: Type.Boolean(),
+    ...slotFreshness,
   },
   { additionalProperties },
 );

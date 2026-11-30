@@ -66,6 +66,11 @@ function optionAt(command: SchemaCommand, flag: string) {
 }
 
 describe('shelf schema', () => {
+  it('advertises the optional slot freshness flag', async () => {
+    const command = commandAt(await schemaDocument(), 'live slots set');
+    expect(optionAt(command, '--stale-after')).toMatchObject({ flags: '--stale-after <duration>' });
+  });
+
   it('writes one machine-readable JSON document to stdout', async () => {
     const result = await runSchema();
 

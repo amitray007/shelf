@@ -26,13 +26,10 @@ import type {
   SealedDataSource,
 } from '../../editor-module.js';
 import { editor as placeholder } from '../../placeholder-editor.js';
-import {
-  type DataSlotSource,
-  useSealedSlotSource,
-  useSlots,
-} from './slot-data.js';
+import { SlotFreshness } from '../../slot-freshness.js';
+import { type DataSlotSource, useSealedSlotSource, useSlots } from './slot-data.js';
 import { TileForm } from './tile-form.js';
-import { Freshness, TileBody } from './tile.js';
+import { TileBody } from './tile.js';
 import 'react-grid-layout/css/styles.css';
 import './editor.css';
 
@@ -44,7 +41,10 @@ interface DashboardProps {
   editable: boolean;
 }
 
-function nextPosition(type: DataTile['type'] | undefined, placements: readonly DataPosition[]): DataPosition {
+function nextPosition(
+  type: DataTile['type'] | undefined,
+  placements: readonly DataPosition[],
+): DataPosition {
   const w = type === 'kpi' ? 3 : 6;
   const h = type === 'kpi' || type === 'text' ? 4 : 6;
   const next = { x: 0, y: Number.POSITIVE_INFINITY, w, h };
@@ -121,7 +121,8 @@ function Dashboard({ artifactId, source, document, provider, editable }: Dashboa
       if (!tiles.has(id)) return null;
       const slotName = dataTileSlot(tile);
       const slot = slotName === undefined ? undefined : slots.get(slotName);
-      const title = typeof tile?.title === 'string' && tile.title.trim() ? tile.title : 'Invalid tile';
+      const title =
+        typeof tile?.title === 'string' && tile.title.trim() ? tile.title : 'Invalid tile';
       return (
         <div key={id} className="data-grid-item" data-wide={position.w >= dataColumns / 2}>
           <section className="data-tile" aria-label={title}>
@@ -135,7 +136,9 @@ function Dashboard({ artifactId, source, document, provider, editable }: Dashboa
                 <h2>{title}</h2>
                 <div className="data-tile-meta">
                   <span>{slotName}</span>
-                  <Freshness createdAt={slot?.state === 'ready' ? slot.data.createdAt : null} />
+                  {slot?.state === 'ready' && (
+                    <SlotFreshness data={slot.data} sealed={source.kind === 'sealed'} />
+                  )}
                 </div>
               </div>
               {editable && (
@@ -161,7 +164,10 @@ function Dashboard({ artifactId, source, document, provider, editable }: Dashboa
                 </div>
               )}
             </header>
-            <div className="data-tile-body" data-tile-type={typeof tile?.type === 'string' ? tile.type : undefined}>
+            <div
+              className="data-tile-body"
+              data-tile-type={typeof tile?.type === 'string' ? tile.type : undefined}
+            >
               <TileBody tile={tile} slot={slot} sealed={source.kind === 'sealed'} />
             </div>
           </section>
@@ -185,7 +191,9 @@ function Dashboard({ artifactId, source, document, provider, editable }: Dashboa
       {editable && editing !== undefined && (
         <TileForm
           key={editing.id}
-          tile={dataTileProblem(tiles.get(editing.id)) === undefined ? tiles.get(editing.id) : undefined}
+          tile={
+            dataTileProblem(tiles.get(editing.id)) === undefined ? tiles.get(editing.id) : undefined
+          }
           slot={draft.get(editing.slot)}
           onSlot={(slot) => setEditing({ ...editing, slot })}
           onClose={() => setEditing(undefined)}

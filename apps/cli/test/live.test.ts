@@ -183,6 +183,68 @@ describe('shelf live', () => {
     );
   });
 
+  it.each([
+    ['1m', 60],
+    ['60', 60],
+    ['2hr', 7200],
+    ['90d', 7_776_000],
+    ['never', null],
+  ])('sets --stale-after %s in seconds', async (duration, staleAfter) => {
+    const schema = { type: 'object' };
+    const path = join(await temporaryDir(), 'schema.json');
+    await writeFile(path, JSON.stringify(schema));
+    const fetch = vi.fn<typeof globalThis.fetch>().mockImplementation(async (_url, request) => {
+      const settings = JSON.parse(String(request?.body));
+      expect(settings).toMatchObject({ staleAfter });
+      return Response.json({
+        ...common,
+        slot: { ...settings, slotName: 'revenue', updatedAt: null, stale: false },
+      });
+    });
+    const result = await run(fetch, [
+      'slots',
+      'set',
+      '--artifact',
+      artifactId,
+      '--slot',
+      'revenue',
+      '--schema',
+      path,
+      '--mode',
+      'replace',
+      '--stale-after',
+      duration,
+    ]);
+    expect(result.code, result.stderr).toBe(0);
+    expect(JSON.parse(result.stdout)).toMatchObject({ slot: { staleAfter, stale: false } });
+    expect(fetch).toHaveBeenCalledOnce();
+  });
+
+  it.each(['59', '91d', '1.5m', 'NaN'])(
+    'rejects --stale-after %s before making a request',
+    async (duration) => {
+      const path = join(await temporaryDir(), 'schema.json');
+      await writeFile(path, '{}');
+      const fetch = vi.fn<typeof globalThis.fetch>();
+      const result = await run(fetch, [
+        'slots',
+        'set',
+        '--artifact',
+        artifactId,
+        '--slot',
+        'revenue',
+        '--schema',
+        path,
+        '--mode',
+        'replace',
+        '--stale-after',
+        duration,
+      ]);
+      expect(result.code).toBe(2);
+      expect(fetch).not.toHaveBeenCalled();
+    },
+  );
+
   it('reuses the generated push key after an interrupted request, with a new key after success', async () => {
     const directory = await temporaryDir();
     const path = join(directory, 'rows.json');
@@ -470,10 +532,18 @@ it('serves all five live types and the added tools over MCP stdio', async () => 
   const path = '/api/v1/live/artifacts';
   const member = `${path}/${artifactId}`;
   const requests: { method: string | undefined; url: string | undefined; body: unknown }[] = [];
-  const declaration = { slotName: 'revenue', schema: { type: 'object' }, mode: 'replace' };
+  const declaration = {
+    slotName: 'revenue',
+    schema: { type: 'object' },
+    mode: 'replace',
+    staleAfter: 60,
+  };
   let active: (typeof examples)[number] = examples[0];
   const replies = {
-    [`PUT ${member}/slots/revenue`]: { ...common, slot: declaration },
+    [`PUT ${member}/slots/revenue`]: {
+      ...common,
+      slot: { ...declaration, updatedAt: '2026-11-30T00:00:00.000Z', stale: true },
+    },
     [`POST ${member}/edit-mode`]: { ...common, editMode: 'open' },
     [`GET /api/v1/artifacts/${artifactId}/revisions?limit=20&order=newest&includeLiveGroups=true`]:
       history,
@@ -601,10 +671,25 @@ it('serves all five live types and the added tools over MCP stdio', async () => 
       structuredContent: { error: { code: 'INVALID_REQUEST' } },
     });
     expect(requests).toHaveLength(before);
-    expect(await call('live_slots_set', { artifactId, ...declaration })).toMatchObject({
-      slot: declaration,
+    const rejectedSlot = await client.callTool({
+      name: 'live_slots_set',
+      arguments: { artifactId, ...declaration, staleAfter: 59 },
     });
-    expect(requests.at(-1)?.body).toEqual({ schema: declaration.schema, mode: declaration.mode });
+    expect(rejectedSlot).toMatchObject({
+      isError: true,
+      structuredContent: { error: { code: 'INVALID_REQUEST' } },
+    });
+    expect(requests).toHaveLength(before);
+    expect(await call('live_slots_set', { artifactId, ...declaration })).toMatchObject({
+      slot: { ...declaration, updatedAt: '2026-11-30T00:00:00.000Z', stale: true },
+    });
+    expect(requests.at(-1)?.body).toEqual({
+      schema: declaration.schema,
+      mode: declaration.mode,
+      staleAfter: 60,
+    });
+    await call('live_slots_set', { artifactId, ...declaration, staleAfter: null });
+    expect(requests.at(-1)?.body).toMatchObject({ staleAfter: null });
     expect(await call('live_unlock', { artifactId })).toMatchObject({ editMode: 'open' });
     expect(requests.at(-1)?.body).toEqual({ editMode: 'open' });
     expect(await call('live_history', { artifactId })).toEqual(history);

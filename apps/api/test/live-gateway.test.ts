@@ -237,7 +237,7 @@ async function fixture(
       engines,
       preAuthConnectionLimit,
       visitorTicketsPerMinute,
-      sheetBindings: async () => ({}),
+      sheetBindings: async () => ({ cells: [], heads: [] }),
       artifacts: createLiveArtifactAccessReader(identity, repositories, authorizer),
     },
   });

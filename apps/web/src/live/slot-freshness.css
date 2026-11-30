@@ -1,0 +1,41 @@
+.slot-freshness {
+  display: inline-flex;
+  align-items: center;
+  gap: 0.375rem;
+  color: var(--text-muted);
+  font-size: var(--font-machine);
+  line-height: 1.4;
+}
+
+.slot-freshness-time {
+  padding: 0;
+  border: 0;
+  background: transparent;
+  color: inherit;
+  cursor: help;
+  font: inherit;
+}
+
+.slot-freshness-time:focus-visible {
+  border-radius: 2px;
+  outline: 2px solid var(--action-ink);
+  outline-offset: 1px;
+}
+
+.slot-freshness > output:empty {
+  position: absolute;
+}
+
+.shelf-chart-content {
+  display: grid;
+  grid-template-rows: auto minmax(0, 1fr);
+  height: 100%;
+}
+
+.shelf-chart-content > .slot-freshness {
+  padding-inline: 8px;
+}
+
+.shelf-chart-plot {
+  position: relative;
+}

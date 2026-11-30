@@ -1,34 +1,12 @@
 import { Table } from '@cloudflare/kumo/components/table';
 import type { LiveSlotRow } from '@shelf/contracts';
-import { lazy, Suspense, useEffect, useState } from 'react';
+import { lazy, Suspense } from 'react';
 
 import { type DataTile, dataTileProblem } from '@shelf/core/live/data';
 
 import type { SlotState } from './slot-data.js';
 
 const Chart = lazy(() => import('./chart.js'));
-const relative = new Intl.RelativeTimeFormat(undefined, { numeric: 'auto' });
-
-export function Freshness({ createdAt }: { createdAt: string | null | undefined }) {
-  const [now, setNow] = useState(Date.now);
-  useEffect(() => {
-    const timer = setInterval(() => setNow(Date.now()), 30_000);
-    return () => clearInterval(timer);
-  }, []);
-  if (!createdAt) return null;
-  const minutes = Math.min(0, -Math.floor((now - Date.parse(createdAt)) / 60_000));
-  const age =
-    minutes <= -1440
-      ? relative.format(Math.ceil(minutes / 1440), 'day')
-      : minutes <= -60
-        ? relative.format(Math.ceil(minutes / 60), 'hour')
-        : relative.format(minutes, 'minute');
-  return (
-    <time dateTime={createdAt} title={new Date(createdAt).toLocaleString()}>
-      {age}
-    </time>
-  );
-}
 
 function cell(value: unknown): string {
   if (value === null || value === undefined) return '—';
@@ -82,7 +60,7 @@ export function TileBody({
     return <output>{problem ?? 'The tile is invalid.'}</output>;
   if (slot === undefined) return <output>Loading slot…</output>;
   if (slot.state === 'error') return <output>{slot.message}</output>;
-  if (slot.data.version === null) return <output>This slot has no data yet.</output>;
+  if (slot.data.version === null) return null;
   const { rows } = slot.data;
   switch (tile.type) {
     case 'text':

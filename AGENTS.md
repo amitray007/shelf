@@ -323,7 +323,7 @@ A live artifact has a working state and sealed revisions. Use `live read` for th
 | Export | `shelf live export --artifact art_... --format docx --output ./report.docx` |
 | Turn off browser editing | `shelf live lock --artifact art_...` |
 | Turn on browser editing | `shelf live unlock --artifact art_...` |
-| Declare or update a slot | `shelf live slots set --artifact art_... --slot revenue --schema ./schema.json --mode replace` |
+| Declare or update a slot | `shelf live slots set --artifact art_... --slot revenue --schema ./schema.json --mode replace --stale-after 2hr` |
 | Push data | `shelf live push --artifact art_... --slot revenue --file ./rows.json` |
 | Restore | `shelf live restore --artifact art_... --revision rev_... --idempotency-key restore-weekly` |
 | Read history | `shelf artifacts history --artifact art_...` |
@@ -332,10 +332,10 @@ A live artifact has a working state and sealed revisions. Use `live read` for th
 
 Types are `doc`, `slides`, `data`, `board`, and `sheet`. Boards require a tldraw license key on the
 server. Use `--slots ./slots.json` to declare slots at create time. The file contains an array of
-objects with `slotName`, `schema`, `mode` (`replace` or `append`), and optional `rowCap` and
-`retainVersions`. Use `--from` with a Markdown file for a doc or slide deck, or with a CSV or XLSX
-file for a sheet. A slot defaults to 10,000 rows and can be set to at most
-100,000 rows.
+objects with `slotName`, `schema`, `mode` (`replace` or `append`), and optional `rowCap`,
+`retainVersions`, and `staleAfter` in seconds. Use `--from` with a Markdown file for a doc or
+slide deck, or with a CSV or XLSX file for a sheet. A slot defaults to 10,000 rows and can be
+set to at most 100,000 rows.
 
 XLSX imports accept up to 10 MiB before base64 encoding. The encoded workbook and its JSON
 fields must fit within the create request limit of 13,981,016 bytes plus 1 MiB. A workbook that
@@ -412,6 +412,13 @@ A slot has a JSON Schema for each row. `slots set` also accepts `--row-cap` and
 `--idempotency-key`. Without a key, the publish journal records one against the target and input.
 Run the identical command after an interruption or retryable failure to reuse that key.
 A completed push clears the journal. A later invocation starts a new push.
+
+Use `--stale-after` to set the maximum expected gap between pushes. Pass seconds or a duration
+such as `5m`, `2hr`, or `7d`. The range is 1 minute through 90 days. Omit the flag to keep the
+current value. Pass `never` to clear it. HTTP and MCP accept integer seconds or `null` to clear
+the value. Slot reads report `updatedAt` (the version time stamped by Shelf), `staleAfter`, and
+`stale`. Working views show the age and flag missed pushes. Sealed views show the recorded
+time. With no pushed version, viewers see “No data yet.”
 
 `live checkpoint` returns the sealed revision ID, or `null` when no revision is sealed.
 History uses `items` and `nextCursor`. Live pages also carry `liveGroups` by revision ID, with

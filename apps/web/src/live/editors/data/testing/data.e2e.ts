@@ -30,12 +30,16 @@ async function expectChartFits(page: Page) {
   const svg = chart.locator('svg');
   await expect(svg).toBeVisible();
   await expect
-    .poll(() => svg.evaluate((plot) => {
-      const stage = plot.parentElement;
-      return stage !== null &&
-        Math.abs(stage.clientWidth - Number(plot.getAttribute('width'))) <= 1 &&
-        Math.abs(stage.clientHeight - Number(plot.getAttribute('height'))) <= 1;
-    }))
+    .poll(() =>
+      svg.evaluate((plot) => {
+        const stage = plot.parentElement;
+        return (
+          stage !== null &&
+          Math.abs(stage.clientWidth - Number(plot.getAttribute('width'))) <= 1 &&
+          Math.abs(stage.clientHeight - Number(plot.getAttribute('height'))) <= 1
+        );
+      }),
+    )
     .toBe(true);
   await expect(svg.locator('text').first()).toHaveAttribute('font-family', /Geist Variable/u);
 }
@@ -60,6 +64,103 @@ function revenueRows(label: string, value: unknown) {
     { label, value },
   ];
 }
+
+test('marks a missed push stale without reloading and clears it on the next push', async ({
+  page,
+  request,
+}) => {
+  const created = await request.post('/api/v1/live/artifacts', {
+    headers,
+    data: {
+      workspaceId: 'workspace-main',
+      liveType: 'data',
+      title: 'Slot freshness',
+      description: 'A dashboard with a one-minute push schedule',
+      slots: [{ ...revenue, staleAfter: 60 }],
+    },
+  });
+  expect(created.status(), await created.text()).toBe(201);
+  const { artifactId } = await created.json();
+  const live = `/api/v1/live/artifacts/${artifactId}`;
+  const edit = await request.post(`${live}/edits`, {
+    headers,
+    data: {
+      liveType: 'data',
+      idempotencyKey: 'freshness-tile',
+      operations: [
+        {
+          op: 'upsertTile',
+          tileId: 'revenue',
+          tile: {
+            type: 'kpi',
+            title: 'Latest revenue',
+            slot: 'revenue',
+            field: 'value',
+            aggregate: 'latest',
+          },
+        },
+      ],
+    },
+  });
+  expect(edit.ok(), await edit.text()).toBe(true);
+  const share = await request.post(
+    `/api/v1/workspaces/workspace-main/artifacts/${artifactId}/shares`,
+    {
+      headers: { ...headers, 'idempotency-key': `${artifactId}-freshness` },
+      data: { accessType: 'public', target: { mode: 'latest' } },
+    },
+  );
+  expect(share.ok(), await share.text()).toBe(true);
+  const { publicCode } = await share.json();
+  const push = async (value: number) => {
+    const response = await request.post(`${live}/slots/revenue/versions`, {
+      headers,
+      data: { rows: [{ label: 'January', value }], idempotencyKey: `push-${value}` },
+    });
+    expect(response.ok(), await response.text()).toBe(true);
+  };
+
+  await page.clock.install();
+  const firstPushTime = new Date(Date.now() - 45_000).toISOString();
+  await page.route(`**/shares/by-selector/${publicCode}/live/slots/revenue`, async (route) => {
+    const response = await route.fetch();
+    const result = await response.json();
+    // Keep the second push on real server time while advancing the browser clock.
+    if (result.version === 1) result.updatedAt = firstPushTime;
+    await route.fulfill({ response, json: result });
+  });
+  await page.goto(`/s/${publicCode}`);
+  const tile = page.getByRole('region', { name: 'Latest revenue' });
+  await expect(tile.getByText('No data yet')).toBeVisible();
+  const navs: string[] = [];
+  page.on('framenavigated', (frame) => {
+    if (frame === page.mainFrame()) navs.push(frame.url());
+  });
+
+  await push(43);
+  const time = tile.locator('time');
+  await expect(time).toHaveAttribute('datetime', firstPushTime);
+  await expect(time).toHaveText(/^Updated /u);
+  await tile.getByRole('button', { name: /^Updated /u }).focus();
+  const absoluteTime = await page.evaluate(
+    (iso) =>
+      new Intl.DateTimeFormat(undefined, { dateStyle: 'medium', timeStyle: 'long' }).format(
+        new Date(iso),
+      ),
+    firstPushTime,
+  );
+  await expect(page.getByText(absoluteTime, { exact: true })).toBeVisible();
+  await expect(tile.getByText('Stale', { exact: true })).toHaveCount(0);
+  await page.clock.fastForward(16_000);
+  await expect(tile.getByText('Stale', { exact: true })).toBeVisible();
+  await expect(tile.locator('.data-kpi')).toHaveText('43');
+
+  await push(72);
+  await expect(tile.locator('.data-kpi')).toHaveText('72');
+  await expect(tile.getByText('Stale', { exact: true })).toHaveCount(0);
+  await expect(time).not.toHaveAttribute('datetime', firstPushTime);
+  expect(navs).toEqual([]);
+});
 
 test('loads every chart in a busy dashboard and retries throttled reads', async ({
   page,
@@ -230,7 +331,8 @@ test('push redraws Latest, sealed pin survives eviction, invalid push keeps the 
     await page.setViewportSize({ width: 1440, height: 900 });
     await push('January', 43);
     expect((await request.get(slot)).status()).toBe(401);
-    expect(await (await request.get(`${slot}?version=1`, { headers })).json()).toMatchObject({
+    const firstVersion = await (await request.get(`${slot}?version=1`, { headers })).json();
+    expect(firstVersion).toMatchObject({
       version: 1,
       rows: revenueRows('January', 43),
     });
@@ -262,9 +364,9 @@ test('push redraws Latest, sealed pin survives eviction, invalid push keeps the 
       );
     const edited = await cli('edit', ['--type', 'data', '--ops', operations]);
     expect(JSON.parse(edited.stdout)).toMatchObject({ committedProgress: 1 });
-    await expect.poll(async () =>
-      (await page.locator('.data-chart').boundingBox())?.height ?? originalHeight
-    ).toBeLessThan(originalHeight);
+    await expect
+      .poll(async () => (await page.locator('.data-chart').boundingBox())?.height ?? originalHeight)
+      .toBeLessThan(originalHeight);
     await expectChartFits(page);
     const read = await cli('read', ['--format', 'json']);
     expect(JSON.parse(read.stdout)).toMatchObject({
@@ -272,16 +374,11 @@ test('push redraws Latest, sealed pin survives eviction, invalid push keeps the 
     });
     await addKpi(page, 'Latest revenue', 'latest');
     await addKpi(page, 'Data points', 'count');
-    const metric = (tab: Page) =>
-      tab.getByRole('region', { name: 'Latest revenue' });
+    const metric = (tab: Page) => tab.getByRole('region', { name: 'Latest revenue' });
     await expect(metric(page).locator('.data-kpi')).toHaveText('43');
     const dashboard = JSON.parse((await cli('read', ['--format', 'json'])).stdout).content;
     expect(Object.values(dashboard.layout)).toEqual(
-      expect.arrayContaining([
-        position,
-        { x: 6, y: 0, w: 3, h: 4 },
-        { x: 9, y: 0, w: 3, h: 4 },
-      ]),
+      expect.arrayContaining([position, { x: 6, y: 0, w: 3, h: 4 }, { x: 9, y: 0, w: 3, h: 4 }]),
     );
     const checkpoint = await request.post(`/api/v1/live/artifacts/${artifactId}/checkpoint`, {
       headers,
@@ -320,6 +417,12 @@ test('push redraws Latest, sealed pin survives eviction, invalid push keeps the 
     });
     await expect(chartLabel(pinned, 'January')).toBeVisible();
     await expect(metric(pinned).locator('.data-kpi')).toHaveText('43');
+    await expect(metric(pinned).locator('time')).toHaveAttribute(
+      'datetime',
+      firstVersion.updatedAt,
+    );
+    await expect(metric(pinned).locator('time')).toHaveText(/^Data from /u);
+    await expect(metric(pinned).getByText('Stale', { exact: true })).toHaveCount(0);
     await expect(push('March', 'wrong')).rejects.toMatchObject({
       code: 5,
       stderr: expect.stringContaining('INVALID_REQUEST'),
@@ -339,7 +442,9 @@ test('push redraws Latest, sealed pin survives eviction, invalid push keeps the 
     await page.screenshot({ path: join(reportDir, `${testInfo.project.name}-owner.png`) });
     await page.evaluate(axe.source);
     const { violations } = await page.evaluate(() => axe.run('.data-dashboard'));
-    expect(violations.filter(({ impact }) => impact === 'critical' || impact === 'serious')).toEqual([]);
+    expect(
+      violations.filter(({ impact }) => impact === 'critical' || impact === 'serious'),
+    ).toEqual([]);
     const latestChart = latest.locator('.data-chart');
     const initialWidth = (await latestChart.boundingBox())?.width ?? 0;
     await latest.setViewportSize({ width: 1440, height: 900 });
@@ -353,11 +458,18 @@ test('push redraws Latest, sealed pin survives eviction, invalid push keeps the 
     await expect(latest.locator('.data-grid-stack')).toBeVisible();
     await pinned.screenshot({ path: join(reportDir, `${testInfo.project.name}-pinned.png`) });
     await pinned.route(
-      (url) => url.pathname.endsWith('/content/preview') && url.searchParams.get('path') === 'content.json',
+      (url) =>
+        url.pathname.endsWith('/content/preview') &&
+        url.searchParams.get('path') === 'content.json',
       async (route) => {
         const response = await route.fetch();
         const snapshot = await response.json();
-        snapshot.tiles.broken = { type: 'table', title: 'Bad table', slot: 'revenue', columns: null };
+        snapshot.tiles.broken = {
+          type: 'table',
+          title: 'Bad table',
+          slot: 'revenue',
+          columns: null,
+        };
         snapshot.tiles.missing = null;
         await route.fulfill({ response, json: snapshot });
       },
@@ -379,15 +491,19 @@ test('push redraws Latest, sealed pin survives eviction, invalid push keeps the 
       const tab = await phone.newPage();
       await tab.goto(`${origin}/app/w/workspace-main/artifacts/${artifactId}/live`);
       await expectChartFits(tab);
-      await expect(tab.getByRole('button', { name: 'Edit Revenue by month' }).locator('..'))
-        .toHaveCSS('opacity', '1');
+      await expect(
+        tab.getByRole('button', { name: 'Edit Revenue by month' }).locator('..'),
+      ).toHaveCSS('opacity', '1');
       await tab.screenshot({ path: join(reportDir, `${testInfo.project.name}-phone.png`) });
       await tab.setViewportSize({ width: 320, height: 800 });
       await expectChartFits(tab);
       expect(
-        await tab.locator('.data-dashboard').evaluate((dashboard) =>
-          dashboard.clientWidth <= 320 && dashboard.scrollWidth === dashboard.clientWidth
-        ),
+        await tab
+          .locator('.data-dashboard')
+          .evaluate(
+            (dashboard) =>
+              dashboard.clientWidth <= 320 && dashboard.scrollWidth === dashboard.clientWidth,
+          ),
       ).toBe(true);
     } finally {
       await phone.close();

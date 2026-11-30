@@ -10084,6 +10084,19 @@
                           "type": "integer",
                           "minimum": 1,
                           "default": 50
+                        },
+                        "staleAfter": {
+                          "anyOf": [
+                            {
+                              "type": "integer",
+                              "minimum": 60,
+                              "maximum": 7776000
+                            },
+                            {
+                              "type": "null"
+                            }
+                          ],
+                          "description": "Seconds before data becomes stale. Omit to keep the current policy, or use null to clear it."
                         }
                       },
                       "additionalProperties": false
@@ -11209,17 +11222,20 @@
               "application/json": {
                 "schema": {
                   "type": "object",
-                  "required": ["slotName", "fields", "version", "createdAt", "rows"],
+                  "required": [
+                    "slotName",
+                    "version",
+                    "updatedAt",
+                    "staleAfter",
+                    "stale",
+                    "createdAt",
+                    "fields",
+                    "rows"
+                  ],
                   "properties": {
                     "slotName": {
                       "type": "string",
                       "pattern": "^[A-Za-z0-9][A-Za-z0-9_-]{0,127}$"
-                    },
-                    "fields": {
-                      "type": "array",
-                      "items": {
-                        "type": "string"
-                      }
                     },
                     "version": {
                       "anyOf": [
@@ -11231,15 +11247,49 @@
                         }
                       ]
                     },
-                    "createdAt": {
+                    "updatedAt": {
                       "anyOf": [
                         {
-                          "type": "string"
+                          "type": "string",
+                          "format": "date-time"
                         },
                         {
                           "type": "null"
                         }
                       ]
+                    },
+                    "staleAfter": {
+                      "anyOf": [
+                        {
+                          "type": "integer",
+                          "minimum": 60,
+                          "maximum": 7776000
+                        },
+                        {
+                          "type": "null"
+                        }
+                      ],
+                      "description": "Seconds before data becomes stale. Omit to keep the current policy, or use null to clear it."
+                    },
+                    "stale": {
+                      "type": "boolean"
+                    },
+                    "createdAt": {
+                      "anyOf": [
+                        {
+                          "type": "string",
+                          "format": "date-time"
+                        },
+                        {
+                          "type": "null"
+                        }
+                      ]
+                    },
+                    "fields": {
+                      "type": "array",
+                      "items": {
+                        "type": "string"
+                      }
                     },
                     "rows": {
                       "type": "array",
@@ -11466,6 +11516,19 @@
                     "type": "integer",
                     "minimum": 1,
                     "default": 50
+                  },
+                  "staleAfter": {
+                    "anyOf": [
+                      {
+                        "type": "integer",
+                        "minimum": 60,
+                        "maximum": 7776000
+                      },
+                      {
+                        "type": "null"
+                      }
+                    ],
+                    "description": "Seconds before data becomes stale. Omit to keep the current policy, or use null to clear it."
                   }
                 },
                 "additionalProperties": false
@@ -11554,6 +11617,33 @@
                           "type": "integer",
                           "minimum": 1,
                           "default": 50
+                        },
+                        "staleAfter": {
+                          "anyOf": [
+                            {
+                              "type": "integer",
+                              "minimum": 60,
+                              "maximum": 7776000
+                            },
+                            {
+                              "type": "null"
+                            }
+                          ],
+                          "description": "Seconds before data becomes stale. Omit to keep the current policy, or use null to clear it."
+                        },
+                        "updatedAt": {
+                          "anyOf": [
+                            {
+                              "type": "string",
+                              "format": "date-time"
+                            },
+                            {
+                              "type": "null"
+                            }
+                          ]
+                        },
+                        "stale": {
+                          "type": "boolean"
                         }
                       },
                       "additionalProperties": false
@@ -11779,17 +11869,20 @@
               "application/json": {
                 "schema": {
                   "type": "object",
-                  "required": ["slotName", "fields", "version", "createdAt", "rows"],
+                  "required": [
+                    "slotName",
+                    "version",
+                    "updatedAt",
+                    "staleAfter",
+                    "stale",
+                    "createdAt",
+                    "fields",
+                    "rows"
+                  ],
                   "properties": {
                     "slotName": {
                       "type": "string",
                       "pattern": "^[A-Za-z0-9][A-Za-z0-9_-]{0,127}$"
-                    },
-                    "fields": {
-                      "type": "array",
-                      "items": {
-                        "type": "string"
-                      }
                     },
                     "version": {
                       "anyOf": [
@@ -11801,15 +11894,49 @@
                         }
                       ]
                     },
-                    "createdAt": {
+                    "updatedAt": {
                       "anyOf": [
                         {
-                          "type": "string"
+                          "type": "string",
+                          "format": "date-time"
                         },
                         {
                           "type": "null"
                         }
                       ]
+                    },
+                    "staleAfter": {
+                      "anyOf": [
+                        {
+                          "type": "integer",
+                          "minimum": 60,
+                          "maximum": 7776000
+                        },
+                        {
+                          "type": "null"
+                        }
+                      ],
+                      "description": "Seconds before data becomes stale. Omit to keep the current policy, or use null to clear it."
+                    },
+                    "stale": {
+                      "type": "boolean"
+                    },
+                    "createdAt": {
+                      "anyOf": [
+                        {
+                          "type": "string",
+                          "format": "date-time"
+                        },
+                        {
+                          "type": "null"
+                        }
+                      ]
+                    },
+                    "fields": {
+                      "type": "array",
+                      "items": {
+                        "type": "string"
+                      }
                     },
                     "rows": {
                       "type": "array",
@@ -12041,17 +12168,20 @@
               "application/json": {
                 "schema": {
                   "type": "object",
-                  "required": ["slotName", "fields", "version", "createdAt", "rows"],
+                  "required": [
+                    "slotName",
+                    "version",
+                    "updatedAt",
+                    "staleAfter",
+                    "stale",
+                    "createdAt",
+                    "fields",
+                    "rows"
+                  ],
                   "properties": {
                     "slotName": {
                       "type": "string",
                       "pattern": "^[A-Za-z0-9][A-Za-z0-9_-]{0,127}$"
-                    },
-                    "fields": {
-                      "type": "array",
-                      "items": {
-                        "type": "string"
-                      }
                     },
                     "version": {
                       "anyOf": [
@@ -12063,15 +12193,49 @@
                         }
                       ]
                     },
-                    "createdAt": {
+                    "updatedAt": {
                       "anyOf": [
                         {
-                          "type": "string"
+                          "type": "string",
+                          "format": "date-time"
                         },
                         {
                           "type": "null"
                         }
                       ]
+                    },
+                    "staleAfter": {
+                      "anyOf": [
+                        {
+                          "type": "integer",
+                          "minimum": 60,
+                          "maximum": 7776000
+                        },
+                        {
+                          "type": "null"
+                        }
+                      ],
+                      "description": "Seconds before data becomes stale. Omit to keep the current policy, or use null to clear it."
+                    },
+                    "stale": {
+                      "type": "boolean"
+                    },
+                    "createdAt": {
+                      "anyOf": [
+                        {
+                          "type": "string",
+                          "format": "date-time"
+                        },
+                        {
+                          "type": "null"
+                        }
+                      ]
+                    },
+                    "fields": {
+                      "type": "array",
+                      "items": {
+                        "type": "string"
+                      }
                     },
                     "rows": {
                       "type": "array",
@@ -13206,6 +13370,33 @@
                       "maximum": 9007199254740991
                     },
                     "replayed": {
+                      "type": "boolean"
+                    },
+                    "updatedAt": {
+                      "anyOf": [
+                        {
+                          "type": "string",
+                          "format": "date-time"
+                        },
+                        {
+                          "type": "null"
+                        }
+                      ]
+                    },
+                    "staleAfter": {
+                      "anyOf": [
+                        {
+                          "type": "integer",
+                          "minimum": 60,
+                          "maximum": 7776000
+                        },
+                        {
+                          "type": "null"
+                        }
+                      ],
+                      "description": "Seconds before data becomes stale. Omit to keep the current policy, or use null to clear it."
+                    },
+                    "stale": {
                       "type": "boolean"
                     }
                   },

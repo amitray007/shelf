@@ -1,5 +1,6 @@
 /* oxlint-disable shadcn/no-unknown-classes -- Virtualized grid styles are in sheet.css. */
 /* oxlint-disable jsx-a11y/prefer-tag-over-role -- Only the visible cells exist in the virtual grid. */
+import type { LiveSealedSlotEntry, LiveSlotStatus } from '@shelf/contracts';
 import { Button } from '@cloudflare/kumo/components/button';
 import { DropdownMenu } from '@cloudflare/kumo/components/dropdown';
 import { Tooltip, TooltipProvider } from '@cloudflare/kumo/components/tooltip';
@@ -38,8 +39,14 @@ import type {
   LiveSyncState,
   LiveSyncSource,
 } from '../../editor-module.js';
+import { SlotFreshness, type SlotFreshnessData } from '../../slot-freshness.js';
 import './sheet.css';
-import { fetchLiveRead, readSealedSlotRows, useSealedSlotSource } from '../data/slot-data.js';
+import {
+  fetchLiveRead,
+  readSealedSlotRows,
+  sealedSlotFreshness,
+  useSealedSlotSource,
+} from '../data/slot-data.js';
 
 interface Position {
   row: number;
@@ -52,7 +59,12 @@ const rowHeader = 56;
 const columnWidth = 112;
 const clampWidth = (width: number) => Math.max(64, Math.min(600, width));
 const noBindingInputs: [string, SheetInput][] = [];
-const emptyBindingProjection = { cells: noBindingInputs, error: '' };
+interface BindingProjection {
+  cells: [string, SheetInput][];
+  slots?: LiveSlotStatus[];
+  error: string;
+}
+const emptyBindingProjection: BindingProjection = { cells: noBindingInputs, error: '' };
 
 function cellKey(rows: string[], columns: string[], { row, column }: Position) {
   return sheetCellId(rows[row] ?? '', columns[column] ?? '');
@@ -125,8 +137,8 @@ function useBindingInputs(
               setData({ cells: noBindingInputs, error: error.message });
             return;
           }
-          const result = (await response.json()) as { cells: [string, SheetInput][] };
-          if (!signal.aborted) setData({ cells: result.cells, error: '' });
+          const result = (await response.json()) as Omit<BindingProjection, 'error'>;
+          if (!signal.aborted) setData({ ...result, error: '' });
         });
       } catch {
         // A reconnect or slot update will refresh the projection.
@@ -234,8 +246,34 @@ function projectGrid(model: ReturnType<typeof sheetModel>) {
     offsets: columnOffsets(columns, model.widths),
     bound: boundCells(model),
     bindingKey: JSON.stringify([...model.bindings]),
+    slotNames: [...new Set([...model.bindings.values()].map(({ slot }) => slot))],
     inputs: sheetInputs(rows, columns, model.cells, model.inserted),
   };
+}
+
+function SheetSlotFreshness({
+  names,
+  slots,
+  sealed,
+}: {
+  names: readonly string[];
+  slots: readonly ({ slotName: string } & SlotFreshnessData)[];
+  sealed: boolean;
+}) {
+  const byName = new Map(slots.map((slot) => [slot.slotName, slot]));
+  return (
+    <ul aria-label="Bound data slots" className="sheet-slot-freshness">
+      {names.map((name) => (
+        <li key={name}>
+          <span>{name}</span>
+          <SlotFreshness
+            data={byName.get(name) ?? sealedSlotFreshness(undefined)}
+            sealed={sealed}
+          />
+        </li>
+      ))}
+    </ul>
+  );
 }
 
 function Grid({
@@ -245,6 +283,7 @@ function Grid({
   editable,
   provider,
   sync,
+  sealedSlots,
 }: {
   artifactId: string;
   projection: ReturnType<typeof projectGrid>;
@@ -252,6 +291,7 @@ function Grid({
   editable: boolean;
   provider?: HocuspocusProvider;
   sync?: LiveSyncSource | undefined;
+  sealedSlots?: ({ slotName: string } & SlotFreshnessData)[] | undefined;
 }) {
   const model = document === undefined ? undefined : sheetModel(document);
   const [presence, setPresence] = useState(() =>
@@ -315,12 +355,12 @@ function Grid({
       ),
     [columns, projection.inputs, rows],
   );
-  const { cells: boundInputs, error: bindingError } = useBindingInputs(
-    artifactId,
-    sync,
-    projection.bindingKey,
-    provider,
-  );
+  const {
+    cells: boundInputs,
+    error: bindingError,
+    slots,
+  } = useBindingInputs(artifactId, sync, projection.bindingKey, provider);
+  const freshness = sealedSlots ?? slots;
   const inputs = useMemo(
     () => [
       ...projection.inputs,
@@ -563,6 +603,13 @@ function Grid({
         />
         {bound.has(activeId) && <span>Slot {bound.get(activeId)}</span>}
       </div>
+      {freshness && projection.slotNames.length > 0 && (
+        <SheetSlotFreshness
+          names={projection.slotNames}
+          slots={freshness}
+          sealed={sealedSlots !== undefined}
+        />
+      )}
       {(issue || bindingError || computed.error) && (
         <p role="alert">{issue || bindingError || computed.error}</p>
       )}
@@ -776,12 +823,13 @@ interface SheetSnapshot {
   bindings: [string, SheetBinding][];
   cells: EngineCell[];
   bindingValues?: 'slots';
+  slots?: LiveSealedSlotEntry[];
 }
 
 function useSealedSheetInputs(
   snapshot: SheetSnapshot,
   source: LiveEditorProps['sealedSource'],
-): { cells: EngineCell[]; error?: string } | undefined {
+): { cells: EngineCell[]; slots: readonly LiveSealedSlotEntry[]; error?: string } | undefined {
   const { rows, columns, bindings, cells, bindingValues } = snapshot;
   const slotSource = useSealedSlotSource(
     bindingValues === 'slots' && bindings.length ? source : undefined,
@@ -824,8 +872,11 @@ function useSealedSheetInputs(
       });
     return () => controller.abort();
   }, [paths, rows, columns, bindings, cells]);
-  if (bindingValues !== 'slots' || bindings.length === 0) return { cells };
-  return result?.paths === paths && result?.bindings === bindings ? result : undefined;
+  if (bindingValues !== 'slots' || bindings.length === 0)
+    return { cells, slots: snapshot.slots ?? [] };
+  if (result?.paths !== paths || result?.bindings !== bindings || slotSource === undefined)
+    return undefined;
+  return { ...result, slots: slotSource.slots };
 }
 
 function SealedSheet({
@@ -854,6 +905,7 @@ function SealedSheet({
         ),
       ),
       bindingKey: '[]',
+      slotNames: [...new Set(bindings.map(([, { slot }]) => slot))],
       inputs: cells,
     }),
     [rows, columns, widths, bindings, cells],
@@ -864,7 +916,15 @@ function SealedSheet({
   return (
     <>
       {result?.error && <p role="alert">{result.error}</p>}
-      <Grid artifactId={artifactId} projection={projection} editable={false} />
+      <Grid
+        artifactId={artifactId}
+        projection={projection}
+        editable={false}
+        sealedSlots={result?.slots.map((slot) => ({
+          slotName: slot.slotName,
+          ...sealedSlotFreshness(slot),
+        }))}
+      />
     </>
   );
 }

@@ -86,6 +86,7 @@ suite('live artifact HTTP routes with PostgreSQL', () => {
   let sheetsApp: FastifyInstance;
   let created = false;
   let markdown = '';
+  let readClock: Date | undefined;
 
   beforeAll(async () => {
     await admin.query(`create database ${name}`);
@@ -135,6 +136,7 @@ suite('live artifact HTTP routes with PostgreSQL', () => {
       return createShelfApp({
         stagingRoot,
         revisionRepository,
+        shareClock: () => readClock ?? new Date(),
         authenticator: {
           async authenticate(request) {
             const role = request.headers.authorization;
@@ -274,6 +276,99 @@ suite('live artifact HTTP routes with PostgreSQL', () => {
         error: { code: 'AUTHENTICATION_REQUIRED' },
       });
       expect((await malformed(url, 'editor')).statusCode).toBe(400);
+    }
+  });
+
+  it('serves the committed timestamp and revalidates freshness as time and data change', async () => {
+    const artifactId = await create({
+      slots: [{ slotName: 'revenue', ...declaration, staleAfter: 60 }],
+    });
+    const url = `${createPath}/${artifactId}/slots/revenue`;
+    const read = (tag?: string) =>
+      app.inject({
+        method: 'GET',
+        url,
+        headers: { ...headers('viewer'), ...(tag === undefined ? {} : { 'if-none-match': tag }) },
+      });
+    const push = (idempotencyKey: string, count: number) =>
+      app.inject({
+        method: 'POST',
+        url: `${url}/versions`,
+        headers: headers('feeder'),
+        payload: { idempotencyKey, rows: [{ count }] },
+      });
+    const set = (staleAfter?: number | null) =>
+      app.inject({
+        method: 'PUT',
+        url,
+        headers: headers('editor'),
+        payload: { ...declaration, ...(staleAfter === undefined ? {} : { staleAfter }) },
+      });
+    expect((await read()).json()).toMatchObject({
+      version: null,
+      updatedAt: null,
+      staleAfter: 60,
+      stale: false,
+    });
+    expect((await set(59)).statusCode).toBe(400);
+    expect((await set(7_776_001)).statusCode).toBe(400);
+    const first = await push('first', 1);
+    expect(first.statusCode).toBe(200);
+    const { updatedAt } = first.json<{ updatedAt: string }>();
+    expect((await read()).json()).toMatchObject({
+      version: 1,
+      updatedAt,
+      staleAfter: 60,
+      stale: false,
+    });
+
+    // Age the fixture so the real database clock can stamp a fresh second push.
+    const oldTime = new Date(Date.parse(updatedAt) - 120_000);
+    const fixture = new Pool({ connectionString: target.href });
+    try {
+      await fixture.query(
+        `update shelf_live_slot_versions set created_at = $1
+         where artifact_id = $2 and slot_name = 'revenue' and version = 1`,
+        [oldTime, artifactId],
+      );
+    } finally {
+      await fixture.end();
+    }
+    try {
+      readClock = new Date(oldTime.getTime() + 60_000);
+      const boundary = await read();
+      expect(boundary.json()).toMatchObject({ updatedAt: oldTime.toISOString(), stale: false });
+      const tag = boundary.headers.etag as string;
+      expect((await read(tag)).statusCode).toBe(304);
+      readClock = new Date(readClock.getTime() + 1);
+      const expired = await read(tag);
+      expect(expired.statusCode).toBe(200);
+      expect(expired.json()).toMatchObject({ updatedAt: oldTime.toISOString(), stale: true });
+      expect((await set()).json()).toMatchObject({ slot: { staleAfter: 60, stale: true } });
+      expect((await set(180)).json()).toMatchObject({ slot: { staleAfter: 180, stale: false } });
+      expect((await set(60)).json()).toMatchObject({ slot: { staleAfter: 60, stale: true } });
+
+      const second = await push('second', 2);
+      expect(second.statusCode).toBe(200);
+      const newTime = second.json<{ updatedAt: string }>().updatedAt;
+      expect(Date.parse(newTime)).toBeGreaterThan(readClock.getTime());
+      readClock = new Date(newTime);
+      expect((await read()).json()).toMatchObject({ version: 2, updatedAt: newTime, stale: false });
+      expect((await push('first', 1)).json()).toMatchObject({
+        version: 1,
+        replayed: true,
+        updatedAt: oldTime.toISOString(),
+        stale: true,
+      });
+      expect((await set(null)).json()).toMatchObject({ slot: { staleAfter: null, stale: false } });
+      expect((await read()).json()).toMatchObject({
+        version: 2,
+        updatedAt: newTime,
+        staleAfter: null,
+        stale: false,
+      });
+    } finally {
+      readClock = undefined;
     }
   });
 
