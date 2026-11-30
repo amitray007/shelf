@@ -12,7 +12,7 @@ import {
   type DataTile,
   validDataPosition,
 } from '@shelf/core/live/data';
-import { useEffect, useEffectEvent, useState } from 'react';
+import { useEffect, useEffectEvent, useRef, useState } from 'react';
 import { createRoot } from 'react-dom/client';
 import GridLayout, { type Layout, noCompactor, useContainerWidth } from 'react-grid-layout';
 import { Doc } from 'yjs';
@@ -26,6 +26,8 @@ import type {
   SealedDataSource,
 } from '../../editor-module.js';
 import { editor as placeholder } from '../../placeholder-editor.js';
+import { useViewScroll } from '../../view-scroll.js';
+import { editorViewKey } from '../../view-state.js';
 import { SlotFreshness } from '../../slot-freshness.js';
 import { type DataSlotSource, useSealedSlotSource, useSlots } from './slot-data.js';
 import { TileForm } from './tile-form.js';
@@ -34,6 +36,7 @@ import 'react-grid-layout/css/styles.css';
 import './editor.css';
 
 interface DashboardProps {
+  viewKey: string;
   artifactId: string;
   source: DataSlotSource;
   document: Doc;
@@ -59,7 +62,9 @@ function nextPosition(
   return next;
 }
 
-function Dashboard({ artifactId, source, document, provider, editable }: DashboardProps) {
+function Dashboard({ artifactId, source, document, provider, editable, viewKey }: DashboardProps) {
+  const body = useRef<HTMLDivElement>(null);
+  useViewScroll(body, viewKey);
   const { tiles, layout } = dataMaps(document);
   const [, render] = useState(0);
   const [editing, setEditing] = useState<{ id: string; slot: string }>();
@@ -175,7 +180,7 @@ function Dashboard({ artifactId, source, document, provider, editable }: Dashboa
       );
     });
   return (
-    <div className="data-dashboard">
+    <div className="data-dashboard" ref={body}>
       {editable && (
         <div className="data-toolbar">
           <Button
@@ -236,7 +241,8 @@ function Dashboard({ artifactId, source, document, provider, editable }: Dashboa
   );
 }
 
-function ConnectedData({ artifactId, permission, sync, onSync }: LiveEditorProps) {
+function ConnectedData(props: LiveEditorProps) {
+  const { artifactId, permission, sync, onSync } = props;
   const [provider, setProvider] = useState<HocuspocusProvider | null>(null);
   const [state, setState] = useState<LiveSyncState>();
   const notify = useEffectEvent((next: LiveSyncState) => onSync?.(next));
@@ -277,6 +283,7 @@ function ConnectedData({ artifactId, permission, sync, onSync }: LiveEditorProps
   return (
     <Dashboard
       key={provider.document.clientID}
+      viewKey={editorViewKey(props)}
       artifactId={artifactId}
       document={provider.document}
       source={sync}
@@ -289,9 +296,11 @@ function ConnectedData({ artifactId, permission, sync, onSync }: LiveEditorProps
 export function PinnedDataDashboard({
   artifactId,
   source,
+  viewKey,
 }: {
   artifactId: string;
   source: SealedDataSource;
+  viewKey: string;
 }) {
   const [state, setState] = useState<{
     path: string;
@@ -337,6 +346,7 @@ export function PinnedDataDashboard({
   return (
     <Dashboard
       key={path}
+      viewKey={viewKey}
       artifactId={artifactId}
       document={state.document}
       source={slotSource}
@@ -357,7 +367,11 @@ export const editor: LiveEditorModule = {
         next.sealedSource === undefined ? (
           <ConnectedData {...next} />
         ) : (
-          <PinnedDataDashboard artifactId={next.artifactId} source={next.sealedSource} />
+          <PinnedDataDashboard
+            artifactId={next.artifactId}
+            source={next.sealedSource}
+            viewKey={editorViewKey(next)}
+          />
         ),
       );
     update(props);

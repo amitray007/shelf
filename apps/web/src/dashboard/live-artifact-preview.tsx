@@ -2,6 +2,7 @@ import { lazy, Suspense } from 'react';
 
 import { liveEditors } from '../live/editor-host.js';
 import type { LiveType } from '../live/editor-module.js';
+import { liveViewKey } from '../live/view-state.js';
 import { folderEntryDownloadUrl } from './api.js';
 import { useSealedJson } from './sealed-json.js';
 
@@ -48,6 +49,7 @@ function DocumentPreview({
       presence={[]}
       snapshot={snapshot}
       sealedSource={source}
+      viewContext={`sealed:${revisionId}`}
     />
   );
 }
@@ -68,6 +70,7 @@ export function LiveArtifactPreview({
         {liveType === 'data' ? (
           <DataPreview
             artifactId={artifactId}
+            viewKey={liveViewKey(artifactId, liveType, `sealed:${revisionId}`)}
             source={{
               kind: 'sealed',
               entryUrl: (path) => folderEntryDownloadUrl(revisionId, path),

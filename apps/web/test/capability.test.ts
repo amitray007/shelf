@@ -50,6 +50,27 @@ describe('share capability capture', () => {
     expect(JSON.stringify(replaceState.mock.calls)).not.toContain(SECRET);
   });
 
+  it('scrubs the capability from a slide link and keeps the slide on reload', () => {
+    const storage = memoryStorage();
+    const replaceState = vi.fn();
+    const pathname = `/s/${SHARE_ID}`;
+    const capture = (hash: string) =>
+      captureShareCapability({
+        shareId: SHARE_ID,
+        location: { hash, pathname, search: '?sealed=1' },
+        history: { state: null, replaceState },
+        sessionStorage: storage,
+      });
+    expect(capture(`#${SECRET}&slide=roadmap`)).toBe(SECRET);
+    expect(replaceState).toHaveBeenCalledExactlyOnceWith(
+      null,
+      '',
+      `${pathname}?sealed=1#slide=roadmap`,
+    );
+    expect(capture('#slide=roadmap')).toBe(SECRET);
+    expect(replaceState).toHaveBeenCalledTimes(1);
+  });
+
   it('recovers the secret on a tab reload without putting it back in the URL', () => {
     const storage = memoryStorage();
     storage.setItem(capabilityStorageKey(SHARE_ID), SECRET);

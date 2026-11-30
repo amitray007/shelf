@@ -10,6 +10,7 @@ import {
   useEffectEvent,
   useLayoutEffect,
   useMemo,
+  useRef,
   useState,
 } from 'react';
 import { createRoot } from 'react-dom/client';
@@ -18,6 +19,8 @@ import { editorTypography, readShelfDesignTokens } from '../../../design/tokens.
 import { editor as placeholder } from '../../placeholder-editor.js';
 import { connectLiveYjs } from '../../connection/yjs.js';
 import type { LiveEditorModule, LiveEditorProps, LiveSyncState } from '../../editor-module.js';
+import { useViewScroll } from '../../view-scroll.js';
+import { editorViewKey } from '../../view-state.js';
 import { useSealedSlotSource } from '../data/slot-data.js';
 import { SlideChartExtension, SlideSlots, useSlideSlots } from '../slides/chart.js';
 import { liveImageExtension } from './images.js';
@@ -31,7 +34,9 @@ function DocSurface({
   author,
   artifactId,
   source,
+  viewKey,
 }: {
+  viewKey: string;
   artifactId: string;
   source: LiveEditorProps['sync'];
   provider: HocuspocusProvider;
@@ -86,6 +91,8 @@ function DocSurface({
     }
   }, [author, editable, editor]);
 
+  const body = useRef<HTMLDivElement>(null);
+  useViewScroll(body, viewKey, editor !== null);
   const document = useEditorState({
     editor,
     equalityFn: Object.is,
@@ -101,6 +108,7 @@ function DocSurface({
       <SlideSlots.Provider value={slots}>
         <EditorContent
           editor={editor}
+          ref={body}
           className="doc-body"
           style={
             {
@@ -114,7 +122,8 @@ function DocSurface({
   );
 }
 
-function ConnectedDoc({ artifactId, permission, sync, onSync }: LiveEditorProps) {
+function ConnectedDoc(props: LiveEditorProps) {
+  const { artifactId, permission, sync, onSync } = props;
   const [room, setRoom] = useState<{ provider: HocuspocusProvider; author: boolean }>();
   const [restored, setRestored] = useState(false);
   const [state, setState] = useState<LiveSyncState>();
@@ -165,6 +174,7 @@ function ConnectedDoc({ artifactId, permission, sync, onSync }: LiveEditorProps)
       <DocSurface
         key={room.provider.document.clientID}
         provider={room.provider}
+        viewKey={editorViewKey(props)}
         artifactId={artifactId}
         source={sync}
         author={room.author}
@@ -178,9 +188,11 @@ function SealedDoc({
   snapshot,
   artifactId,
   sealedSource,
+  viewKey,
 }: Required<Pick<LiveEditorProps, 'snapshot'>> & {
   artifactId: string;
   sealedSource: LiveEditorProps['sealedSource'];
+  viewKey: string;
 }) {
   const source = useSealedSlotSource(sealedSource);
   const names = useMemo(
@@ -204,9 +216,11 @@ function SealedDoc({
     },
     [snapshot],
   );
+  const body = useRef<HTMLDivElement>(null);
+  useViewScroll(body, viewKey, editor !== null);
   return (
     <SlideSlots.Provider value={slots}>
-      <EditorContent editor={editor} className="doc-body" />
+      <EditorContent editor={editor} ref={body} className="doc-body" />
     </SlideSlots.Provider>
   );
 }
@@ -225,6 +239,7 @@ export const editor: LiveEditorModule = {
         ) : (
           <SealedDoc
             artifactId={next.artifactId}
+            viewKey={editorViewKey(next)}
             snapshot={next.snapshot}
             sealedSource={next.sealedSource}
           />

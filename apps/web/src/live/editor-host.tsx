@@ -7,6 +7,8 @@ import type {
   MountedLiveEditor,
 } from './editor-module.js';
 
+import { editorViewKey } from './view-state.js';
+
 const editorLoaders = {
   doc: () => import('./editors/slides/entry.js').then(({ docEditor }) => ({ editor: docEditor })),
   sheet: () => import('./editors/sheet/editor.js'),
@@ -53,7 +55,7 @@ function lazyEditor(load: () => Promise<{ editor: LiveEditorModule }>) {
     const { editor } = await load();
     return {
       default: (props: LiveEditorProps) => (
-        <EditorHost editor={editor} key={props.artifactId} props={props} />
+        <EditorHost editor={editor} key={editorViewKey(props)} props={props} />
       ),
     };
   });

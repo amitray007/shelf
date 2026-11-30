@@ -84,8 +84,12 @@ const lostEdits = (page) =>
   page.getByText('Connection lost before some edits were confirmed.', { exact: false });
 
 function watchBoardPushes(page) {
-  const state = { documentClock: -1 };
+  const state = { documentClock: -1, outgoing: [] };
   page.on('websocket', (socket) => {
+    socket.on('framesent', ({ payload }) => {
+      if (typeof payload === 'string' && payload.startsWith('{'))
+        state.outgoing.push(JSON.parse(payload));
+    });
     socket.on('framereceived', ({ payload }) => {
       if (typeof payload !== 'string' || !payload.startsWith('{')) return;
       const frame = JSON.parse(payload);
@@ -519,6 +523,48 @@ describeBrowser(skipReason ?? 'Live board canvas on PostgreSQL', () => {
           .map(({ id }) => id)
           .sort();
         expect(await shapeIds(second)).toEqual(durableShapes);
+
+        const camera = (page) =>
+          page.locator('.tl-html-layer.tl-shapes').evaluate((layer) => layer.style.transform);
+        const baseline = await owner(chrome, 'owner');
+        const startingCamera = await camera(baseline.page);
+        await baseline.page.keyboard.press('Minus');
+        await browserExpect(baseline.page.getByTestId('minimap.zoom-menu-button')).toContainText(
+          '50%',
+        );
+        await browserExpect
+          .poll(async () => (await camera(baseline.page)).split(' ')[0])
+          .toBe('scale(0.5)');
+        const savedCamera = await camera(baseline.page);
+        expect(savedCamera).not.toBe(startingCamera);
+        await baseline.page.reload();
+        await browserExpect(baseline.page.getByTestId('minimap.zoom-menu-button')).toContainText(
+          '50%',
+        );
+        expect(await camera(baseline.page)).toBe(savedCamera);
+
+        // A fresh connection still has its ordinary handshake and initial presence.
+        // The restored camera must not change that presence or add a push.
+        const control = await owner(chrome, 'owner');
+        await browserExpect
+          .poll(() => control.pushes.outgoing.filter((frame) => frame.type === 'push').length)
+          .toBeGreaterThan(0);
+        const outgoing = (frames) =>
+          frames
+            .slice(frames.findLastIndex((frame) => frame.type === 'connect'))
+            .filter((frame) => frame.type === 'push')
+            .map((frame) => ({ diff: frame.diff, presence: frame.presence }));
+        await browserExpect
+          .poll(() => outgoing(baseline.pushes.outgoing).length)
+          .toBe(outgoing(control.pushes.outgoing).length);
+        for (const { diff, presence: update } of outgoing(baseline.pushes.outgoing)) {
+          expect(diff).toBeUndefined();
+          expect(update?.[1]?.camera).toBeNull();
+        }
+        expect(await camera(control.page)).toBe(startingCamera);
+        expect((await repositories.readState(artifactId)).state.committedSequence).toBe(
+          committed.state.committedSequence,
+        );
       } finally {
         finishBrokenCommit.resolve();
         reconnectSecond.resolve();

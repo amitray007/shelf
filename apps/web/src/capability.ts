@@ -1,5 +1,7 @@
 import type { ProtectedSessionAuthority } from '@shelf/contracts';
 
+import { slideIdFromHash } from './live/slide-fragment.js';
+
 const SHARE_ID_PATTERN = /^shr_[A-Za-z0-9_-]{22}$/;
 const PUBLIC_CODE_PATTERN = /^[A-Za-z0-9_-]{12}$/;
 const CAPABILITY_PATTERN = /^[A-Za-z0-9_-]{32,128}$/;
@@ -139,25 +141,35 @@ export function captureShareCapability(input: CaptureShareCapabilityInput): stri
     ? input.location.hash.slice(1)
     : input.location.hash;
 
-  if (input.location.hash.length > 0) {
+  const [candidate = '', suffix, ...extra] = fragment.split('&');
+  const slide = suffix === undefined ? undefined : slideIdFromHash(`#${suffix}`);
+  if (input.location.hash.length > 0 && slideIdFromHash(input.location.hash) === undefined) {
     input.history.replaceState(
       input.history.state,
       '',
-      `${input.location.pathname}${input.location.search}`,
+      `${input.location.pathname}${input.location.search}${
+        isShareCapability(candidate) && slide !== undefined && extra.length === 0
+          ? `#slide=${slide}`
+          : ''
+      }`,
     );
 
-    if (!isShareCapability(fragment)) {
+    if (
+      !isShareCapability(candidate) ||
+      (suffix !== undefined && slide === undefined) ||
+      extra.length > 0
+    ) {
       // A malformed link never persists, but it does not erase this browser's existing access.
       forgetShareCapability(input.shareId, input.sessionStorage);
       return null;
     }
 
     try {
-      input.sessionStorage.setItem(capabilityStorageKey(input.shareId), fragment);
+      input.sessionStorage.setItem(capabilityStorageKey(input.shareId), candidate);
     } catch {
       // The current navigation can continue even when storage is unavailable.
     }
-    return fragment;
+    return candidate;
   }
 
   try {

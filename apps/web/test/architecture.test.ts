@@ -8,8 +8,11 @@ async function sourceText(directory: string, excluded = new Set<string>()): Prom
     entries.map(async (entry) => {
       const entryPath = path.join(directory, entry.name);
       if (excluded.has(entryPath)) return '';
+      // Test-only sources never ship in the viewer bundle.
+      if (entry.isDirectory() && entry.name === 'testing') return '';
       if (entry.isDirectory()) return sourceText(entryPath, excluded);
       if (!/\.(css|ts|tsx)$/.test(entry.name)) return '';
+      if (/\.(test|e2e|check)\.tsx?$/.test(entry.name)) return '';
       return readFile(entryPath, 'utf8');
     }),
   );
@@ -46,7 +49,14 @@ describe('anonymous viewer architecture', () => {
     const sourceRoot = path.resolve(import.meta.dirname, '../src');
     const persistencePath = path.join(sourceRoot, 'components/review/persistence.ts');
     const capabilityPath = path.join(sourceRoot, 'capability.ts');
-    const source = await sourceText(sourceRoot, new Set([persistencePath, capabilityPath]));
+    // Per-viewer zoom, scroll, and slide state. Keys hold artifact and share IDs, never a capability.
+    const viewStatePath = path.join(sourceRoot, 'live/view-state.ts');
+    const viewState = await readFile(viewStatePath, 'utf8');
+    expect(viewState).not.toMatch(/capability|secret|fragment|location\.hash|token/iu);
+    const source = await sourceText(
+      sourceRoot,
+      new Set([persistencePath, capabilityPath, viewStatePath]),
+    );
     const withoutLiveModels = source.replaceAll(
       /'@shelf\/core\/live\/(?:doc|data|slides|sheets(?:\/engine)?)'/gu,
       '',

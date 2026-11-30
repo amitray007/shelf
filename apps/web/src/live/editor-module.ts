@@ -1,3 +1,5 @@
+import type { LiveViewContext } from './view-state.js';
+
 export type LiveType = 'doc' | 'sheet' | 'slides' | 'data' | 'board';
 
 export type LivePermission = 'edit' | 'read-only';
@@ -42,6 +44,7 @@ export interface LiveEditorProps {
   readonly snapshot?: Readonly<Record<string, unknown>>;
   readonly boardLicenseKey?: string;
   readonly onSync?: (state: LiveSyncState) => void;
+  readonly viewContext?: LiveViewContext;
   readonly artifactId: string;
   readonly liveType: LiveType;
   readonly connection: LiveConnection;

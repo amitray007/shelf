@@ -5,6 +5,8 @@ import { LiveViewer } from './live-viewer.js';
 
 export function LiveShareView({ payload }: { payload: PublicLivePayload }) {
   const { resolution, authority, liveType, sealed, snapshot } = payload;
+  const selector = authority.accessType === 'protected' ? authority.shareId : authority.publicCode;
+  const view = sealed ? (`sealed:${resolution.revision.revisionId}` as const) : 'working';
   const exportPath =
     authority.accessType === 'protected'
       ? `/api/v1/public/shares/${encodeURIComponent(authority.shareId)}`
@@ -31,7 +33,8 @@ export function LiveShareView({ payload }: { payload: PublicLivePayload }) {
   );
   return (
     <LiveViewer
-      key={sealed ? resolution.revision.revisionId : resolution.shareId}
+      key={`${selector}:${view}`}
+      viewContext={`share:${authority.accessType}:${selector}:${view}`}
       artifactId={resolution.artifact.artifactId}
       liveType={liveType}
       title={resolution.revision.title ?? resolution.artifact.name}

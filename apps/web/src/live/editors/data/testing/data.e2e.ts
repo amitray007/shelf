@@ -162,7 +162,7 @@ test('marks a missed push stale without reloading and clears it on the next push
   expect(navs).toEqual([]);
 });
 
-test('loads every chart in a busy dashboard and retries throttled reads', async ({
+test('loads a busy dashboard, retries throttled reads, and restores its scroll', async ({
   page,
   request,
 }) => {
@@ -252,6 +252,22 @@ test('loads every chart in a busy dashboard and retries throttled reads', async 
   }
   expect(retriedAfter).toBeGreaterThanOrEqual(1_000);
   expect(peak).toBeLessThanOrEqual(4);
+  await page.unrouteAll({ behavior: 'wait' });
+
+  const stage = page.getByRole('region', { name: 'Artifact content' });
+  await stage.evaluate((element) => {
+    element.scrollTop = 350;
+  });
+  await expect.poll(() => stage.evaluate((element) => element.scrollTop)).toBe(350);
+  await expect
+    .poll(() =>
+      stage.evaluate(() =>
+        Object.keys(localStorage).some((key) => key.includes(':data:share:public:')),
+      ),
+    )
+    .toBe(true);
+  await page.reload();
+  await expect.poll(() => stage.evaluate((element) => element.scrollTop)).toBe(350);
 });
 
 test('push redraws Latest, sealed pin survives eviction, invalid push keeps the last good data', async ({

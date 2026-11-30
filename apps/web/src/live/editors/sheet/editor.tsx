@@ -26,6 +26,7 @@ import {
   useEffectEvent,
   type CSSProperties,
   useEffect,
+  useLayoutEffect,
   useMemo,
   useRef,
   useState,
@@ -40,6 +41,13 @@ import type {
   LiveSyncSource,
 } from '../../editor-module.js';
 import { SlotFreshness, type SlotFreshnessData } from '../../slot-freshness.js';
+import {
+  editorViewKey,
+  readViewState,
+  scrollPosition,
+  type ScrollPosition,
+  viewStateWriter,
+} from '../../view-state.js';
 import './sheet.css';
 import {
   fetchLiveRead,
@@ -68,6 +76,30 @@ const emptyBindingProjection: BindingProjection = { cells: noBindingInputs, erro
 
 function cellKey(rows: string[], columns: string[], { row, column }: Position) {
   return sheetCellId(rows[row] ?? '', columns[column] ?? '');
+}
+
+interface SheetView extends ScrollPosition {
+  rowId: string | undefined;
+  columnId: string | undefined;
+}
+
+function readSheetView(key: string, rows: string[], columns: string[]) {
+  const state = readViewState(key);
+  if (
+    state === null ||
+    typeof state !== 'object' ||
+    !('rowId' in state) ||
+    typeof state.rowId !== 'string' ||
+    !('columnId' in state) ||
+    typeof state.columnId !== 'string'
+  )
+    return undefined;
+  const row = rows.indexOf(state.rowId);
+  const column = columns.indexOf(state.columnId);
+  const scroll = scrollPosition(state);
+  if (row !== -1 && column !== -1 && scroll !== undefined)
+    return { active: { row, column }, scroll };
+  return undefined;
 }
 
 function useValues(inputs: EngineCell[]) {
@@ -278,6 +310,7 @@ function SheetSlotFreshness({
 
 function Grid({
   artifactId,
+  viewKey,
   projection,
   document,
   editable,
@@ -286,6 +319,7 @@ function Grid({
   sealedSlots,
 }: {
   artifactId: string;
+  viewKey: string;
   projection: ReturnType<typeof projectGrid>;
   document?: Y.Doc;
   editable: boolean;
@@ -297,8 +331,12 @@ function Grid({
   const [presence, setPresence] = useState(() =>
     provider ? remoteCursors(provider) : new Map<string, Cursor[]>(),
   );
-  const [anchor, setAnchor] = useState(origin);
-  const [active, setActive] = useState(origin);
+  const { rows, columns, bound } = projection;
+  const [selection, setSelection] = useState(
+    () => readSheetView(viewKey, rows, columns) ?? { active: origin, scroll: undefined },
+  );
+  const { active, scroll: initialScroll } = selection;
+  const [anchor, setAnchor] = useState(active);
   const [draft, setDraft] = useState<{ id: string; input: string; axes: SheetAxes } | null>(null);
   const [issue, setIssue] = useState('');
   const resize = useRef<{ id: string; start: number; width: number } | null>(null);
@@ -317,9 +355,24 @@ function Grid({
       document.off('update', update);
     };
   }, [document, provider]);
-  useEffect(() => {
+  const writer = useRef<ReturnType<typeof viewStateWriter<SheetView>>>(null);
+  const saveView = (element: HTMLDivElement, position: Position) =>
+    writer.current?.save({
+      rowId: rows[position.row],
+      columnId: columns[position.column],
+      top: element.scrollTop,
+      left: element.scrollLeft,
+    });
+  const saveScroll = useEffectEvent((element: HTMLDivElement) => saveView(element, active));
+
+  useLayoutEffect(() => {
     const element = grid.current;
     if (!element) return;
+    if (initialScroll) element.scrollTo({ ...initialScroll, behavior: 'instant' });
+    const state = viewStateWriter<SheetView>(viewKey);
+    writer.current = state;
+    let top = element.scrollTop;
+    let left = element.scrollLeft;
     const measure = () =>
       setView({
         top: element.scrollTop,
@@ -327,15 +380,23 @@ function Grid({
         height: element.clientHeight,
         width: element.clientWidth,
       });
+    const scroll = () => {
+      measure();
+      if (top === element.scrollTop && left === element.scrollLeft) return;
+      top = element.scrollTop;
+      left = element.scrollLeft;
+      saveScroll(element);
+    };
     const observer = new ResizeObserver(measure);
     observer.observe(element);
-    element.addEventListener('scroll', measure, { passive: true });
+    element.addEventListener('scroll', scroll, { passive: true });
     return () => {
       observer.disconnect();
-      element.removeEventListener('scroll', measure);
+      element.removeEventListener('scroll', scroll);
+      writer.current = null;
+      state.dispose();
     };
-  }, []);
-  const { rows, columns, bound } = projection;
+  }, [initialScroll, viewKey]);
   const resizeColumn = resized ? columns.indexOf(resized.id) : -1;
   const resizeDelta =
     resized && resizeColumn >= 0
@@ -387,7 +448,8 @@ function Grid({
   const readonly = !editable || bound.has(activeId);
 
   function select(next: Position, extend = false) {
-    setActive(next);
+    setSelection((previous) => ({ ...previous, active: next }));
+    if (grid.current) saveView(grid.current, next);
     if (!extend) setAnchor(next);
     setDraft(null);
     if (editable && model)
@@ -804,6 +866,7 @@ function ConnectedGrid({
   ...props
 }: { provider: HocuspocusProvider } & Pick<LiveEditorProps, 'artifactId'> & {
     editable: boolean;
+    viewKey: string;
     sync: LiveSyncSource | undefined;
   }) {
   const { document } = provider;
@@ -881,11 +944,13 @@ function useSealedSheetInputs(
 
 function SealedSheet({
   artifactId,
+  viewKey,
   snapshot,
   sealedSource,
 }: {
   artifactId: string;
   snapshot: Readonly<Record<string, unknown>>;
+  viewKey: string;
   sealedSource: LiveEditorProps['sealedSource'];
 }) {
   const sealed = snapshot as unknown as SheetSnapshot;
@@ -918,6 +983,7 @@ function SealedSheet({
       {result?.error && <p role="alert">{result.error}</p>}
       <Grid
         artifactId={artifactId}
+        viewKey={viewKey}
         projection={projection}
         editable={false}
         sealedSlots={result?.slots.map((slot) => ({
@@ -962,6 +1028,7 @@ function SheetEditor(props: LiveEditorProps) {
   return (
     <ConnectedGrid
       key={session.generation}
+      viewKey={editorViewKey(props)}
       artifactId={props.artifactId}
       provider={session.provider}
       sync={sync}
@@ -980,6 +1047,7 @@ export const editor: LiveEditorModule = {
         ) : (
           <SealedSheet
             artifactId={props.artifactId}
+            viewKey={editorViewKey(props)}
             snapshot={props.snapshot}
             sealedSource={props.sealedSource}
           />
