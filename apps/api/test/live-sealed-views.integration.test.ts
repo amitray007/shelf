@@ -8,13 +8,18 @@ import { createServer } from 'node:net';
 import { tmpdir } from 'node:os';
 import { join, resolve } from 'node:path';
 import { promisify } from 'node:util';
+import { HocuspocusProviderWebsocket } from '@hocuspocus/provider';
+import { liveDocField, liveImageAssets } from '@shelf/core/live/doc';
 import { Client, Pool } from 'pg';
 import { LocalContentStorage } from '@shelf/storage';
 import { PostgresAuthRepository } from '@shelf/postgres';
 import { expect, it, vi } from 'vitest';
+import { WebSocket } from 'ws';
+import * as Y from 'yjs';
 
 import { createShelfServer, type ShelfServer } from '../src/server.js';
 import { loadShelfServerConfig } from '../src/server-config.js';
+import { AuthFirstYjsProvider } from '../src/live/engines/yjs/provider.js';
 import { evaluateSheet } from '../dist/live/sheets/evaluation.js';
 
 vi.mock('../src/live/sheets/evaluation.js', () => import('../dist/live/sheets/evaluation.js'));
@@ -142,6 +147,41 @@ function member(origin: string, token: string) {
     return response.json();
   };
   return { request, send };
+}
+
+function livePeer(origin: string, artifactId: string, ticket: string) {
+  const document = new Y.Doc();
+  const saved: string[] = [];
+  const socket = new HocuspocusProviderWebsocket({
+    url: `${origin.replace('http:', 'ws:')}/api/v1/live/connect`,
+    autoConnect: false,
+    maxAttempts: 1,
+    WebSocketPolyfill: class extends WebSocket {
+      constructor(url: string) {
+        super(url, { origin });
+      }
+    },
+  });
+  const provider = new AuthFirstYjsProvider({
+    document,
+    name: artifactId,
+    token: ticket,
+    websocketProvider: socket,
+    onStateless: ({ payload }) => saved.push(payload),
+    onClose: () => socket.disconnect(),
+  });
+  provider.attach();
+  void socket.connect().catch(() => undefined);
+  return {
+    document,
+    saved,
+    ready: () => vi.waitFor(() => expect(provider.isSynced).toBe(true)),
+    close() {
+      provider.destroy();
+      socket.destroy();
+      document.destroy();
+    },
+  };
 }
 
 async function interleaveSlotRead(
@@ -898,6 +938,185 @@ it.skipIf(postgres === undefined)(
       },
       { maxConnections: 1 },
     );
+  },
+  45_000,
+);
+
+it.skipIf(postgres === undefined).each(['insertBlock', 'replaceBlock'] as const)(
+  'captures a folder image during %s and removes its source from new visitor sessions after delete',
+  async (op) => {
+    await withShelf(async (origin, token) => {
+      const { create, request, send, edit, insert } = docFixture(origin, token);
+      const filename = 'private-folder-image.png';
+      const pixels = Buffer.from(
+        'iVBORw0KGgoAAAANSUhEUgAAAAEAAAABCAQAAAC1HAwCAAAAC0lEQVR42mP8/x8AAwMCAO+aTlsAAAAASUVORK5CYII=',
+        'base64',
+      );
+      const form = new FormData();
+      form.set(
+        'manifest',
+        JSON.stringify({
+          version: 'shelf-folder-manifest/v1',
+          rootName: 'Source files',
+          entries: [{ path: filename, kind: 'file', mediaType: 'image/png' }],
+        }),
+      );
+      form.set('file', new Blob([pixels], { type: 'image/png' }), filename);
+      const published = await fetch(`${origin}/api/v1/workspaces/workspace-main/folders`, {
+        method: 'POST',
+        headers: { authorization: `Bearer ${token}`, 'idempotency-key': randomUUID() },
+        body: form,
+      });
+      expect(published.ok, await published.clone().text()).toBe(true);
+      const { revisionId } = await published.json();
+      const src = `/api/v1/revisions/${revisionId}/tree/content?path=${filename}`;
+      const { artifactId } = await create();
+      const live = `/live/artifacts/${artifactId}`;
+      if (op === 'replaceBlock') await insert(artifactId, 'Replace this');
+      await edit(artifactId, {
+        op,
+        blockId: 'example',
+        ...(op === 'insertBlock' ? { afterBlockId: null } : {}),
+        block: { type: 'image', attrs: { src, alt: 'Folder photo' } },
+      });
+      const checkpoint = await send(`${live}/checkpoint`);
+      const tree = `/revisions/${checkpoint.revisionId}/tree`;
+      const { items } = await (await request(tree)).json();
+      const assets = items.filter(({ path }: { path: string }) => path.startsWith('assets/'));
+      expect(assets).toHaveLength(1);
+      const { path } = assets[0];
+      const bytes = await request(`${tree}/content?${new URLSearchParams({ path })}`);
+      expect(Buffer.from(await bytes.arrayBuffer())).toEqual(pixels);
+      const { publicCode } = await send(
+        `/workspaces/workspace-main/artifacts/${artifactId}/shares`,
+        { accessType: 'public', target: { mode: 'latest' } },
+        { 'idempotency-key': randomUUID() },
+      );
+      async function visitor() {
+        const minted = await fetch(
+          `${origin}/api/v1/public/shares/by-selector/${publicCode}/live/tickets`,
+          {
+            method: 'POST',
+            headers: { origin, 'content-type': 'application/json' },
+            body: JSON.stringify({ engine: 'yjs', permission: 'view' }),
+          },
+        );
+        expect(minted.ok, await minted.clone().text()).toBe(true);
+        const { ticket } = await minted.json();
+        return livePeer(origin, artifactId, ticket);
+      }
+      const before = await visitor();
+      try {
+        await before.ready();
+        expect(before.document.getXmlFragment(liveDocField).length).toBe(1);
+        expect(liveImageAssets(before.document).size).toBe(1);
+      } finally {
+        before.close();
+      }
+      await edit(artifactId, { op: 'deleteBlock', blockId: 'example' });
+      const after = await visitor();
+      try {
+        await after.ready();
+        expect(after.document.getXmlFragment(liveDocField).length).toBe(0);
+        const replay = Buffer.from(Y.encodeStateAsUpdate(after.document)).toString();
+        expect(replay).not.toContain(src);
+        expect(replay).not.toContain(filename);
+        expect(liveImageAssets(after.document).size).toBe(0);
+      } finally {
+        after.close();
+      }
+    });
+  },
+  45_000,
+);
+
+it.skipIf(postgres === undefined)(
+  'captures an authorized image uploaded to a board',
+  async () => {
+    await withShelf(async (origin, token) => {
+      const { create, edit, request, send } = docFixture(origin, token);
+      const { artifactId: board } = await send('/live/artifacts', {
+        workspaceId: 'workspace-main',
+        liveType: 'board',
+        title: 'Image board',
+        description: 'Source asset',
+      });
+      const png = Buffer.from(
+        'iVBORw0KGgoAAAANSUhEUgAAAAEAAAABCAQAAAC1HAwCAAAAC0lEQVR42mP8/x8AAwMCAO+aTlsAAAAASUVORK5CYII=',
+        'base64',
+      );
+      const form = new FormData();
+      form.set('file', new Blob([png], { type: 'image/png' }), 'board.png');
+      const uploaded = await fetch(`${origin}/api/v1/live/${board}/assets`, {
+        method: 'POST',
+        headers: { authorization: `Bearer ${token}` },
+        body: form,
+      });
+      expect(uploaded.ok, await uploaded.clone().text()).toBe(true);
+      const { src } = await uploaded.json();
+      const { artifactId } = await create();
+      await edit(artifactId, {
+        op: 'insertBlock',
+        blockId: 'image',
+        afterBlockId: null,
+        block: { type: 'image', attrs: { src, alt: 'Board photo' } },
+      });
+      const live = `/live/artifacts/${artifactId}`;
+      const { revisionId } = await send(`${live}/checkpoint`);
+      const tree = `/revisions/${revisionId}/tree/content?`;
+      const content = await request(`${tree}${new URLSearchParams({ path: 'content.json' })}`);
+      const projection = await content.json();
+      const name = new URL(src, origin).pathname.split('/').at(-1);
+      expect(projection.content[0].attrs.src).toBe(`/api/v1/live/${artifactId}/assets/${name}`);
+      const owned = await request(`${tree}${new URLSearchParams({ path: `assets/${name}` })}`);
+      expect(Buffer.from(await owned.arrayBuffer())).toEqual(png);
+    });
+  },
+  45_000,
+);
+
+it.skipIf(postgres === undefined)(
+  'commits an unreadable browser image as a placeholder and accepts later edits',
+  async () => {
+    await withShelf(async (origin, token) => {
+      const { create } = docFixture(origin, token);
+      const { artifactId } = await create();
+      const login = await fetch(`${origin}/api/auth/sign-in/email`, {
+        method: 'POST',
+        headers: { origin, 'content-type': 'application/json' },
+        body: JSON.stringify({ email: 'owner@example.test', password: ownerPassword }),
+      });
+      expect(login.ok, await login.clone().text()).toBe(true);
+      const cookie = login.headers
+        .getSetCookie()
+        .map((entry) => entry.split(';')[0])
+        .join('; ');
+      const minted = await fetch(`${origin}/api/v1/live/tickets`, {
+        method: 'POST',
+        headers: { cookie, origin, 'content-type': 'application/json' },
+        body: JSON.stringify({ artifactId, engine: 'yjs', permission: 'edit' }),
+      });
+      expect(minted.ok, await minted.clone().text()).toBe(true);
+      const { ticket } = await minted.json();
+      const writer = livePeer(origin, artifactId, ticket);
+      try {
+        await writer.ready();
+        const image = new Y.XmlElement('image');
+        image.setAttribute('alt', 'Missing photo');
+        image.setAttribute('src', `/api/v1/revisions/rev_${'0'.repeat(22)}/preview`);
+        writer.document.getXmlFragment(liveDocField).push([image]);
+        await vi.waitFor(() => {
+          expect(writer.saved).toContain('saved: 1');
+          expect(image.getAttribute('src')).toBeUndefined();
+        });
+        const paragraph = new Y.XmlElement('paragraph');
+        paragraph.insert(0, [new Y.XmlText('Continued editing')]);
+        writer.document.getXmlFragment(liveDocField).push([paragraph]);
+        await vi.waitFor(() => expect(writer.saved).toContain('saved: 2'));
+      } finally {
+        writer.close();
+      }
+    });
   },
   45_000,
 );

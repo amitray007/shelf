@@ -7,35 +7,42 @@ import {
   type LiveRepositories,
   type StoredFolderFileEntry,
 } from '@shelf/core';
-import { liveAssetUrl, liveImageAssets, liveImageNodes } from '@shelf/core/live/doc';
-import { type JSONContent, slideChartSlots } from '@shelf/core/live/slides';
+import {
+  liveAssetUrl,
+  liveDocField,
+  liveImageAssets,
+  liveImageKey,
+  liveImageNodes,
+} from '@shelf/core/live/doc';
+import { type JSONContent, liveSlidesField, slideChartSlots } from '@shelf/core/live/slides';
 import { replayYjsState } from '@shelf/core/live/yjs';
 import * as Y from 'yjs';
 
 import type { ShelfAppDependencies } from '../../app.js';
 import { imageAssetName, storeLiveAssetBytes } from '../asset-bytes.js';
-import {
-  isShelfRevisionImage,
-  loadExportImage,
-  resolveShelfExportImage,
-} from '../export-images.js';
+import { isShelfImage, loadExportImage, resolveShelfExportImage } from '../export-images.js';
 import { projectRichText } from './rich-text.js';
 
 const MAX_IMAGE_BYTES = 8 * 1024 * 1024;
 const MAX_CAPTURE_BYTES = 32 * 1024 * 1024;
 
-function imageSources(content: JSONContent): Set<string> {
-  const sources = new Set<string>();
+export function richTextImageSources(content: JSONContent): Map<string, string> {
+  const sources = new Map<string, string>();
   for (const { attrs } of liveImageNodes(content))
-    if (typeof attrs?.src === 'string') sources.add(attrs.src);
+    if (typeof attrs?.src === 'string' && !sources.has(attrs.src))
+      sources.set(attrs.src, liveImageKey(attrs.src));
   return sources;
+}
+
+export function obsoleteImageBindings(document: Y.Doc, keys: ReadonlySet<string>): string[] {
+  return [...liveImageAssets(document).keys()].filter((key) => !keys.has(key));
 }
 
 export function projectOwnedImages(document: Y.Doc, content: JSONContent, artifactId: string) {
   const names = liveImageAssets(document);
   const assets = new Set<string>();
   for (const { attrs } of liveImageNodes(content)) {
-    const name = typeof attrs?.src === 'string' ? names.get(attrs.src) : undefined;
+    const name = typeof attrs?.src === 'string' ? names.get(liveImageKey(attrs.src)) : undefined;
     if (name === undefined || attrs === undefined) continue;
     attrs.src = liveAssetUrl(artifactId, name);
     assets.add(`assets/${name}`);
@@ -61,15 +68,38 @@ export async function richTextReferencesAsset(
 }
 
 export function assertImageBindingsUnchanged(before: Y.Doc, after: Y.Doc) {
-  const previous = liveImageAssets(before);
-  const current = liveImageAssets(after);
+  // Include tombstones so a client cannot introduce a hidden map key by setting and deleting it.
+  const previous = liveImageAssets(before)._map;
+  const current = liveImageAssets(after)._map;
   if (
     previous.size !== current.size ||
-    [...previous].some(([src, name]) => name !== current.get(src))
+    [...current].some(([key, item]) => {
+      const prior = previous.get(key);
+      return (
+        prior?.id.client !== item.id.client ||
+        prior.id.clock !== item.id.clock ||
+        prior.deleted !== item.deleted
+      );
+    })
   )
     throw new ShelfCoreError('INVALID_REQUEST', 'Shelf manages live image assets.', {
       retryable: false,
     });
+}
+
+function clearUnavailableImages(
+  document: Y.Doc,
+  kind: 'doc' | 'slides',
+  unavailable: ReadonlySet<string>,
+): void {
+  const fragment = document.getXmlFragment(kind === 'doc' ? liveDocField : liveSlidesField);
+  for (const node of fragment.createTreeWalker(
+    (child) => child instanceof Y.XmlElement && child.nodeName === 'image',
+  )) {
+    if (!(node instanceof Y.XmlElement)) continue;
+    const src = node.getAttribute('src');
+    if (src !== undefined && unavailable.has(src)) node.removeAttribute('src');
+  }
 }
 
 export function createRichTextImageCapture(options: {
@@ -86,14 +116,15 @@ export function createRichTextImageCapture(options: {
   const store = dependencies.contentStore;
   return async (
     candidate: Y.Doc,
-    content: JSONContent,
-    introduced: ReadonlySet<string>,
+    introduced: ReadonlyMap<string, string>,
     actor: Pick<LiveMemberAuthority, 'actorId' | 'installationId'>,
     signal: AbortSignal,
+    placeholderKind?: 'doc' | 'slides',
   ) => {
     const resolve = resolveShelfExportImage(dependencies, repositories, origin, actor, signal);
     const bindings = liveImageAssets(candidate);
     const files = new Map<string, StoredFolderFileEntry>();
+    const unavailable = new Set<string>();
     let remaining = MAX_CAPTURE_BYTES;
 
     async function discard(retained: ReadonlySet<string>) {
@@ -105,16 +136,23 @@ export function createRichTextImageCapture(options: {
     }
 
     try {
-      for (const src of introduced) {
-        if (bindings.has(src) || !isShelfRevisionImage(src, origin)) continue;
+      for (const [src, key] of introduced) {
+        if (!isShelfImage(src, origin)) continue;
         signal.throwIfAborted();
         const image = await loadExportImage(
           src,
           Math.min(remaining, MAX_IMAGE_BYTES),
           false,
           resolve,
-        );
-        if (image === undefined)
+        ).catch(() => {
+          signal.throwIfAborted();
+          return undefined;
+        });
+        if (image === undefined) {
+          if (placeholderKind !== undefined) {
+            unavailable.add(src);
+            continue;
+          }
           throw new ShelfCoreError(
             'INVALID_REQUEST',
             'The Shelf image is unavailable or exceeds the image limit.',
@@ -122,6 +160,7 @@ export function createRichTextImageCapture(options: {
               retryable: false,
             },
           );
+        }
         remaining -= image.data.byteLength;
         const name = imageAssetName(image.data);
         if (!files.has(name)) {
@@ -132,9 +171,10 @@ export function createRichTextImageCapture(options: {
             content: await storeLiveAssetBytes(store, image.data, name, signal),
           });
         }
-        bindings.set(src, name);
+        bindings.set(key, name);
       }
-      assertRichTextSnapshotLimits(candidate, content, Y.encodeStateAsUpdate(candidate).byteLength);
+      if (placeholderKind !== undefined && unavailable.size > 0)
+        clearUnavailableImages(candidate, placeholderKind, unavailable);
     } catch (error) {
       await discard(new Set());
       throw error;
@@ -184,10 +224,11 @@ export function createRichTextImageCapture(options: {
 export function assertRichTextSnapshotLimits(
   document: Y.Doc,
   content: JSONContent,
+  sources: ReadonlyMap<string, string>,
   stateBytes = 0,
 ) {
   const bindings = liveImageAssets(document);
-  const assets = new Set([...imageSources(content)].flatMap((src) => bindings.get(src) ?? []));
+  const assets = new Set([...sources.values()].flatMap((key) => bindings.get(key) ?? []));
   const slots = new Set(slideChartSlots(content.content ?? []));
   assertLiveSnapshotLimits(stateBytes, assets.size + slots.size);
 }
@@ -205,10 +246,16 @@ export async function prepareImportedImages(
   try {
     Y.applyUpdate(document, state);
     const content = projectRichText(document, kind);
-    const sources = imageSources(content);
-    if (sources.size === 0) return undefined;
-    const assets = await capture(document, content, sources, actor, signal);
-    return { ...assets, state: Y.encodeStateAsUpdate(document) };
+    const sources = richTextImageSources(content);
+    const assets = await capture(document, sources, actor, signal);
+    const prepared = Y.encodeStateAsUpdate(document);
+    try {
+      assertRichTextSnapshotLimits(document, content, sources, prepared.byteLength);
+      return { ...assets, state: prepared };
+    } catch (error) {
+      await assets.discard(new Set());
+      throw error;
+    }
   } finally {
     document.destroy();
   }
@@ -217,31 +264,44 @@ export async function prepareImportedImages(
 export async function prepareImageUpdate(
   document: Y.Doc,
   update: Uint8Array,
-  content: JSONContent,
-  kind: 'doc' | 'slides',
-  capture: RichTextImageCapture,
-  actor: LiveMemberAuthority,
-  signal: AbortSignal,
+  sources: ReadonlyMap<string, string>,
+  previousSources: () => ReadonlyMap<string, string>,
+  capture?: (
+    candidate: Y.Doc,
+    introduced: ReadonlyMap<string, string>,
+  ) => ReturnType<RichTextImageCapture>,
 ) {
   const known = liveImageAssets(document);
-  const sources = [...imageSources(content)].filter((src) => !known.has(src));
-  if (sources.length === 0) return undefined;
-  const previous = imageSources(projectRichText(document, kind));
-  const introduced = new Set(sources.filter((src) => !previous.has(src)));
-  if (introduced.size === 0) return undefined;
+  const keys = new Set(sources.values());
+  const obsolete = obsoleteImageBindings(document, keys);
+  const introduced = [...sources].filter(([src]) => !previousSources().has(src));
+  const reintroduced = introduced.filter(([, key]) => known.has(key));
+  const uncaptured = new Map(introduced.filter(([, key]) => !known.has(key)));
+  if (
+    obsolete.length === 0 &&
+    reintroduced.length === 0 &&
+    (capture === undefined || uncaptured.size === 0)
+  )
+    return undefined;
   const candidate = new Y.Doc();
   try {
     Y.applyUpdate(candidate, Y.encodeStateAsUpdate(document));
     Y.applyUpdate(candidate, update);
-    // Keep the source text stable for agent conflict checks. Persist the owned ID beside it.
-    const vector = Y.encodeStateVector(candidate);
-    const assets = await capture(candidate, content, introduced, actor, signal);
+    const changes: Uint8Array[] = [];
+    candidate.on('update', (bytes) => changes.push(bytes));
+    const bindings = liveImageAssets(candidate);
+    candidate.transact(() => {
+      for (const key of obsolete) bindings.delete(key);
+      // A seal can prune a legacy binding from persisted state while this room stays open.
+      for (const [, key] of reintroduced) {
+        const name = known.get(key);
+        if (name !== undefined) bindings.set(key, name);
+      }
+    });
+    const assets = uncaptured.size === 0 ? undefined : await capture?.(candidate, uncaptured);
     return {
       assets,
-      update:
-        liveImageAssets(candidate).size === known.size
-          ? update
-          : Y.mergeUpdates([update, Y.encodeStateAsUpdate(candidate, vector)]),
+      update: changes.length === 0 ? update : Y.mergeUpdates([update, ...changes]),
     };
   } finally {
     candidate.destroy();

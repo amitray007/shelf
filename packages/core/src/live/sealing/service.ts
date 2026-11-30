@@ -444,13 +444,22 @@ export function createLiveSealer(dependencies: LiveSealerDependencies): LiveSeal
             });
           }
           // The current board state may already cover later groups.
-          if (settings.liveType !== 'board')
+          if (settings.liveType !== 'board') {
+            let compactState = snapshot.state;
+            if (
+              snapshot.replayState !== undefined &&
+              (await transaction.readState(artifactId, throughSequence))?.state
+                .committedSequence !== throughSequence
+            ) {
+              compactState = snapshot.replayState;
+            }
             await transaction.compact({
               artifactId,
               epoch,
-              state: snapshot.state,
+              state: compactState,
               throughSequence,
             });
+          }
           const revisionId = sealed?.revisionId ?? null;
           await close(transaction, revisionId);
           signal?.throwIfAborted();

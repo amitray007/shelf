@@ -27,6 +27,7 @@ export interface LiveSyncState {
     readonly persistedThrough: number | null;
   };
   readonly lostEdits: boolean;
+  readonly editNotice?: string | undefined;
 }
 
 export interface SealedDataSource {

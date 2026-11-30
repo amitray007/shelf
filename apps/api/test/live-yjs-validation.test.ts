@@ -1,12 +1,13 @@
 import { Document } from '@hocuspocus/server';
 import { LIVE_LIMITS } from '@shelf/contracts';
 import { type LiveMemberAuthority, type LiveRepositories, ShelfCoreError } from '@shelf/core';
-import { liveDocField, liveImageAssets } from '@shelf/core/live/doc';
+import { liveDocField, liveImageAssets, liveImageKey } from '@shelf/core/live/doc';
 import { expect, it, vi } from 'vitest';
 import * as Y from 'yjs';
 
 import type { RichTextImageCapture } from '../src/live/content/images.js';
 import { commitYjsUpdate, type JournalOptions, loadRoom } from '../src/live/engines/yjs/journal.js';
+import { yjsSnapshotSource } from '../src/live/snapshot.js';
 
 const artifactId = 'art_0123456789abcdefghijkl';
 const authority: LiveMemberAuthority = {
@@ -156,16 +157,16 @@ it('keeps the shadow in sync with captured images and discards a rolled-back cap
     discard: vi.fn(async () => undefined),
     discardAfterFailure: vi.fn(async () => undefined),
   };
-  const captureImages = vi.fn<RichTextImageCapture>(async (candidate, _, sources, actor) => {
+  const captureImages = vi.fn<RichTextImageCapture>(async (candidate, sources, actor) => {
     expect(actor).toBe(authority);
-    const [src] = sources;
+    const [src] = sources.keys();
     expect(sources.size).toBe(1);
     if (src === first) {
-      liveImageAssets(candidate).set(first, owned);
+      liveImageAssets(candidate).set(liveImageKey(first), owned);
       return committedAssets;
     }
     expect(src).toBe(second);
-    liveImageAssets(candidate).set(second, 'b'.repeat(64));
+    liveImageAssets(candidate).set(liveImageKey(second), 'b'.repeat(64));
     return rolledBackAssets;
   });
   const client = new Y.Doc();
@@ -183,7 +184,7 @@ it('keeps the shadow in sync with captured images and discards a rolled-back cap
     const written = append.mock.calls.at(0)?.[0];
     if (written === undefined) throw new Error('The image update was not journaled.');
     Y.applyUpdate(replay, written.update);
-    expect(liveImageAssets(replay).toJSON()).toEqual({ [first]: owned });
+    expect(liveImageAssets(replay).toJSON()).toEqual({ [liveImageKey(first)]: owned });
     expect(committedAssets.discard).toHaveBeenCalledWith(retained);
 
     const addParagraph = (doc: Y.Doc, text: string) => {
@@ -212,13 +213,122 @@ it('keeps the shadow in sync with captured images and discards a rolled-back cap
     await expect(commit(nextUpdate(fresh, () => addParagraph(fresh, 'Fresh edit')))).resolves.toBe(
       3,
     );
-    expect(liveImageAssets(document).toJSON()).toEqual({ [first]: owned });
+    expect(liveImageAssets(document).toJSON()).toEqual({ [liveImageKey(first)]: owned });
     expect(document.getXmlFragment(liveDocField).toString()).toContain('Fresh edit');
     expect(captureImages).toHaveBeenCalledTimes(2);
   } finally {
     client.destroy();
     fresh.destroy();
     replay.destroy();
+    document.destroy();
+  }
+});
+
+it('removes stale legacy bindings from a committed change and from a seal', async () => {
+  const source = new Y.Doc();
+  const replay = new Y.Doc();
+  const sealed = new Y.Doc();
+  const stale = '/api/v1/revisions/rev_0123456789abcdefghijkl/tree/content?path=private.png';
+  liveImageAssets(source).set(stale, 'a'.repeat(64));
+  const { document, commit } = await setup(source);
+  try {
+    const snapshot = await yjsSnapshotSource.snapshot({
+      settings: { artifactId, liveType: 'doc', editMode: 'open', epoch: 1, engineVersion: '1' },
+      sequence: 0,
+      state: {
+        artifactId,
+        epoch: 1,
+        committedSequence: 0,
+        compactedThroughSequence: 0,
+        updatedAt: new Date(),
+        state: Y.encodeStateAsUpdate(source),
+      },
+      tail: [],
+    });
+    expect(Buffer.from(snapshot.state).toString()).not.toContain('private.png');
+    Y.applyUpdate(sealed, snapshot.state);
+    expect(liveImageAssets(sealed).size).toBe(0);
+
+    await expect(
+      commit(nextUpdate(source, () => source.getText('edit').insert(0, 'x'))),
+    ).resolves.toBe(1);
+    const encoded = Y.encodeStateAsUpdate(document);
+    expect(Buffer.from(encoded).toString()).not.toContain('private.png');
+    Y.applyUpdate(replay, encoded);
+    expect(liveImageAssets(replay).size).toBe(0);
+  } finally {
+    source.destroy();
+    document.destroy();
+    replay.destroy();
+    sealed.destroy();
+  }
+});
+
+it('replays a reintroduced image after a seal prunes its previously unused binding', async () => {
+  const source = new Y.Doc();
+  const replay = new Y.Doc();
+  const src = '/api/v1/revisions/rev_0123456789abcdefghijkl/preview';
+  const name = 'a'.repeat(64);
+  liveImageAssets(source).set(src, name);
+  const { document, commit, append } = await setup(source);
+  try {
+    const snapshot = await yjsSnapshotSource.snapshot({
+      settings: { artifactId, liveType: 'doc', editMode: 'open', epoch: 1, engineVersion: '1' },
+      sequence: 0,
+      state: {
+        artifactId,
+        epoch: 1,
+        committedSequence: 0,
+        compactedThroughSequence: 0,
+        updatedAt: new Date(),
+        state: Y.encodeStateAsUpdate(source),
+      },
+      tail: [],
+    });
+    Y.applyUpdate(replay, snapshot.state);
+    expect(liveImageAssets(replay).size).toBe(0);
+    await expect(
+      commit(
+        nextUpdate(source, () => {
+          const image = new Y.XmlElement('image');
+          image.setAttribute('src', src);
+          source.getXmlFragment(liveDocField).push([image]);
+        }),
+      ),
+    ).resolves.toBe(1);
+    const written = append.mock.calls.at(0)?.[0];
+    if (written === undefined) throw new Error('The image update was not journaled.');
+    Y.applyUpdate(replay, written.update);
+    expect(liveImageAssets(replay).toJSON()).toEqual({ [liveImageKey(src)]: name });
+  } finally {
+    source.destroy();
+    document.destroy();
+    replay.destroy();
+  }
+});
+
+it('avoids projecting the committed tree again for an existing unbound image', async () => {
+  const source = new Y.Doc();
+  const paragraph = new Y.XmlElement('paragraph');
+  paragraph.insert(0, [new Y.XmlText('Existing body')]);
+  const image = new Y.XmlElement('image');
+  image.setAttribute('src', 'https://example.test/photo.png');
+  source.getXmlFragment(liveDocField).push([paragraph, image]);
+  const captureImages = vi.fn<RichTextImageCapture>();
+  const { commit, document } = await setup(source, { captureImages });
+  const [committedParagraph] = document.getXmlFragment(liveDocField).toArray();
+  const committedText = (committedParagraph as Y.XmlElement).get(0) as Y.XmlText;
+  const projection = vi.spyOn(committedText, 'toDelta');
+  try {
+    for (let index = 0; index < 3; index += 1) {
+      await expect(
+        commit(nextUpdate(source, () => source.getText('edit').insert(index, 'x'))),
+      ).resolves.toBe(index + 1);
+    }
+    expect(projection).toHaveBeenCalledTimes(1);
+    expect(captureImages).not.toHaveBeenCalled();
+  } finally {
+    source.destroy();
     document.destroy();
   }
 });

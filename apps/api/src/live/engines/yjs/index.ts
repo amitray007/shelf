@@ -1,4 +1,5 @@
 import { type Connection, type Document, Hocuspocus, MessageType } from '@hocuspocus/server';
+import { LIVE_YJS_UPDATE_REJECTED } from '@shelf/contracts';
 import type {
   LiveEpoch,
   LiveGroupingService,
@@ -16,10 +17,12 @@ import {
   compactYjsState,
   commitYjsUpdate,
   DEFAULT_COMMIT_TIMEOUT_MS,
+  isYjsValidationError,
   type JournalOptions,
   loadRoom,
   withYjsRoom,
   type YjsRoom,
+  YjsUpdateRejectedError,
 } from './journal.js';
 import { type PresencePeer, stampYjsAwareness } from './presence.js';
 import { YJS_EPOCH_CHANGED_CLOSE_CODE } from './provider.js';
@@ -208,7 +211,15 @@ export function createYjsEngine(options: YjsEngineOptions) {
         if (write !== undefined && context.saved === undefined) throw rejected;
       } catch (error) {
         write?.done.reject(error);
-        disconnect(context);
+        if (
+          context.claims.authority.kind === 'human-session' &&
+          (error instanceof YjsUpdateRejectedError || isYjsValidationError(error))
+        ) {
+          context.invalidated.abort();
+          // A WebSocket close frame has at most 123 bytes for its reason.
+          const reason = Buffer.from(error.message).subarray(0, 120).toString('utf8');
+          context.socket.close(LIVE_YJS_UPDATE_REJECTED, reason);
+        } else disconnect(context);
         throw rejected;
       }
     },

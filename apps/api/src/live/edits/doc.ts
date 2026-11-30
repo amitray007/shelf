@@ -19,16 +19,16 @@ function repairsDoc(op: LiveDocOperation): boolean {
   return op.op === 'deleteBlock' || op.op === 'replaceBlock';
 }
 
-function readDocForRepair(document: Y.Doc) {
+export function readDocForRepair(document: Y.Doc) {
   return readRichText(document, 'doc', liveTreeBudget(repairLimits));
 }
 
-export function validateDocRepair(previous: Y.Doc, candidate: Y.Doc): void {
+export function validateDocRepair(previous: Y.Doc, candidate: Y.Doc): DocNode {
   const limits = ['nodes', 'depth'] as const;
   const after = liveTreeBudget(repairLimits);
-  readRichText(candidate, 'doc', after);
+  const doc = readRichText(candidate, 'doc', after);
   const to = after.size();
-  if (limits.every((limit) => to[limit] <= LIVE_TREE_LIMITS[limit])) return;
+  if (limits.every((limit) => to[limit] <= LIVE_TREE_LIMITS[limit])) return doc;
   const before = liveTreeBudget(repairLimits);
   readRichText(previous, 'doc', before);
   const from = before.size();
@@ -38,6 +38,7 @@ export function validateDocRepair(previous: Y.Doc, candidate: Y.Doc): void {
     !limits.some((limit) => to[limit] < from[limit])
   )
     throw liveTreeTooLarge();
+  return doc;
 }
 
 function invalid(message: string): never {

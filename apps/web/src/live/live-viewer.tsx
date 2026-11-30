@@ -1,5 +1,6 @@
 import { useEffect, useState } from 'react';
 import { Badge } from '@cloudflare/kumo/components/badge';
+import { Banner } from '@cloudflare/kumo/components/banner';
 import { RobotIcon } from '@phosphor-icons/react/Robot';
 
 import { liveEditors } from './editor-host.js';
@@ -156,6 +157,15 @@ function LiveViewerSession({ title, save, ...editorProps }: LiveViewerProps) {
           </output>
         )}
       </header>
+      {session?.editNotice !== undefined && (
+        <Banner
+          description={session.editNotice}
+          role="alert"
+          size="sm"
+          title="Edit not saved"
+          variant="error"
+        />
+      )}
       {/* oxlint-disable-next-line jsx-a11y/no-noninteractive-tabindex -- Keyboard users must be able to scroll the editor stage. */}
       <section
         aria-label="Artifact content"
