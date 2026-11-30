@@ -15,6 +15,7 @@ import {
   DashboardCredentialIssueSchema,
   DashboardCredentialPageSchema,
   DashboardCredentialRevokeSchema,
+  DashboardCredentialSummarySchema,
   DashboardSessionSchema,
   ErrorEnvelopeSchema,
   FolderPublishResultSchema,
@@ -60,7 +61,7 @@ import { MemoryRevisionRepository } from './adapters/memory-revision-repository.
 import { MemoryShareRepository } from './adapters/memory-share-repository.js';
 import { TemporaryContentStore } from './adapters/temporary-content-store.js';
 import { registerHumanAuthRoutes } from './auth/runtime.js';
-import type { Authenticator } from './authenticate.js';
+import { type Authenticator, withRequestAuthentication } from './authenticate.js';
 import { type ReadinessState, registerHealthRoutes } from './health.js';
 import type { DashboardHtmlPreviewSettings } from './html-preview-settings.js';
 import type { YjsEngine } from './live/engines/yjs/index.js';
@@ -302,6 +303,7 @@ export async function createShelfApp(options: CreateShelfAppOptions): Promise<Fa
   });
   await app.register(multipart, { throwFileSizeLimit: true, limits });
   registerErrorHandler(app);
+  app.addHook('onRequest', (_request, _reply, done) => withRequestAuthentication(done));
   const live =
     options.live ??
     (options.documentLiveRoutes === true
@@ -374,6 +376,7 @@ export async function createShelfApp(options: CreateShelfAppOptions): Promise<Fa
   app.addSchema(withoutNestedSchemaIds(DashboardCredentialPageSchema));
   app.addSchema(withoutNestedSchemaIds(DashboardCredentialIssueSchema));
   app.addSchema(withoutNestedSchemaIds(DashboardCredentialRevokeSchema));
+  app.addSchema(DashboardCredentialSummarySchema);
   app.addSchema(WorkspaceCreateResultSchema);
   app.addSchema(WorkspaceDeleteResultSchema);
   app.addSchema(CommentPostSchema);

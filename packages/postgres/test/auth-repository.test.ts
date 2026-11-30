@@ -6,6 +6,7 @@ import { afterAll, beforeAll, describe, expect, it } from 'vitest';
 
 import {
   createPostgresDatabase,
+  createPostgresMigrator,
   migratePostgresToLatest,
   PostgresAuthRepository,
 } from '../src/index.js';
@@ -62,6 +63,13 @@ describePostgres('PostgresAuthRepository', () => {
         { workspaceId: 'workspace-main', action: 'revision.read' },
       ],
     });
+    const downgrade = await createPostgresMigrator(firstDatabase).migrateTo(
+      '0027_live_slot_freshness',
+    );
+    expect(downgrade.error).toBeUndefined();
+    await expect(migratePostgresToLatest(firstDatabase)).resolves.toEqual([
+      { migrationName: '0028_credential_grants', status: 'Success' },
+    ]);
     await firstDatabase.destroy();
 
     const restartedDatabase = createPostgresDatabase({ connectionString });
@@ -75,6 +83,7 @@ describePostgres('PostgresAuthRepository', () => {
       restarted.authorize({
         installationId: 'installation-main',
         actorId: issued.actorId,
+        credentialId: issued.credentialId,
         workspaceId: 'workspace-main',
         action: 'revision.read',
       }),
@@ -83,6 +92,7 @@ describePostgres('PostgresAuthRepository', () => {
       restarted.authorize({
         installationId: 'installation-main',
         actorId: issued.actorId,
+        credentialId: issued.credentialId,
         workspaceId: 'workspace-other',
         action: 'revision.read',
       }),

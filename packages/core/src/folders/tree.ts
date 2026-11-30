@@ -6,7 +6,12 @@ import {
 } from '@shelf/contracts';
 
 import { boundaryFailure, ShelfCoreError } from '../errors.js';
-import type { Authorizer, ContentByteRange, ContentReader } from '../publishing/ports.js';
+import type {
+  AuthorizationPrincipal,
+  Authorizer,
+  ContentByteRange,
+  ContentReader,
+} from '../publishing/ports.js';
 import { RevisionNotFoundError } from '../revisions/read.js';
 import type { FolderRevisionRepository, StoredFolderRevision } from './publish.js';
 import type { StoredFolderEntry } from './snapshot.js';
@@ -129,13 +134,9 @@ export function createFolderEntryContentService(dependencies: {
   contentReader: ContentReader;
   folders: FolderRevisionRepository;
 }) {
-  return async function readFolderEntry(request: {
-    installationId: string;
-    actorId: string;
-    revisionId: string;
-    path: string;
-    signal?: AbortSignal;
-  }) {
+  return async function readFolderEntry(
+    request: AuthorizationPrincipal & { revisionId: string; path: string; signal?: AbortSignal },
+  ) {
     const revision = await dependencies.folders.findFolderRevision(request.revisionId);
     if (
       revision === undefined ||
@@ -149,6 +150,7 @@ export function createFolderEntryContentService(dependencies: {
         installationId: request.installationId,
         workspaceId: revision.workspaceId,
         actorId: request.actorId,
+        ...(request.credentialId === undefined ? {} : { credentialId: request.credentialId }),
         action: READ_REVISION_OPERATION,
       },
       request.signal,

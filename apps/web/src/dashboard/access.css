@@ -363,3 +363,28 @@
   color: var(--text-muted);
   font-size: 13px;
 }
+
+.credential-permissions-changed,
+.grant-changes {
+  color: var(--text-muted);
+  font-size: var(--font-meta);
+}
+
+.grant-changes strong {
+  color: var(--text);
+  font-weight: 560;
+}
+
+.grant-changes ul {
+  margin: 5px 0 0;
+  padding-left: 18px;
+}
+
+.grant-changes li {
+  color: var(--text);
+  overflow-wrap: anywhere;
+}
+
+.grant-changes li span {
+  color: var(--text-muted);
+}

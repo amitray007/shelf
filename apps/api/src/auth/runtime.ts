@@ -2,7 +2,7 @@ import type { AccessCredentialService, HumanActorResolver, HumanAuth } from '@sh
 import { AuthorizationDeniedError, type Authorizer } from '@shelf/core';
 import type { FastifyInstance, FastifyRequest } from 'fastify';
 
-import type { Authenticator } from '../authenticate.js';
+import { type Authenticator, requestCredentialFor } from '../authenticate.js';
 import type { LiveRevocations } from '../live/revocations.js';
 
 function requestHeaders(request: FastifyRequest): Headers {
@@ -38,6 +38,7 @@ export function createHybridAuthenticator(options: {
           : {
               installationId: actor.installationId,
               actorId: actor.actorId,
+              credentialId: actor.credentialId,
               authenticationMethod: 'access-credential',
             };
       }
@@ -100,7 +101,8 @@ export function createHybridAuthenticator(options: {
 export function createShelfAuthorizer(credentials: AccessCredentialService): Authorizer {
   return {
     async authorize(request) {
-      const allowed = await credentials.authorize(request);
+      const credentialId = request.credentialId ?? requestCredentialFor(request) ?? null;
+      const allowed = await credentials.authorize({ ...request, credentialId });
       if (!allowed) throw new AuthorizationDeniedError();
     },
   };

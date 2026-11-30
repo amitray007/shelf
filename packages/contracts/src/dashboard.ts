@@ -57,6 +57,7 @@ export const DashboardCredentialSummarySchema = Type.Object(
     expiresAt: NullableIsoInstantSchema,
     revokedAt: NullableIsoInstantSchema,
     lastUsedAt: NullableIsoInstantSchema,
+    grantsUpdatedAt: NullableIsoInstantSchema,
     grants: Type.Array(DashboardCredentialGrantSchema, { minItems: 1, maxItems: 200 }),
   },
   { additionalProperties: false, $id: 'DashboardCredentialSummary' },
@@ -71,6 +72,17 @@ export const DashboardCredentialPageSchema = Type.Object(
   { additionalProperties: false, $id: 'DashboardCredentialPage' },
 );
 
+const EditableGrantsSchema = Type.Array(DashboardCredentialGrantSchema, {
+  minItems: 1,
+  maxItems: 200,
+  uniqueItems: true,
+});
+
+export const DashboardCredentialUpdateRequestSchema = Type.Object(
+  { grants: EditableGrantsSchema, expectedGrants: EditableGrantsSchema },
+  { additionalProperties: false },
+);
+
 export const DashboardCredentialIssueRequestSchema = Type.Object(
   {
     actorName: Type.String({
@@ -78,11 +90,7 @@ export const DashboardCredentialIssueRequestSchema = Type.Object(
       maxLength: 128,
       pattern: '^(?!\\s*$)[^\\u0000-\\u001F\\u007F]+$',
     }),
-    grants: Type.Array(DashboardCredentialGrantSchema, {
-      minItems: 1,
-      maxItems: 200,
-      uniqueItems: true,
-    }),
+    grants: EditableGrantsSchema,
     expiresAt: Type.Optional(NullableIsoInstantSchema),
   },
   { additionalProperties: false },
@@ -119,6 +127,9 @@ export type DashboardCredentialSummary = Static<typeof DashboardCredentialSummar
 export type DashboardCredentialPage = Static<typeof DashboardCredentialPageSchema>;
 export type DashboardCredentialIssueRequest = Static<typeof DashboardCredentialIssueRequestSchema>;
 export type DashboardCredentialIssue = Static<typeof DashboardCredentialIssueSchema>;
+export type DashboardCredentialUpdateRequest = Static<
+  typeof DashboardCredentialUpdateRequestSchema
+>;
 export type DashboardCredentialRevoke = Static<typeof DashboardCredentialRevokeSchema>;
 
 export function isDashboardSession(value: unknown): value is DashboardSession {
@@ -127,6 +138,10 @@ export function isDashboardSession(value: unknown): value is DashboardSession {
 
 export function isDashboardCredentialPage(value: unknown): value is DashboardCredentialPage {
   return Check(DashboardCredentialPageSchema, value);
+}
+
+export function isDashboardCredentialSummary(value: unknown): value is DashboardCredentialSummary {
+  return Check(DashboardCredentialSummarySchema, value);
 }
 
 export function isDashboardCredentialIssue(value: unknown): value is DashboardCredentialIssue {

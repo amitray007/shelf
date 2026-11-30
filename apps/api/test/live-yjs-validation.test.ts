@@ -157,18 +157,24 @@ it('keeps the shadow in sync with captured images and discards a rolled-back cap
     discard: vi.fn(async () => undefined),
     discardAfterFailure: vi.fn(async () => undefined),
   };
-  const captureImages = vi.fn<RichTextImageCapture>(async (candidate, sources, actor) => {
-    expect(actor).toBe(authority);
-    const [src] = sources.keys();
-    expect(sources.size).toBe(1);
-    if (src === first) {
-      liveImageAssets(candidate).set(liveImageKey(first), owned);
-      return committedAssets;
-    }
-    expect(src).toBe(second);
-    liveImageAssets(candidate).set(liveImageKey(second), 'b'.repeat(64));
-    return rolledBackAssets;
-  });
+  const captureImages = vi.fn<RichTextImageCapture>(
+    async (candidate, sources, actor, _signal, placeholderKind) => {
+      expect(actor).toStrictEqual({
+        installationId: authority.installationId,
+        actorId: authority.actorId,
+      });
+      expect(placeholderKind).toBe('doc');
+      const [src] = sources.keys();
+      expect(sources.size).toBe(1);
+      if (src === first) {
+        liveImageAssets(candidate).set(liveImageKey(first), owned);
+        return committedAssets;
+      }
+      expect(src).toBe(second);
+      liveImageAssets(candidate).set(liveImageKey(second), 'b'.repeat(64));
+      return rolledBackAssets;
+    },
+  );
   const client = new Y.Doc();
   const fresh = new Y.Doc();
   const replay = new Y.Doc();

@@ -1,22 +1,31 @@
 import {
+  AccessCredentialNotFoundError,
   type AccessCredentialRepository,
   type AccessCredentialSummary,
+  assertDashboardGrantsHeld,
   type AuthEvent,
   type AuthenticateCredentialInput,
   type AuthenticatedActor,
   type CreateActorCredentialInput,
   type CreateHumanActorInput,
   type CreateRotatedCredentialInput,
+  type CredentialAuthorization,
   type CredentialGrant,
+  credentialGrantKey,
+  DashboardGrantDeniedError,
   type HumanActorIdentity,
+  InvalidCredentialGrantsError,
   InvalidCredentialPageError,
   type ManagedAccessCredentialSummary,
   OWNER_WORKSPACE_ACTIONS,
+  type ReplaceCredentialGrantsInput,
+  type ReplacedCredentialGrants,
   type RevokeCredentialInput,
   type RotatedCredentialActor,
   WorkspaceAlreadyExistsError,
 } from '@shelf/auth';
 import { sql, type Transaction } from 'kysely';
+import { jsonArrayFrom } from 'kysely/helpers/postgres';
 
 import type { ShelfPostgresDatabase, ShelfPostgresSchema } from './database.js';
 
@@ -112,6 +121,21 @@ function credentialSummary(row: {
     ...(row.expires_at === null ? {} : { expiresAt: row.expires_at }),
     ...(row.revoked_at === null ? {} : { revokedAt: row.revoked_at }),
     ...(row.last_used_at === null ? {} : { lastUsedAt: row.last_used_at }),
+  };
+}
+
+function credentialDetails(
+  row: Parameters<typeof credentialSummary>[0] & {
+    actor_name: string;
+    grants: InstallationCredentialSummary['grants'];
+    grants_updated_at: Date | null;
+  },
+): InstallationCredentialSummary {
+  return {
+    ...credentialSummary(row),
+    actorName: row.actor_name,
+    grants: row.grants,
+    ...(row.grants_updated_at === null ? {} : { grantsUpdatedAt: row.grants_updated_at }),
   };
 }
 
@@ -304,6 +328,16 @@ export class PostgresAuthRepository implements AccessCredentialRepository {
         .execute();
       if (input.grants.length > 0) {
         await transaction
+          .insertInto('shelf_credential_grants')
+          .values(
+            input.grants.map((grant) => ({
+              credential_id: input.credentialId,
+              workspace_id: grant.workspaceId,
+              action: grant.action,
+            })),
+          )
+          .execute();
+        await transaction
           .insertInto('shelf_actor_grants')
           .values(
             input.grants.map((grant) => ({
@@ -360,8 +394,28 @@ export class PostgresAuthRepository implements AccessCredentialRepository {
     };
   }
 
-  async hasGrant(grant: CredentialGrant): Promise<boolean> {
-    const found = await this.#database
+  async hasGrant(grant: CredentialAuthorization): Promise<boolean> {
+    if (typeof grant.credentialId === 'string') {
+      const found = await this.#database
+        .selectFrom('shelf_credential_grants as grant')
+        .innerJoin(
+          'shelf_access_credentials as credential',
+          'credential.credential_id',
+          'grant.credential_id',
+        )
+        .innerJoin('shelf_actors as actor', 'actor.actor_id', 'credential.actor_id')
+        .select('credential.credential_id')
+        .where('credential.credential_id', '=', grant.credentialId)
+        .where('credential.installation_id', '=', grant.installationId)
+        .where('credential.actor_id', '=', grant.actorId)
+        .where('credential.revoked_at', 'is', null)
+        .where('actor.disabled_at', 'is', null)
+        .where('grant.workspace_id', '=', grant.workspaceId)
+        .where('grant.action', '=', grant.action)
+        .executeTakeFirst();
+      return found !== undefined;
+    }
+    const actorGrants = this.#database
       .selectFrom('shelf_actor_grants as actor_grant')
       .innerJoin('shelf_actors as actor', 'actor.actor_id', 'actor_grant.actor_id')
       .select('actor_grant.actor_id')
@@ -369,16 +423,19 @@ export class PostgresAuthRepository implements AccessCredentialRepository {
       .where('actor_grant.actor_id', '=', grant.actorId)
       .where('actor_grant.workspace_id', '=', grant.workspaceId)
       .where('actor_grant.action', '=', grant.action)
-      .where('actor.disabled_at', 'is', null)
-      .executeTakeFirst();
-    return found !== undefined;
+      .where('actor.disabled_at', 'is', null);
+    const scopedGrants =
+      grant.credentialId === null
+        ? actorGrants.where('actor.actor_kind', '=', 'human')
+        : actorGrants;
+    return (await scopedGrants.executeTakeFirst()) !== undefined;
   }
 
-  async listActorGrants(input: {
-    installationId: string;
-    actorId: string;
-  }): Promise<CredentialGrant[]> {
-    const rows = await this.#database
+  async listActorGrants(
+    input: { installationId: string; actorId: string },
+    database: DatabaseExecutor = this.#database,
+  ): Promise<CredentialGrant[]> {
+    const rows = await database
       .selectFrom('shelf_actor_grants as actor_grant')
       .innerJoin('shelf_actors as actor', 'actor.actor_id', 'actor_grant.actor_id')
       .select([
@@ -574,6 +631,16 @@ export class PostgresAuthRepository implements AccessCredentialRepository {
           last_used_at: null,
         })
         .execute();
+      await transaction
+        .insertInto('shelf_credential_grants')
+        .columns(['credential_id', 'workspace_id', 'action'])
+        .expression((builder) =>
+          builder
+            .selectFrom('shelf_credential_grants')
+            .select([builder.val(input.credentialId).as('credential_id'), 'workspace_id', 'action'])
+            .where('credential_id', '=', input.previousCredentialId),
+        )
+        .execute();
       await appendEvent(transaction, {
         eventType: 'access-credential.rotated',
         installationId: previous.installation_id,
@@ -626,48 +693,50 @@ export class PostgresAuthRepository implements AccessCredentialRepository {
     return rows.map(credentialSummary);
   }
 
+  #credentialDetails(database: DatabaseExecutor = this.#database) {
+    return database
+      .selectFrom('shelf_access_credentials as credential')
+      .innerJoin('shelf_actors as actor', 'actor.actor_id', 'credential.actor_id')
+      .select([
+        'credential.credential_id',
+        'credential.actor_id',
+        'credential.created_by_actor_id',
+        'actor.actor_name',
+        'actor.disabled_at',
+        'credential.created_at',
+        'credential.expires_at',
+        'credential.revoked_at',
+        'credential.last_used_at',
+      ])
+      .select((builder) => [
+        jsonArrayFrom(
+          builder
+            .selectFrom('shelf_credential_grants as grant')
+            .select(['grant.workspace_id as workspaceId', 'grant.action'])
+            .whereRef('grant.credential_id', '=', 'credential.credential_id')
+            .orderBy('grant.workspace_id')
+            .orderBy('grant.action'),
+        ).as('grants'),
+        builder
+          .selectFrom('shelf_auth_events as event')
+          .select('event.occurred_at')
+          .whereRef('event.credential_id', '=', 'credential.credential_id')
+          .where('event.event_type', '=', 'access-credential.grants-updated')
+          .orderBy('event.event_sequence', 'desc')
+          .limit(1)
+          .as('grants_updated_at'),
+      ]);
+  }
+
   async listInstallationCredentials(
     installationId: string,
   ): Promise<InstallationCredentialSummary[]> {
-    const [rows, grants] = await Promise.all([
-      this.#database
-        .selectFrom('shelf_access_credentials as credential')
-        .innerJoin('shelf_actors as actor', 'actor.actor_id', 'credential.actor_id')
-        .select([
-          'credential.credential_id',
-          'credential.actor_id',
-          'actor.actor_name',
-          'credential.created_at',
-          'credential.expires_at',
-          'credential.revoked_at',
-          'credential.last_used_at',
-        ])
-        .where('credential.installation_id', '=', installationId)
-        .orderBy('credential.created_at')
-        .orderBy('credential.credential_id')
-        .execute(),
-      this.#database
-        .selectFrom('shelf_actor_grants')
-        .select(['actor_id', 'workspace_id', 'action'])
-        .where('installation_id', '=', installationId)
-        .orderBy('workspace_id')
-        .orderBy('action')
-        .execute(),
-    ]);
-    const grantsByActor = new Map<
-      string,
-      Array<{ workspaceId: string; action: CredentialGrant['action'] }>
-    >();
-    for (const grant of grants) {
-      const actorGrants = grantsByActor.get(grant.actor_id) ?? [];
-      actorGrants.push({ workspaceId: grant.workspace_id, action: grant.action });
-      grantsByActor.set(grant.actor_id, actorGrants);
-    }
-    return rows.map((row) => ({
-      ...credentialSummary(row),
-      actorName: row.actor_name,
-      grants: [...(grantsByActor.get(row.actor_id) ?? [])],
-    }));
+    const rows = await this.#credentialDetails()
+      .where('credential.installation_id', '=', installationId)
+      .orderBy('credential.created_at')
+      .orderBy('credential.credential_id')
+      .execute();
+    return rows.map(credentialDetails);
   }
 
   async listInstallationCredentialPage(input: {
@@ -683,18 +752,7 @@ export class PostgresAuthRepository implements AccessCredentialRepository {
     if (input.cursor !== undefined && cursor === undefined) {
       throw new InvalidCredentialPageError();
     }
-    let query = this.#database
-      .selectFrom('shelf_access_credentials as credential')
-      .innerJoin('shelf_actors as actor', 'actor.actor_id', 'credential.actor_id')
-      .select([
-        'credential.credential_id',
-        'credential.actor_id',
-        'actor.actor_name',
-        'credential.created_at',
-        'credential.expires_at',
-        'credential.revoked_at',
-        'credential.last_used_at',
-      ])
+    let query = this.#credentialDetails()
       .where('credential.installation_id', '=', input.installationId)
       .orderBy('credential.created_at', 'desc')
       .orderBy('credential.credential_id', 'desc')
@@ -703,10 +761,9 @@ export class PostgresAuthRepository implements AccessCredentialRepository {
     if (workspaceId !== undefined) {
       query = query.where(({ exists, selectFrom }) =>
         exists(
-          selectFrom('shelf_actor_grants as scoped_grant')
-            .select('scoped_grant.actor_id')
-            .whereRef('scoped_grant.actor_id', '=', 'credential.actor_id')
-            .whereRef('scoped_grant.installation_id', '=', 'credential.installation_id')
+          selectFrom('shelf_credential_grants as scoped_grant')
+            .select('scoped_grant.credential_id')
+            .whereRef('scoped_grant.credential_id', '=', 'credential.credential_id')
             .where('scoped_grant.workspace_id', '=', workspaceId),
         ),
       );
@@ -724,32 +781,9 @@ export class PostgresAuthRepository implements AccessCredentialRepository {
     }
     const rows = await query.execute();
     const pageRows = rows.slice(0, input.limit);
-    const actorIds = [...new Set(pageRows.map((row) => row.actor_id))];
-    const grants =
-      actorIds.length === 0
-        ? []
-        : await this.#database
-            .selectFrom('shelf_actor_grants')
-            .select(['actor_id', 'workspace_id', 'action'])
-            .where('installation_id', '=', input.installationId)
-            .where('actor_id', 'in', actorIds)
-            .orderBy('workspace_id')
-            .orderBy('action')
-            .execute();
-    const grantsByActor = new Map<string, InstallationCredentialSummary['grants']>();
-    for (const grant of grants) {
-      const actorGrants = grantsByActor.get(grant.actor_id) ?? [];
-      actorGrants.push({ workspaceId: grant.workspace_id, action: grant.action });
-      grantsByActor.set(grant.actor_id, actorGrants);
-    }
-    const items = pageRows.map((row) => ({
-      ...credentialSummary(row),
-      actorName: row.actor_name,
-      grants: [...(grantsByActor.get(row.actor_id) ?? [])],
-    }));
     const last = pageRows.at(-1);
     return {
-      items,
+      items: pageRows.map(credentialDetails),
       ...(rows.length <= input.limit || last === undefined
         ? {}
         : {
@@ -765,35 +799,80 @@ export class PostgresAuthRepository implements AccessCredentialRepository {
     installationId: string,
     credentialId: string,
   ): Promise<InstallationCredentialSummary | undefined> {
-    const row = await this.#database
-      .selectFrom('shelf_access_credentials as credential')
-      .innerJoin('shelf_actors as actor', 'actor.actor_id', 'credential.actor_id')
-      .select([
-        'credential.credential_id',
-        'credential.actor_id',
-        'actor.actor_name',
-        'credential.created_at',
-        'credential.expires_at',
-        'credential.revoked_at',
-        'credential.last_used_at',
-      ])
+    const row = await this.#credentialDetails()
       .where('credential.installation_id', '=', installationId)
       .where('credential.credential_id', '=', credentialId)
       .executeTakeFirst();
-    if (row === undefined) return undefined;
-    const grants = await this.#database
-      .selectFrom('shelf_actor_grants')
-      .select(['workspace_id', 'action'])
-      .where('installation_id', '=', installationId)
-      .where('actor_id', '=', row.actor_id)
-      .orderBy('workspace_id')
-      .orderBy('action')
-      .execute();
-    return {
-      ...credentialSummary(row),
-      actorName: row.actor_name,
-      grants: grants.map((grant) => ({ workspaceId: grant.workspace_id, action: grant.action })),
-    };
+    return row === undefined ? undefined : credentialDetails(row);
+  }
+
+  async replaceCredentialGrants(
+    input: ReplaceCredentialGrantsInput,
+  ): Promise<ReplacedCredentialGrants> {
+    return this.#database.transaction().execute(async (transaction) => {
+      // Lock before reading grant rows so a waiting editor sees the latest committed set.
+      const locked = await transaction
+        .selectFrom('shelf_access_credentials')
+        .select('credential_id')
+        .where('installation_id', '=', input.installationId)
+        .where('credential_id', '=', input.credentialId)
+        .forUpdate()
+        .executeTakeFirst();
+      if (locked === undefined) throw new DashboardGrantDeniedError();
+      const row = await this.#credentialDetails(transaction)
+        .where('credential.credential_id', '=', locked.credential_id)
+        .executeTakeFirstOrThrow();
+      if (row.created_by_actor_id !== input.actorId) throw new DashboardGrantDeniedError();
+      const now = new Date();
+      if (
+        row.revoked_at !== null ||
+        row.disabled_at !== null ||
+        (row.expires_at !== null && row.expires_at <= now)
+      ) {
+        throw new AccessCredentialNotFoundError();
+      }
+      assertDashboardGrantsHeld(await this.listActorGrants(input, transaction), input.grants);
+      const previous = new Set(row.grants.map(credentialGrantKey));
+      if (
+        previous.size !== input.expectedGrants.length ||
+        input.expectedGrants.some((grant) => !previous.has(credentialGrantKey(grant)))
+      ) {
+        throw new InvalidCredentialGrantsError(
+          'Permissions changed since you opened this dialog. Close it and try again.',
+        );
+      }
+      const next = new Set(input.grants.map(credentialGrantKey));
+      const removed = row.grants.some((grant) => !next.has(credentialGrantKey(grant)));
+      if (!removed && next.size === previous.size)
+        return { credential: credentialDetails(row), removed };
+
+      await transaction
+        .deleteFrom('shelf_credential_grants')
+        .where('credential_id', '=', input.credentialId)
+        .execute();
+      await transaction
+        .insertInto('shelf_credential_grants')
+        .values(
+          input.grants.map((grant) => ({
+            credential_id: input.credentialId,
+            workspace_id: grant.workspaceId,
+            action: grant.action,
+          })),
+        )
+        .execute();
+      await appendEvent(transaction, {
+        eventType: 'access-credential.grants-updated',
+        installationId: input.installationId,
+        actorId: row.actor_id,
+        credentialId: input.credentialId,
+        performedByActorId: input.actorId,
+        occurredAt: now,
+      });
+      return {
+        credential: { ...credentialDetails(row), grants: input.grants, grantsUpdatedAt: now },
+        removed,
+      };
+    });
   }
 
   async listAuthEvents(installationId: string): Promise<AuthEvent[]> {

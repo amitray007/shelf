@@ -320,7 +320,11 @@ export async function commitYjsUpdate(
               capture(
                 candidate,
                 introduced,
-                authority,
+                {
+                  installationId: authority.installationId,
+                  actorId: authority.actorId,
+                  ...(authority.kind === 'access-credential' ? { credentialId: authority.id } : {}),
+                },
                 signal,
                 agent === undefined && authority.kind === 'human-session' ? kind : undefined,
               ),

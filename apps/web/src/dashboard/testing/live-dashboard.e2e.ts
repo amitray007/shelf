@@ -270,3 +270,81 @@ test('renders a sealed slide through the shared schema without deck controls', a
   await expect(preview.getByText('Q1 milestones')).toBeVisible();
   await expect(preview.getByRole('button')).toHaveCount(0);
 });
+
+test('edits an existing credential from Access', async ({ page }, testInfo) => {
+  await page.setViewportSize({ width: 1440, height: 900 });
+  await signIn(page);
+  const actorName = `Release agent (${testInfo.project.name})`;
+  const workspaceId = 'workspace-main';
+  const issue = await page.request.post('/api/v1/access-credentials', {
+    headers: { origin: new URL(page.url()).origin },
+    data: {
+      actorName,
+      grants: [
+        { workspaceId, action: 'file.publish' },
+        { workspaceId, action: 'revision.read' },
+      ],
+    },
+  });
+  expect(issue.status()).toBe(201);
+  await page.getByRole('link', { name: 'Access', exact: true }).click();
+  const row = page.getByRole('row').filter({ hasText: actorName });
+  await expect(row.getByText('Publish files', { exact: true })).toBeVisible();
+  const actions = row.getByRole('button', { name: `Actions for ${actorName}` });
+  await actions.press('Enter');
+  await page.getByRole('menuitem', { name: 'Edit permissions' }).press('Enter');
+  const dialog = page.getByRole('dialog', { name: 'Edit permissions' });
+  await expect(dialog.getByRole('button', { name: 'Cancel' })).toBeFocused();
+  const live = dialog.getByRole('checkbox', { name: 'Edit live artifacts' });
+  await live.press('Space');
+  await expect(live).toBeChecked();
+  const publish = dialog.getByRole('checkbox', { name: 'Publish files' });
+  await publish.press('Space');
+  await expect(publish).not.toBeChecked();
+  const capture = async (stage: string) => {
+    if (testInfo.project.name !== 'chromium') return;
+    const path = (theme: string) => join(screenshots, 'credential-grants', `${stage}-${theme}.png`);
+    await page.screenshot({ animations: 'disabled', path: path('dark') });
+    // The app ships in dark mode. Capture a light palette preview for design review.
+    const light = {
+      'color-scheme': 'light',
+      '--canvas': 'var(--canvas-light)',
+      '--surface': 'var(--surface-light)',
+      '--elevated': '#ffffff',
+      '--line': '#dedee2',
+      '--line-strong': 'var(--line-strong-light)',
+      '--text': 'var(--text-light)',
+      '--text-subtle': '#35353a',
+      '--text-muted': '#595962',
+      '--action-ink': 'var(--action-ink-light)',
+      '--proof': '#23723a',
+    };
+    await page.evaluate((properties) => {
+      document.documentElement.dataset.mode = 'light';
+      for (const [key, value] of Object.entries(properties)) {
+        document.documentElement.style.setProperty(key, value);
+      }
+    }, light);
+    await page.screenshot({ animations: 'disabled', path: path('light') });
+    await page.evaluate((keys) => {
+      document.documentElement.dataset.mode = 'dark';
+      for (const key of keys) document.documentElement.style.removeProperty(key);
+    }, Object.keys(light));
+  };
+  await capture('dialog');
+  await dialog.getByRole('button', { name: 'Review changes' }).press('Enter');
+  const confirm = page.getByRole('dialog', { name: 'Confirm permission changes' });
+  await expect(confirm.getByRole('button', { name: 'Back' })).toBeFocused();
+  await expect(confirm.getByText('Added', { exact: true })).toBeVisible();
+  await expect(confirm.getByText('Removed', { exact: true })).toBeVisible();
+  await expect(confirm.getByText('Running agents will lose access')).toBeVisible();
+  await capture('confirmation');
+  await confirm.getByRole('button', { name: 'Save permissions' }).press('Enter');
+  await expect(confirm).toBeHidden();
+  await expect(page.getByRole('status')).toContainText(`Permissions saved for ${actorName}`);
+  await expect(row.getByText('Edit live artifacts', { exact: true })).toBeVisible();
+  await expect(row.getByText('Publish files', { exact: true })).toHaveCount(0);
+  await expect(row.getByText(/Permissions changed/u)).toBeVisible();
+  await expect(actions).toBeFocused();
+  await capture('row');
+});

@@ -516,6 +516,7 @@ export const credentialPage = {
       expiresAt: null,
       revokedAt: null,
       lastUsedAt: null,
+      grantsUpdatedAt: null,
       grants: [
         { workspaceId, action: 'file.publish' },
         { workspaceId, action: 'revision.read' },
@@ -529,6 +530,7 @@ export const credentialPage = {
       expiresAt: '2026-08-17T10:00:00.000Z',
       revokedAt: null,
       lastUsedAt: '2026-08-16T12:00:00.000Z',
+      grantsUpdatedAt: null,
       grants: [{ workspaceId, action: 'revision.read' }],
     },
   ],

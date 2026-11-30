@@ -24,6 +24,9 @@ function accessService(): DashboardAccessService {
       throw new Error('unused');
     }),
     list: vi.fn(async () => ({ items: [] })),
+    updateGrants: vi.fn(async () => {
+      throw new Error('unused');
+    }),
     revoke: vi.fn(async () => {
       throw new Error('unused');
     }),

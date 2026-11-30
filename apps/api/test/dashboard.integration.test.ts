@@ -40,6 +40,17 @@ function accessService(): DashboardAccessService {
         },
       ],
     })),
+    updateGrants: vi.fn(async (input) => ({
+      credential: {
+        credentialId: input.credentialId,
+        actorId: 'act_agent',
+        actorName: 'release-agent',
+        createdAt: new Date('2026-08-18T00:00:00.000Z'),
+        grantsUpdatedAt: new Date('2026-08-19T00:00:00.000Z'),
+        grants: input.grants,
+      },
+      removed: false,
+    })),
     revoke: vi.fn(async (input) => ({
       credentialId: input.credentialId,
       revoked: true as const,
@@ -199,6 +210,7 @@ describe('dashboard HTTP API', () => {
           expiresAt: null,
           revokedAt: null,
           lastUsedAt: null,
+          grantsUpdatedAt: null,
           grants: [{ workspaceId: 'workspace-main', action: 'revision.read' }],
         },
       ],

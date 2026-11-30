@@ -33,11 +33,17 @@ beforeAll(async () => {
       async issue() {
         throw new Error('OpenAPI fixture does not issue credentials.');
       },
+      async updateGrants() {
+        throw new Error('OpenAPI fixture does not update credentials.');
+      },
       async revoke() {
         throw new Error('OpenAPI fixture does not revoke credentials.');
       },
       async createWorkspace() {
         throw new Error('OpenAPI fixture does not create workspaces.');
+      },
+      async deleteWorkspace() {
+        throw new Error('OpenAPI fixture does not delete workspaces.');
       },
     },
   });
@@ -263,6 +269,12 @@ describe('OpenAPI v1', () => {
       ['paths', '/api/v1/access-credentials', 'post', 'operationId'],
       'issueDashboardCredentialV1',
     );
+    const credentialPath = '/api/v1/access-credentials/{credentialId}';
+    expect(document).toHaveProperty(
+      ['paths', credentialPath, 'patch', 'operationId'],
+      'updateDashboardCredentialGrantsV1',
+    );
+    expect(document.paths?.[credentialPath]?.patch?.security).toEqual([{ cookieAuth: [] }]);
     expect(document).toHaveProperty(
       ['paths', '/api/v1/access-credentials/{credentialId}', 'delete', 'operationId'],
       'revokeDashboardCredentialV1',

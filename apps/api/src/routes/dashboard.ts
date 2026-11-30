@@ -2,6 +2,7 @@ import {
   AccessCredentialNotFoundError,
   type DashboardAccessService,
   DashboardGrantDeniedError,
+  InvalidCredentialGrantsError,
   InvalidCredentialPageError,
   InvalidWorkspaceIdError,
   type ManagedAccessCredentialSummary,
@@ -13,6 +14,8 @@ import {
 import {
   type DashboardCredentialIssueRequest,
   DashboardCredentialIssueRequestSchema,
+  type DashboardCredentialUpdateRequest,
+  DashboardCredentialUpdateRequestSchema,
   WORKSPACE_ID_PATTERN,
   WorkspaceCreateRequestSchema,
 } from '@shelf/contracts';
@@ -67,6 +70,7 @@ function summary(value: ManagedAccessCredentialSummary) {
     expiresAt: nullableDate(value.expiresAt),
     revokedAt: nullableDate(value.revokedAt),
     lastUsedAt: nullableDate(value.lastUsedAt),
+    grantsUpdatedAt: nullableDate(value.grantsUpdatedAt),
     grants: value.grants,
   };
 }
@@ -100,6 +104,9 @@ function mapDashboardError(error: unknown): never {
   if (error instanceof WorkspaceNotFoundError) throw new AuthorizationDeniedError();
   if (error instanceof OwnerGrantDeniedError) throw new AuthorizationDeniedError();
   if (error instanceof DashboardGrantDeniedError) throw new AuthorizationDeniedError();
+  if (error instanceof InvalidCredentialGrantsError) {
+    throw new ShelfCoreError('INVALID_REQUEST', error.message, { retryable: false });
+  }
   if (error instanceof InvalidCredentialPageError) {
     throw new ShelfCoreError('INVALID_REQUEST', 'The credential page cursor is invalid.', {
       retryable: false,
@@ -293,6 +300,38 @@ export function registerDashboardRoutes(
           expiresAt: nullableDate(issued.expiresAt),
           grants: issued.grants,
         });
+      } catch (error) {
+        mapDashboardError(error);
+      }
+    },
+  );
+
+  app.patch<{ Params: { credentialId: string }; Body: DashboardCredentialUpdateRequest }>(
+    '/api/v1/access-credentials/:credentialId',
+    {
+      schema: {
+        operationId: 'updateDashboardCredentialGrantsV1',
+        summary: 'Replace the permissions on one active access credential',
+        security: [{ cookieAuth: [] }],
+        tags: ['access'],
+        params: CredentialParamsSchema,
+        body: DashboardCredentialUpdateRequestSchema,
+        response: { 200: Type.Ref('DashboardCredentialSummary'), ...errors },
+      },
+    },
+    async (request, reply) => {
+      noStore(reply);
+      const identity = await authenticateHumanSession(request, dependencies.authenticator);
+      const { credentialId } = request.params;
+      try {
+        const { credential, removed } = await dependencies.access.updateGrants({
+          installationId: identity.installationId,
+          actorId: identity.actorId,
+          credentialId,
+          ...request.body,
+        });
+        if (removed) liveRevocationsFor(app).publish({ kind: 'credential', id: credentialId });
+        return summary(credential);
       } catch (error) {
         mapDashboardError(error);
       }
