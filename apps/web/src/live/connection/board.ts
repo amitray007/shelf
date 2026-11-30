@@ -1,5 +1,6 @@
 import * as syncCore from '@tldraw/sync-core';
 import type { TLPersistentClientSocket } from '@tldraw/sync-core';
+import { squashRecordDiffs, type RecordsDiff, type TLRecord, type TLStore } from 'tldraw';
 
 import type { LiveSyncSource, LiveSyncState } from '../editor-module.js';
 
@@ -7,25 +8,53 @@ interface DataFrame {
   type: 'push_result';
   clientClock: number;
   serverClock: number;
-  action: 'commit' | 'discard' | object;
+  action: 'commit' | 'discard' | { rebaseWithDiff: BoardDiff };
 }
 
 interface PatchFrame {
-  type: 'patch' | 'connect';
+  type: 'patch';
   serverClock: number;
+  diff: BoardDiff;
 }
+
+interface ConnectFrame {
+  type: 'connect';
+  connectRequestId: string;
+  hydrationType: 'wipe_all' | 'wipe_presence';
+  serverClock: number;
+  diff: BoardDiff;
+  schema: unknown;
+  protocolVersion: number;
+  isReadonly: boolean;
+}
+
+type BoardPatch = Record<string, BoardValueOp>;
+type BoardValueOp =
+  | ['put', unknown]
+  | ['delete']
+  | ['patch', BoardPatch]
+  | ['append', unknown[] | string, number];
+type BoardOp = ['put', TLRecord] | ['patch', BoardPatch] | ['remove'];
+type BoardDiff = Record<string, BoardOp>;
+type BoardEdits = RecordsDiff<TLRecord>;
+
 type Incoming =
   | DataFrame
   | PatchFrame
+  | ConnectFrame
   | { type: 'data'; data: (DataFrame | PatchFrame)[] }
   | { type: 'custom'; data: unknown }
   | { type: 'other' };
-type Outgoing = object & { type?: string; clientClock?: number; diff?: unknown };
+type Outgoing = object & { type?: string; clientClock?: number; diff?: BoardDiff };
 
-// The pinned SDK exports its reconnecting adapter at runtime, but omits it from its public types.
-const { ClientWebSocketAdapter } = syncCore as unknown as {
-  ClientWebSocketAdapter: new (uri: () => Promise<string>) => TLPersistentClientSocket;
-};
+// The pinned SDK exports these protocol helpers at runtime and omits their public types.
+const { ClientWebSocketAdapter, applyObjectDiff, diffRecord, getNetworkDiff } =
+  syncCore as unknown as {
+    ClientWebSocketAdapter: new (uri: () => Promise<string>) => TLPersistentClientSocket;
+    applyObjectDiff(record: TLRecord, patch: BoardPatch): TLRecord;
+    diffRecord(before: object, after: object): BoardPatch | null;
+    getNetworkDiff(edits: BoardEdits): BoardDiff | null;
+  };
 
 export function boardSharePath(source: LiveSyncSource | undefined): string | undefined {
   if (source?.kind === 'public') {
@@ -84,7 +113,7 @@ interface BoardConnectionOptions {
   artifactId: string;
   edit: boolean;
   onFrame(message: Incoming): void;
-  onPush(clientClock: number): void;
+  onPush(clientClock: number, diff: BoardDiff): void;
   onDisconnect(): void;
   onEpochChanged(): void;
 }
@@ -125,7 +154,12 @@ export class BoardSocket extends ClientWebSocketAdapter {
     this.onReceiveMessage((message) => {
       const frame = message as Incoming;
       if (frame.type === 'custom') this.#roomId = boardRoomId(frame.data) ?? this.#roomId;
-      options.onFrame(frame);
+      if (frame.type === 'connect') {
+        // Inspect the Store after SDK hydration, before its frame-throttled replay.
+        queueMicrotask(() => {
+          if (this.connectionStatus === 'online') options.onFrame(frame);
+        });
+      } else options.onFrame(frame);
     });
     this.onStatusChange(({ status }) => {
       if (status !== 'online') options.onDisconnect();
@@ -149,7 +183,7 @@ export class BoardSocket extends ClientWebSocketAdapter {
       message.clientClock !== undefined &&
       this.connectionStatus === 'online'
     ) {
-      this.#options.onPush(message.clientClock);
+      this.#options.onPush(message.clientClock, message.diff);
     }
     super.sendMessage(message);
   }
@@ -207,31 +241,146 @@ export function trackBoardAssetCommits() {
   };
 }
 
+function applyBoardOp(before: TLRecord | undefined, operation: BoardOp): TLRecord | undefined {
+  if (operation[0] === 'put') return operation[1];
+  if (operation[0] === 'patch' && before !== undefined)
+    return applyObjectDiff(before, operation[1]);
+  return undefined;
+}
+
+function includesBoardPatch(record: unknown, patch: BoardPatch): boolean {
+  if (typeof record !== 'object' || record === null) return false;
+  return Object.entries(patch).every(([key, operation]) => {
+    const value = (record as Record<string, unknown>)[key];
+    switch (operation[0]) {
+      case 'put':
+        return diffRecord({ value }, { value: operation[1] }) === null;
+      case 'delete':
+        return !Object.hasOwn(record, key);
+      case 'patch':
+        return includesBoardPatch(value, operation[1]);
+      case 'append': {
+        const [, suffix, offset] = operation;
+        if (typeof value === 'string')
+          return value.slice(offset, offset + suffix.length) === suffix;
+        return (
+          Array.isArray(value) &&
+          diffRecord({ value: value.slice(offset, offset + suffix.length) }, { value: suffix }) ===
+            null
+        );
+      }
+      default:
+        return false;
+    }
+  });
+}
+
+function includesBoardEdit(record: TLRecord | undefined, operation: BoardOp): boolean {
+  if (operation[0] === 'remove') return record === undefined;
+  if (operation[0] === 'patch') return includesBoardPatch(record, operation[1]);
+  return record !== undefined && diffRecord(record, operation[1]) === null;
+}
+
+function reconcileBoardEdits(
+  records: ReadonlyMap<string, TLRecord>,
+  diff: BoardDiff,
+  store: TLStore,
+) {
+  const edits: BoardEdits = { added: {}, removed: {}, updated: {} };
+  let hydrated = false;
+  let dropped = false;
+  for (const [id, operation] of Object.entries(diff)) {
+    const before = records.get(id);
+    const after = store.get(id as TLRecord['id']);
+    dropped ||= !includesBoardEdit(after, operation);
+    if (includesBoardEdit(before, operation)) {
+      hydrated = true;
+    } else if (before === undefined && after !== undefined) {
+      edits.added[after.id] = after;
+    } else if (before !== undefined) {
+      if (after === undefined) edits.removed[before.id] = before;
+      else if (diffRecord(before, after) !== null) edits.updated[after.id] = [before, after];
+    }
+  }
+  return { edits, hydrated, dropped };
+}
+
 export function trackBoardSaves(onChange: (state: SaveState) => void) {
-  const pending = new Set<number>();
-  let queued = false;
+  // Only server-accepted records belong here. The editor's Store includes speculative changes.
+  const confirmed = new Map<string, TLRecord>();
+  const pending = new Map<number, { edits: BoardEdits | null; diff: BoardDiff; replay: boolean }>();
+  let store: TLStore | undefined;
+  let queued: BoardEdits | null = null;
+  let replayQueued = false;
+  let hydratedClock: number | undefined;
   let acknowledgedClock = -1;
   let savedClock = -1;
   let sequence: number | null = null;
   let roomId: string | undefined;
   let lost = false;
   let lostOnRestart = false;
+  let lostOnRebase = false;
   let reconnecting = false;
 
   function unsaved() {
-    return queued || pending.size > 0 || acknowledgedClock > savedClock;
+    return (
+      queued !== null ||
+      pending.size > 0 ||
+      hydratedClock !== undefined ||
+      acknowledgedClock > savedClock
+    );
   }
 
-  function receiveData(event: Incoming) {
-    if (event.type === 'push_result' && pending.delete(event.clientClock)) {
-      if (event.action === 'discard') {
-        lost = true;
-      } else {
-        acknowledgedClock = Math.max(acknowledgedClock, event.serverClock);
-        if (!unsaved()) lost = false;
-      }
-      publish();
+  function applyConfirmed(diff: BoardDiff) {
+    for (const [id, operation] of Object.entries(diff)) {
+      const record = applyBoardOp(confirmed.get(id), operation);
+      if (record === undefined) confirmed.delete(id);
+      // Presence is replaced on each handshake and has no document durability.
+      else if (record.typeName !== 'instance_presence') confirmed.set(id, record);
     }
+  }
+
+  function receiveData(event: DataFrame | PatchFrame) {
+    if (event.type === 'patch') {
+      applyConfirmed(event.diff);
+      return;
+    }
+    const push = pending.get(event.clientClock);
+    if (!push) return;
+    pending.delete(event.clientClock);
+    if (event.action === 'commit') applyConfirmed(push.diff);
+    else if (event.action !== 'discard') applyConfirmed(event.action.rebaseWithDiff);
+    const dropped =
+      push.replay &&
+      Object.entries(push.diff).some(
+        ([id, operation]) => !includesBoardEdit(confirmed.get(id), operation),
+      );
+    lostOnRebase ||= dropped;
+    if (event.action === 'discard' && (!push.replay || dropped)) lost = true;
+    else {
+      acknowledgedClock = Math.max(acknowledgedClock, event.serverClock);
+      if (!unsaved()) lost = false;
+    }
+    publish();
+  }
+
+  function receiveConnect(event: ConnectFrame) {
+    if (event.hydrationType === 'wipe_all') confirmed.clear();
+    applyConfirmed(event.diff);
+    if (!reconnecting) return;
+    reconnecting = false;
+
+    const diff = queued === null ? null : getNetworkDiff(queued);
+    if (diff === null || store === undefined) {
+      queued = null;
+      return;
+    }
+    const { edits, hydrated, dropped } = reconcileBoardEdits(confirmed, diff, store);
+    queued = getNetworkDiff(edits) === null ? null : edits;
+    replayQueued = queued !== null;
+    if (hydrated) hydratedClock = event.serverClock;
+    lostOnRebase ||= dropped;
+    publish();
   }
 
   function publish() {
@@ -240,25 +389,36 @@ export function trackBoardSaves(onChange: (state: SaveState) => void) {
         editedThrough: unsaved() ? (sequence ?? 0) + 1 : null,
         persistedThrough: sequence,
       },
-      lostEdits: lost || lostOnRestart,
+      lostEdits: lost || lostOnRestart || lostOnRebase,
     });
   }
 
   return {
-    localEdit() {
-      queued = true;
-      publish();
+    observe(next: TLStore) {
+      store = next;
+      const stop = next.listen(
+        ({ changes }) => {
+          queued = queued === null ? changes : squashRecordDiffs([queued, changes]);
+          publish();
+        },
+        { source: 'user', scope: 'document' },
+      );
+      return () => {
+        stop();
+        if (store === next) store = undefined;
+      };
     },
-    sent(clientClock: number) {
-      queued = false;
-      pending.add(clientClock);
+    sent(clientClock: number, diff: BoardDiff) {
+      pending.set(clientClock, { edits: queued, diff, replay: replayQueued });
+      queued = null;
+      replayQueued = false;
       publish();
     },
     receive(event: Incoming) {
-      if (event.type !== 'data' && event.type !== 'push_result') return;
+      if (event.type === 'connect') receiveConnect(event);
       if (event.type === 'data') {
         for (const entry of event.data) receiveData(entry);
-      } else {
+      } else if (event.type === 'push_result' || event.type === 'patch') {
         receiveData(event);
       }
     },
@@ -287,10 +447,9 @@ export function trackBoardSaves(onChange: (state: SaveState) => void) {
         roomId = nextRoomId;
       }
       if (data.documentClock < savedClock) return;
-      if (reconnecting && nextRoomId !== undefined) {
-        // Reconnect hydration can satisfy the old diffs without sending another push.
-        queued = false;
-        reconnecting = false;
+      if (nextRoomId !== undefined && hydratedClock !== undefined) {
+        acknowledgedClock = Math.max(acknowledgedClock, hydratedClock);
+        hydratedClock = undefined;
       }
       savedClock = data.documentClock;
       if (!firstRoom) sequence = data.sequence;
@@ -298,12 +457,18 @@ export function trackBoardSaves(onChange: (state: SaveState) => void) {
       publish();
     },
     disconnected() {
-      queued ||= pending.size > 0;
-      pending.clear();
       lost ||= unsaved();
+      lostOnRebase ||= hydratedClock !== undefined;
+      hydratedClock = undefined;
+      const edits = [...pending.values()].flatMap((push) =>
+        push.edits === null ? [] : [push.edits],
+      );
+      if (queued !== null) edits.push(queued);
+      queued = edits.length === 0 ? null : squashRecordDiffs(edits);
+      pending.clear();
       reconnecting = true;
       publish();
     },
-    lostEdits: () => lost || lostOnRestart,
+    lostEdits: () => unsaved() || lost || lostOnRestart || lostOnRebase,
   };
 }

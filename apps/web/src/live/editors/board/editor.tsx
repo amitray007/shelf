@@ -59,7 +59,7 @@ function BoardSession({
         artifactId,
         edit,
         onFrame(frame) {
-          tracker.receive(frame);
+          if (edit) tracker.receive(frame);
           if (source.kind !== 'member') assetCommits.receive(frame);
         },
         onPush: tracker.sent,
@@ -110,14 +110,7 @@ function BoardSession({
     [collaborators],
   );
 
-  useEffect(
-    () =>
-      editor?.store.listen(tracker.localEdit, {
-        source: 'user',
-        scope: 'document',
-      }),
-    [editor, tracker],
-  );
+  useEffect(() => editor && tracker.observe(editor.store), [editor, tracker]);
   useEffect(() => {
     const connection =
       store.status === 'loading'
