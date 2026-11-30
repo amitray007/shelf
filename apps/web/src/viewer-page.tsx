@@ -406,7 +406,10 @@ function RevisionViewerPage({ payload }: { payload: PublicSharePayload }) {
       updateCheck.current = null;
     };
   }, [checkForUpdates]);
+  // A live working view already shows every change as it syncs, so a newer sealed revision is not news.
+  const liveWorking = payload.kind === 'live' && !payload.sealed;
   const hasNewUpdate =
+    !liveWorking &&
     payload.resolution.target.mode === 'latest' &&
     latestAvailable !== undefined &&
     latestAvailable.revisionId !== shareLatestRevision(payload.resolution).revisionId;
