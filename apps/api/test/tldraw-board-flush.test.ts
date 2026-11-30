@@ -48,7 +48,7 @@ function setup(state: Uint8Array) {
     () => undefined,
   );
 
-  function attach(actorId: string) {
+  function attach(actorId: string, reconnect?: { roomId: string; resyncOnRoomChange?: boolean }) {
     const handlers = new Map<string, (data: Buffer, binary: boolean) => void>();
     const socket = {
       OPEN: 1,
@@ -76,6 +76,7 @@ function setup(state: Uint8Array) {
             protocolVersion: 8,
             lastServerClock: -1,
             schema: snapshots.boardSchema.serialize(),
+            ...reconnect,
           }),
         ),
       },
@@ -102,6 +103,40 @@ function setup(state: Uint8Array) {
 afterEach(() => {
   vi.restoreAllMocks();
   vi.useRealTimers();
+});
+
+it('requests a fresh sync client when an editor reconnects to a replacement room', () => {
+  const original = setup(snapshots.emptyBoardSnapshot());
+  const replacement = setup(snapshots.emptyBoardSnapshot());
+  try {
+    const initial = original.attach('editor');
+    const { data } = JSON.parse(initial.socket.send.mock.lastCall?.[0] as string) as {
+      data: { roomId: string };
+    };
+    const reconnect = { roomId: data.roomId, resyncOnRoomChange: true };
+    const sameRoom = original.attach('editor', reconnect);
+    expect(JSON.parse(sameRoom.socket.send.mock.calls[0]?.[0] as string)).toMatchObject({
+      type: 'connect',
+    });
+
+    const stale = replacement.attach('editor', reconnect);
+    expect(stale.socket.send).toHaveBeenCalledExactlyOnceWith(
+      JSON.stringify({ type: 'custom', data: { type: 'board-resync' } }),
+    );
+    expect(stale.socket.close).toHaveBeenCalledOnce();
+
+    const fresh = replacement.attach('editor');
+    const legacy = replacement.attach('legacy', { roomId: data.roomId });
+    for (const peer of [fresh, legacy]) {
+      expect(JSON.parse(peer.socket.send.mock.calls[0]?.[0] as string)).toMatchObject({
+        type: 'connect',
+        hydrationType: 'wipe_all',
+      });
+    }
+  } finally {
+    original.room.close();
+    replacement.room.close();
+  }
 });
 
 it.each([2, 3])('keeps %i alternating editors connected during a drawing burst', async (count) => {
