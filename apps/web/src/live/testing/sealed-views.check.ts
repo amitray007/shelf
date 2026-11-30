@@ -1,12 +1,16 @@
 import { randomUUID } from 'node:crypto';
+import { readFile } from 'node:fs/promises';
 import { join } from 'node:path';
+import { MessageType } from '@hocuspocus/provider';
 import {
   expect,
   test,
   type APIRequestContext,
   type APIResponse,
   type Page,
+  type WebSocketRoute,
 } from '@playwright/test';
+import { createDecoder, readVarString, readVarUint } from 'lib0/decoding';
 
 const origin = process.env.SHELF_SEALED_VIEWS_ORIGIN;
 const headers = { authorization: `Bearer ${process.env.SHELF_TOKEN ?? ''}` };
@@ -44,6 +48,7 @@ async function createFixture(
   request: APIRequestContext,
   liveType: 'board' | 'sheet' | 'slides' | 'doc',
   title: string,
+  slots = [slot],
 ) {
   const created = await request.post('/api/v1/live/artifacts', {
     headers,
@@ -52,7 +57,7 @@ async function createFixture(
       workspaceId: workspace,
       title,
       description: 'Sealed viewer fixture',
-      ...(liveType === 'board' ? {} : { slots: [slot] }),
+      ...(liveType === 'board' ? {} : { slots }),
     },
   });
   await requireSuccess(created);
@@ -60,6 +65,7 @@ async function createFixture(
   const live = `/api/v1/live/artifacts/${artifactId}`;
   const editor = `/app/w/${workspace}/artifacts/${artifactId}/live`;
   return {
+    live,
     detail: editor.slice(0, -'/live'.length),
     editor,
     async exportBoard() {
@@ -302,6 +308,43 @@ for (const accessType of ['public', 'protected'] as const) {
   });
 }
 
+test('a pinned sheet opens when its four bound slot sources exceed 32 MiB', async ({
+  page,
+  request,
+}) => {
+  const slots = ['east', 'west', 'north', 'south'].map((slotName) => ({ ...slot, slotName }));
+  const sheet = await createFixture(request, 'sheet', 'Large slot sources', slots);
+  for (const [index, { slotName }] of slots.entries()) {
+    await requireSuccess(
+      await request.post(`${sheet.live}/slots/${slotName}/versions`, {
+        headers,
+        data: {
+          idempotencyKey: randomUUID(),
+          rows: [{ label: slotName, total: index + 17, unused: 'x'.repeat(9 * 1024 * 1024) }],
+        },
+      }),
+    );
+  }
+  await sheet.edit(
+    slots.map(({ slotName }, index) => ({
+      op: 'bindRange',
+      slot: slotName,
+      start: `A${index + 1}`,
+      end: `A${index + 1}`,
+      fields: ['total'],
+    })),
+  );
+  const revisionId = await sheet.checkpoint();
+  await page.goto(
+    await sheet.share({ accessType: 'public', target: { mode: 'pinned', revisionId } }),
+  );
+  for (const [index, { slotName }] of slots.entries()) {
+    await expect(
+      page.getByRole('gridcell', { name: `A${index + 1}, slot ${slotName}` }),
+    ).toHaveText(String(index + 17));
+  }
+});
+
 test('the dashboard shows the sheet cells sealed in the selected revision', async ({
   page,
   request,
@@ -507,6 +550,171 @@ test('document chart updates in Latest and survives eviction in a pin', async ({
   } finally {
     await Promise.all([latest.close(), pinned.close()]);
   }
+});
+
+for (const liveType of ['doc', 'slides'] as const) {
+  test(`${liveType} reloads missed chart data on a same-epoch reconnect`, async ({
+    page,
+    request,
+  }) => {
+    const artifact = await createFixture(request, liveType, 'Reconnect chart');
+    await artifact.push('Before reconnect', 15);
+    await artifact.edit(
+      liveType === 'doc'
+        ? [{ op: 'insertBlock', blockId: 'chart', afterBlockId: null, block: chart }]
+        : [
+            {
+              op: 'addSlide',
+              slideId: 'chart',
+              afterSlideId: null,
+              slide: { layout: 'chart', content: [chart] },
+            },
+          ],
+    );
+    await artifact.checkpoint();
+    const latest = await artifact.share({ accessType: 'public', target: { mode: 'latest' } });
+    const connected = Promise.withResolvers<WebSocketRoute>();
+    const resumed = Promise.withResolvers<undefined>();
+    let connections = 0;
+    await page.routeWebSocket('**/api/v1/live/connect', async (socket) => {
+      connections++;
+      if (connections > 1) await resumed.promise;
+      const server = socket.connectToServer();
+      server.onMessage((message) => {
+        // Slot broadcasts can complete on the server after the push response.
+        if (Buffer.isBuffer(message)) {
+          const frame = createDecoder(message);
+          readVarString(frame);
+          if (
+            readVarUint(frame) === MessageType.Stateless &&
+            readVarString(frame).startsWith('slot: ')
+          )
+            return;
+        }
+        socket.send(message);
+      });
+      connected.resolve(socket);
+    });
+    await page.goto(latest);
+    const status = page.getByLabel('Connection and save status');
+    await expect(status).toHaveText('Connected');
+    await expect(chartLabel(page, 'Before reconnect')).toBeVisible();
+    const socket = await connected.promise;
+    await socket.close({ code: 1012, reason: 'Test restart' });
+    try {
+      await expect(status).toHaveText('Offline');
+      await artifact.push('After reconnect', 37);
+      await expect(chartLabel(page, 'Before reconnect')).toBeVisible();
+    } finally {
+      resumed.resolve(undefined);
+    }
+    await expect(status).toHaveText('Connected');
+    expect(connections).toBeGreaterThan(1);
+    await expect(chartLabel(page, 'After reconnect')).toBeVisible({ timeout: 12_000 });
+  });
+
+  test(`${liveType} shares keep an owned image after the source is deleted`, async ({
+    page,
+    request,
+  }) => {
+    const pixel = Buffer.from(
+      'iVBORw0KGgoAAAANSUhEUgAAAAEAAAABCAQAAAC1HAwCAAAAC0lEQVR42mP8/x8AAwMCAO+aTlsAAAAASUVORK5CYII=',
+      'base64',
+    );
+    const published = await request.post(`/api/v1/workspaces/${workspace}/artifacts`, {
+      headers: { ...headers, 'idempotency-key': randomUUID() },
+      multipart: {
+        publisherMetadata: JSON.stringify({ title: 'Source image', description: 'Artifact image' }),
+        file: { name: 'pixel.png', mimeType: 'image/png', buffer: pixel },
+      },
+    });
+    await requireSuccess(published);
+    const { artifactId, revisionId } = await published.json();
+    const src = new URL(`/api/v1/revisions/${revisionId}/preview`, origin).href;
+    const image = { type: 'image', attrs: { src, alt: 'Picture owned by the live artifact' } };
+    const embedded = {
+      type: 'image',
+      attrs: { src: `data:image/png;base64,${pixel.toString('base64')}`, alt: 'Embedded pixel' },
+    };
+    const artifact = await createFixture(request, liveType, 'Shared live image');
+    await artifact.edit(
+      liveType === 'doc'
+        ? [
+            { op: 'insertBlock', blockId: 'picture', afterBlockId: null, block: image },
+            { op: 'insertBlock', blockId: 'inline', afterBlockId: 'picture', block: embedded },
+          ]
+        : [
+            {
+              op: 'addSlide',
+              slideId: 'picture',
+              afterSlideId: null,
+              slide: { layout: 'image', content: [image, embedded] },
+            },
+          ],
+    );
+    const sealed = await artifact.checkpoint();
+    const links = await Promise.all([
+      artifact.share({ accessType: 'public', target: { mode: 'latest' } }),
+      artifact.share({ accessType: 'public', target: { mode: 'pinned', revisionId: sealed } }),
+    ]);
+    async function expectPicture(link: string) {
+      await page.goto(link);
+      const surface = page.locator(liveType === 'slides' ? '.slides-canvas' : '.doc-content');
+      const picture = surface.getByRole('img', { name: 'Picture owned by the live artifact' });
+      await expect
+        .poll(() => picture.evaluate((img: HTMLImageElement) => img.naturalWidth))
+        .toBe(1);
+      const url = await picture.getAttribute('src');
+      expect(url).toContain('assets');
+      const response = await page.request.get(url as string);
+      await requireSuccess(response);
+      expect(await response.body()).toEqual(pixel);
+      const inline = surface.getByRole('img', { name: 'Embedded pixel' });
+      await expect.poll(() => inline.evaluate((img: HTMLImageElement) => img.naturalWidth)).toBe(1);
+    }
+    for (const link of links) await expectPicture(link);
+    await requireSuccess(await request.delete(`/api/v1/artifacts/${artifactId}`, { headers }));
+    expect((await request.get(src, { headers })).ok()).toBe(false);
+    for (const link of links) await expectPicture(link);
+  });
+}
+
+test('downloads actual charts under Latest and pinned deck authority', async ({
+  page,
+  request,
+}) => {
+  const deck = await createFixture(request, 'slides', 'Download chart');
+  await deck.push('Pinned chart', 11);
+  await deck.edit([
+    {
+      op: 'addSlide',
+      slideId: 'chart',
+      afterSlideId: null,
+      slide: { layout: 'chart', content: [chart] },
+    },
+  ]);
+  const revisionId = await deck.checkpoint();
+  const pinned = await deck.share({
+    accessType: 'protected',
+    target: { mode: 'pinned', revisionId },
+  });
+  const latest = await deck.share({ accessType: 'public', target: { mode: 'latest' } });
+  await deck.push('Latest chart', 41);
+  async function downloadChart(url: string, label: string) {
+    await page.goto(url);
+    await expect(chartLabel(page, label)).toBeVisible();
+    await page.getByRole('button', { name: 'Export deck' }).click();
+    const downloaded = page.waitForEvent('download');
+    await page.getByRole('menuitem', { name: 'Export HTML' }).click();
+    const download = await downloaded;
+    expect(download.suggestedFilename()).toMatch(/\.html$/u);
+    const html = await readFile(await download.path(), 'utf8');
+    const png = /<img alt="Chart" src="data:image\/png;base64,([A-Za-z0-9+/=]+)">/u.exec(html)?.[1];
+    expect(png).toBeDefined();
+    return png;
+  }
+  const latestChart = await downloadChart(latest, 'Latest chart');
+  expect(await downloadChart(pinned, 'Pinned chart')).not.toBe(latestChart);
 });
 
 test('an open target-only Latest share selects the newly sealed revision', async ({

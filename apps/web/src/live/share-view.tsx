@@ -5,6 +5,13 @@ import { LiveViewer } from './live-viewer.js';
 
 export function LiveShareView({ payload }: { payload: PublicLivePayload }) {
   const { resolution, authority, liveType, sealed, snapshot } = payload;
+  const exportPath =
+    authority.accessType === 'protected'
+      ? `/api/v1/public/shares/${encodeURIComponent(authority.shareId)}`
+      : `/api/v1/public/links/${encodeURIComponent(authority.publicCode)}`;
+  const exportQuery = sealed
+    ? `?revisionId=${encodeURIComponent(resolution.revision.revisionId)}`
+    : '';
   const source = useMemo(
     () =>
       sealed
@@ -33,6 +40,9 @@ export function LiveShareView({ payload }: { payload: PublicLivePayload }) {
       presence={[]}
       save={{ editedThrough: null, persistedThrough: null }}
       {...source}
+      {...(liveType === 'slides'
+        ? { shareExportUrl: `${exportPath}/live/export${exportQuery}` }
+        : {})}
       {...(snapshot === undefined ? {} : { snapshot })}
     />
   );

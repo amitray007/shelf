@@ -13,15 +13,19 @@ import {
   type LiveRepositories,
   type LiveSlotReadRepositories,
   type LiveSlotVersion,
+  type StoredFolderFileEntry,
   ShelfCoreError,
 } from '@shelf/core';
 import { slotFields } from '@shelf/core/live/data';
+import { liveAssetName } from '@shelf/core/live/doc';
 import { type JSONContent, slideChartSlots } from '@shelf/core/live/slides';
 import type { FastifyInstance, FastifyReply, FastifyRequest } from 'fastify';
 import { Type } from 'typebox';
 
 import type { ShelfAppDependencies } from '../app.js';
 import { readDocContent, withCommittedDocument } from './content/doc.js';
+import { projectOwnedImages } from './content/images.js';
+import { projectRichText } from './content/rich-text.js';
 import {
   collectExportImages,
   LIVE_EXPORT_IMAGE_BYTES,
@@ -37,7 +41,6 @@ import {
   slotPayloadBytes,
 } from './slots.js';
 import type { SlideExportSlot } from './slides/chart-render.js';
-import { readSlidesContent } from './slides/content.js';
 
 const mediaTypes = {
   docx: 'application/vnd.openxmlformats-officedocument.wordprocessingml.document',
@@ -59,6 +62,7 @@ interface ExportSlotVersion {
 interface ExportContent {
   document: JSONContent;
   slots: Map<string, SlideExportSlot>;
+  assets?: ReadonlyMap<string, StoredFolderFileEntry | undefined>;
 }
 
 async function selectExport(
@@ -70,10 +74,15 @@ async function selectExport(
   const docx = format === 'docx';
   const settings = await repository.getSettings(artifactId);
   if (settings?.liveType !== (docx ? 'doc' : 'slides')) throw new ArtifactNotFoundError();
-  const { content } = docx
-    ? await withCommittedDocument(repository, artifactId, (doc) => readDocContent(doc, 'json'))
-    : await readSlidesContent(repository, settings, 'json');
-  const document = content as JSONContent;
+  const { document, assets } = await withCommittedDocument(repository, artifactId, (doc) => {
+    const content = docx
+      ? (readDocContent(doc, 'json').content as JSONContent)
+      : projectRichText(doc, 'slides');
+    const files = new Map(
+      projectOwnedImages(doc, content, artifactId).map((path) => [path, undefined]),
+    );
+    return { document: content, assets: files };
+  });
   const versions = new Map<string, ExportSlotVersion>();
   let bytes = 0;
   for (const slotName of new Set(slideChartSlots(document.content ?? []))) {
@@ -90,7 +99,7 @@ async function selectExport(
     if (bytes > LIVE_PROJECTION_BYTES) throw slotDataTooLarge(docx);
     versions.set(slotName, { fields: slotFields(declaration.schema), version, byteCount });
   }
-  return { document, versions };
+  return { document, assets, versions };
 }
 
 async function captureExport(
@@ -102,7 +111,7 @@ async function captureExport(
 ): Promise<ExportContent> {
   const captured = await repositories.withSlotRead(
     (repository) => selectExport(repository, artifactId, format, signal),
-    async ({ document, versions }) => {
+    async ({ document, assets, versions }) => {
       const slots = new Map<
         string,
         Omit<SlideExportSlot, 'rows'> & { rows: LiveSlotRow[] | Buffer }
@@ -115,7 +124,7 @@ async function captureExport(
             : await captureSlotRows(version, dependencies.contentReader, signal);
         slots.set(name, { fields, rows, byteCount });
       }
-      return { document, slots };
+      return { document, assets, slots };
     },
   );
   const slots = new Map<string, SlideExportSlot>();
@@ -123,7 +132,7 @@ async function captureExport(
     signal.throwIfAborted();
     slots.set(name, { ...slot, rows: parseSlotRows(slot.rows) });
   }
-  return { document: captured.document, slots };
+  return { document: captured.document, assets: captured.assets, slots };
 }
 
 async function captureSealedExport(
@@ -139,6 +148,11 @@ async function captureSealedExport(
     throw new ArtifactNotFoundError();
   const snapshot = await repository.readLiveSnapshot(artifactId, revisionId);
   const files = new Map(snapshot?.entries.map((entry) => [entry.path, entry]));
+  const assets = new Map(
+    [...files].flatMap(([path, file]) =>
+      path.startsWith('assets/') && file.kind === 'file' ? [[path, file] as const] : [],
+    ),
+  );
   const content = files.get(LIVE_SNAPSHOT_FILES.content);
   const index = files.get(LIVE_SNAPSHOT_FILES.slots);
   if (content?.kind !== 'file' || index?.kind !== 'file') throw new ArtifactNotFoundError();
@@ -162,7 +176,7 @@ async function captureSealedExport(
     // Slot declarations can change after sealing. The chart spec and rows are immutable.
     slots.set(slotName, { rows, byteCount });
   }
-  return { document, slots };
+  return { document, slots, assets };
 }
 
 function slotDataTooLarge(docx: boolean) {
@@ -207,15 +221,24 @@ async function renderExport(
   return exportPptx(document, images, signal);
 }
 
-export function registerLiveExportRoute(
-  app: FastifyInstance,
-  dependencies: Pick<ShelfAppDependencies, 'contentReader'>,
-  repositories: () => LiveRepositories,
-  authorize: (
-    request: FastifyRequest<{ Params: MemberParams }>,
-    reply: FastifyReply,
-  ) => Promise<{ signal: AbortSignal; resolveImage?: ResolveExportImage }>,
-) {
+interface LiveExportRequest {
+  artifactId: string;
+  format: LiveBinaryExportFormat;
+  revisionId?: string | undefined;
+  signal: AbortSignal;
+  resolveImage?: ResolveExportImage | undefined;
+  share?: boolean;
+}
+
+const exporters = new WeakMap<FastifyInstance, ReturnType<typeof createExportSender>>();
+
+export function liveExportSender(app: FastifyInstance) {
+  const sender = exporters.get(app) ?? createExportSender(app);
+  exporters.set(app, sender);
+  return sender;
+}
+
+function createExportSender(app: FastifyInstance) {
   const captureSlots = liveSlotCaptureLimiter(app);
   let activeExports = 0;
   function reserveExport(reply: FastifyReply) {
@@ -239,6 +262,66 @@ export function registerLiveExportRoute(
     reply.raw.once('close', responseDone);
     return release;
   }
+
+  return async (
+    reply: FastifyReply,
+    repository: LiveRepositories,
+    dependencies: Pick<ShelfAppDependencies, 'contentReader'>,
+    { artifactId, format, revisionId, signal, resolveImage, share }: LiveExportRequest,
+  ) => {
+    signal.throwIfAborted();
+    if (reply.raw.closed || reply.raw.destroyed || reply.raw.writableEnded)
+      throw new DOMException('Client disconnected.', 'AbortError');
+    const release = reserveExport(reply);
+    try {
+      const captured = await captureSlots(() =>
+        revisionId === undefined
+          ? captureExport(repository, dependencies, artifactId, format, signal)
+          : captureSealedExport(repository, dependencies, artifactId, revisionId, format, signal),
+      );
+      const ownedImage: ResolveExportImage = async (src) => {
+        const name = liveAssetName(artifactId, src);
+        if (name === undefined) return undefined;
+        const path = `assets/${name}`;
+        if (!captured.assets?.has(path)) return undefined;
+        const file =
+          captured.assets.get(path) ?? (await repository.readLiveAsset(artifactId, path));
+        if (file === undefined) return undefined;
+        return {
+          byteCount: file.content.byteCount,
+          mediaType: file.mediaType,
+          read: () => dependencies.contentReader.read(file.content, { signal }),
+        };
+      };
+      const body = await renderExport(
+        format,
+        captured,
+        signal,
+        share === true ? ownedImage : resolveImage,
+      );
+      const name = format === 'docx' ? 'document' : 'deck';
+      signal.throwIfAborted();
+      return reply
+        .header('Cache-Control', 'no-store')
+        .header('Content-Disposition', `attachment; filename="shelf-${name}.${format}"`)
+        .type(format === 'html' ? 'text/html; charset=utf-8' : mediaTypes[format])
+        .send(body);
+    } finally {
+      release();
+    }
+  };
+}
+
+export function registerLiveExportRoute(
+  app: FastifyInstance,
+  dependencies: Pick<ShelfAppDependencies, 'contentReader'>,
+  repositories: () => LiveRepositories,
+  authorize: (
+    request: FastifyRequest<{ Params: MemberParams }>,
+    reply: FastifyReply,
+  ) => Promise<{ signal: AbortSignal; resolveImage?: ResolveExportImage }>,
+) {
+  const send = liveExportSender(app);
 
   app.get<{
     Params: MemberParams;
@@ -269,31 +352,12 @@ export function registerLiveExportRoute(
     },
     async (request, reply) => {
       const { signal, resolveImage } = await authorize(request, reply);
-      signal.throwIfAborted();
-      if (reply.raw.closed || reply.raw.destroyed || reply.raw.writableEnded) {
-        throw new DOMException('Client disconnected.', 'AbortError');
-      }
-      const release = reserveExport(reply);
-      try {
-        const { format, revisionId } = request.query;
-        const artifactId = request.params.id;
-        const repository = repositories();
-        const captured = await captureSlots(() =>
-          revisionId === undefined
-            ? captureExport(repository, dependencies, artifactId, format, signal)
-            : captureSealedExport(repository, dependencies, artifactId, revisionId, format, signal),
-        );
-        const body = await renderExport(format, captured, signal, resolveImage);
-        const name = format === 'docx' ? 'document' : 'deck';
-        signal.throwIfAborted();
-        return reply
-          .header('Cache-Control', 'no-store')
-          .header('Content-Disposition', `attachment; filename="shelf-${name}.${format}"`)
-          .type(format === 'html' ? 'text/html; charset=utf-8' : mediaTypes[format])
-          .send(body);
-      } finally {
-        release();
-      }
+      return send(reply, repositories(), dependencies, {
+        artifactId: request.params.id,
+        ...request.query,
+        signal,
+        resolveImage,
+      });
     },
   );
 }

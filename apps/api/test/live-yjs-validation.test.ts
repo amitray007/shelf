@@ -1,14 +1,25 @@
 import { Document } from '@hocuspocus/server';
 import { LIVE_LIMITS } from '@shelf/contracts';
-import { type LiveRepositories, ShelfCoreError } from '@shelf/core';
+import { type LiveMemberAuthority, type LiveRepositories, ShelfCoreError } from '@shelf/core';
+import { liveDocField, liveImageAssets } from '@shelf/core/live/doc';
 import { expect, it, vi } from 'vitest';
 import * as Y from 'yjs';
 
-import { commitYjsUpdate, loadRoom } from '../src/live/engines/yjs/journal.js';
+import type { RichTextImageCapture } from '../src/live/content/images.js';
+import { commitYjsUpdate, type JournalOptions, loadRoom } from '../src/live/engines/yjs/journal.js';
 
 const artifactId = 'art_0123456789abcdefghijkl';
+const authority: LiveMemberAuthority = {
+  kind: 'human-session',
+  id: 'owner-session',
+  installationId: 'installation',
+  actorId: 'editor',
+  async isActive() {
+    return true;
+  },
+};
 
-async function setup(source: Y.Doc) {
+async function setup(source: Y.Doc, imageOptions: Pick<JournalOptions, 'captureImages'> = {}) {
   const document = new Document(artifactId);
   const append = vi.fn<LiveRepositories['append']>();
   const repositories = {
@@ -37,6 +48,7 @@ async function setup(source: Y.Doc) {
     beginOperation: vi.fn(),
   } satisfies Partial<LiveRepositories>;
   const options = {
+    ...imageOptions,
     repositories,
     updates: { async onCommittedUpdate() {} },
     async recordUpdate() {},
@@ -49,7 +61,7 @@ async function setup(source: Y.Doc) {
   return {
     document,
     append,
-    commit: (bytes: Uint8Array) => commitYjsUpdate(room, 'editor', bytes, options, signal, true),
+    commit: (bytes: Uint8Array) => commitYjsUpdate(room, authority, bytes, options, signal),
   };
 }
 
@@ -125,6 +137,88 @@ it('discards staged changes after the write transaction rejects validation', asy
     }
   } finally {
     client.destroy();
+    document.destroy();
+  }
+});
+
+it('keeps the shadow in sync with captured images and discards a rolled-back capture', async () => {
+  const first = '/api/v1/revisions/rev_0123456789abcdefghijkl/preview';
+  const second = '/api/v1/revisions/rev_0123456789mnopqrstuvwx/preview';
+  const owned = 'a'.repeat(64);
+  const retained = new Set(['first-content']);
+  const committedAssets = {
+    register: vi.fn(async () => retained),
+    discard: vi.fn(async () => undefined),
+    discardAfterFailure: vi.fn(async () => undefined),
+  };
+  const rolledBackAssets = {
+    register: vi.fn(async () => new Set(['second-content'])),
+    discard: vi.fn(async () => undefined),
+    discardAfterFailure: vi.fn(async () => undefined),
+  };
+  const captureImages = vi.fn<RichTextImageCapture>(async (candidate, _, sources, actor) => {
+    expect(actor).toBe(authority);
+    const [src] = sources;
+    expect(sources.size).toBe(1);
+    if (src === first) {
+      liveImageAssets(candidate).set(first, owned);
+      return committedAssets;
+    }
+    expect(src).toBe(second);
+    liveImageAssets(candidate).set(second, 'b'.repeat(64));
+    return rolledBackAssets;
+  });
+  const client = new Y.Doc();
+  const fresh = new Y.Doc();
+  const replay = new Y.Doc();
+  const { document, commit, append } = await setup(client, { captureImages });
+  const insertImage = (src: string) => {
+    const image = new Y.XmlElement('image');
+    image.setAttribute('src', src);
+    client.getXmlFragment(liveDocField).push([image]);
+  };
+
+  try {
+    await expect(commit(nextUpdate(client, () => insertImage(first)))).resolves.toBe(1);
+    const written = append.mock.calls.at(0)?.[0];
+    if (written === undefined) throw new Error('The image update was not journaled.');
+    Y.applyUpdate(replay, written.update);
+    expect(liveImageAssets(replay).toJSON()).toEqual({ [first]: owned });
+    expect(committedAssets.discard).toHaveBeenCalledWith(retained);
+
+    const addParagraph = (doc: Y.Doc, text: string) => {
+      const paragraph = new Y.XmlElement('paragraph');
+      paragraph.insert(0, [new Y.XmlText(text)]);
+      doc.getXmlFragment(liveDocField).push([paragraph]);
+    };
+    await expect(commit(nextUpdate(client, () => addParagraph(client, 'Next edit')))).resolves.toBe(
+      2,
+    );
+    expect(captureImages).toHaveBeenCalledTimes(1);
+
+    append.mockRejectedValueOnce(
+      new ShelfCoreError('INVALID_REQUEST', 'The write was refused.', { retryable: false }),
+    );
+    await expect(commit(nextUpdate(client, () => insertImage(second)))).rejects.toThrow(
+      'The write was refused.',
+    );
+    expect(rolledBackAssets.register).toHaveBeenCalledOnce();
+    expect(rolledBackAssets.discardAfterFailure).toHaveBeenCalledOnce();
+    expect(rolledBackAssets.discard).not.toHaveBeenCalled();
+    await expect(
+      commit(nextUpdate(client, () => addParagraph(client, 'Depends on failed edit'))),
+    ).rejects.toThrow('missing dependencies');
+    Y.applyUpdate(fresh, Y.encodeStateAsUpdate(document));
+    await expect(commit(nextUpdate(fresh, () => addParagraph(fresh, 'Fresh edit')))).resolves.toBe(
+      3,
+    );
+    expect(liveImageAssets(document).toJSON()).toEqual({ [first]: owned });
+    expect(document.getXmlFragment(liveDocField).toString()).toContain('Fresh edit');
+    expect(captureImages).toHaveBeenCalledTimes(2);
+  } finally {
+    client.destroy();
+    fresh.destroy();
+    replay.destroy();
     document.destroy();
   }
 });

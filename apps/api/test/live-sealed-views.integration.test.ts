@@ -756,22 +756,261 @@ it.skipIf(postgres === undefined)(
 );
 
 it.skipIf(postgres === undefined)(
-  'caps aggregate working and sealed sheet inputs even when the bound values are small',
+  'projects small working and pinned sheet values from four 9 MiB slots',
   async () => {
     await withShelf(async (origin, token) => {
       const sheet = await boundSheet(origin, token, 4, 9 * 1024 * 1024);
       const { request } = member(origin, token);
-      for (const response of await Promise.all([
+      const [working, sealed, memberRead] = await Promise.all([
         fetch(sheet.working),
         fetch(sheet.sealed),
-        request(`${sheet.live}/content?format=xlsx`),
-      ])) {
-        expect(response.status).toBe(413);
-        expect(await response.json()).toMatchObject({
-          error: { code: 'LIVE_STATE_TOO_LARGE', message: 'The sheet input exceeds 32 MiB.' },
-        });
-      }
+        request(`${sheet.live}/content?format=json`),
+      ]);
+      for (const response of [working, sealed, memberRead])
+        expect(response.ok, await response.clone().text()).toBe(true);
+      const expected = [1, 2, 3, 4].map((row) => ({ row, column: 1, input: String(row) }));
+      const workingCells = (await working.json()).cells as [string, { input: string }][];
+      expect(workingCells.map(([, cell]) => cell.input).sort()).toEqual(
+        expected.map((cell) => cell.input),
+      );
+      const sealedCells = (await sealed.json()).cells as { row: number }[];
+      expect(sealedCells.sort((a, b) => a.row - b.row)).toEqual(expected);
+      const { cells } = (await memberRead.json()).content as { cells: { row: number }[] };
+      expect(cells.sort((a, b) => a.row - b.row)).toEqual(
+        expected.map((cell) => ({ ...cell, value: cell.input })),
+      );
     });
+  },
+  45_000,
+);
+
+it.skipIf(postgres === undefined)(
+  'commits a board agent edit and checkpoints with a one-connection pool',
+  async () => {
+    await withShelf(
+      async (origin, token) => {
+        const { request, send } = member(origin, token);
+        const { artifactId } = await send('/live/artifacts', {
+          liveType: 'board',
+          workspaceId: 'workspace-main',
+          title: 'One connection board',
+          description: 'Authorize and commit through the same transaction',
+        });
+        const path = `/live/artifacts/${artifactId}`;
+        const response = await request(
+          `${path}/edits`,
+          'POST',
+          {
+            liveType: 'board',
+            idempotencyKey: randomUUID(),
+            operations: [
+              {
+                op: 'createShapes',
+                shapes: [{ shapeId: 'one-connection', shape: { type: 'group', props: {} } }],
+              },
+            ],
+          },
+          {},
+          AbortSignal.timeout(4_000),
+        );
+        expect(response.ok, await response.clone().text()).toBe(true);
+        expect(await response.json()).toMatchObject({ committedSequence: 1, committedProgress: 1 });
+        expect(await send(`${path}/checkpoint`)).toMatchObject({
+          revisionId: expect.stringMatching(/^rev_/u),
+        });
+      },
+      { maxConnections: 1 },
+    );
+  },
+  30_000,
+);
+
+it.skipIf(postgres === undefined)(
+  'captures edited and imported images through the API with one pool connection',
+  async () => {
+    await withShelf(
+      async (origin, token) => {
+        const { create, request, send, edit } = docFixture(origin, token);
+        const image = Buffer.from(
+          'iVBORw0KGgoAAAANSUhEUgAAAAEAAAABCAQAAAC1HAwCAAAAC0lEQVR42mP8/x8AAwMCAO+aTlsAAAAASUVORK5CYII=',
+          'base64',
+        );
+        const form = new FormData();
+        form.set(
+          'publisherMetadata',
+          JSON.stringify({ title: 'Pixel', description: 'Source image' }),
+        );
+        form.set('file', new Blob([image], { type: 'image/png' }), 'pixel.png');
+        const published = await fetch(`${origin}/api/v1/workspaces/workspace-main/artifacts`, {
+          method: 'POST',
+          headers: { authorization: `Bearer ${token}`, 'idempotency-key': randomUUID() },
+          body: form,
+          signal: AbortSignal.timeout(4_000),
+        });
+        expect(published.ok, await published.clone().text()).toBe(true);
+        const source = await published.json();
+        const path = `/api/v1/revisions/${source.revisionId}/preview`;
+        const { artifactId: doc } = await create();
+        await edit(doc, {
+          op: 'insertBlock',
+          blockId: 'image',
+          afterBlockId: null,
+          block: { type: 'image', attrs: { src: `${origin}${path}`, alt: 'Edited image' } },
+        });
+        const live = `/live/artifacts/${doc}`;
+        const slot = `${live}/slots/append`;
+        const declared = await request(slot, 'PUT', {
+          mode: 'append',
+          retainVersions: 1,
+          schema: { type: 'object' },
+        });
+        expect(declared.ok, await declared.clone().text()).toBe(true);
+        const append = (rows: object[]) =>
+          send(`${slot}/versions`, { idempotencyKey: randomUUID(), rows });
+        await append([{ count: 1, padding: 'x'.repeat(128 * 1024) }]);
+        expect(await append([{ count: 2 }])).toMatchObject({ version: 2, rowCount: 2 });
+        const { revisionId: docRevision } = await send(`${live}/checkpoint`);
+        const input = {
+          liveType: 'slides',
+          workspaceId: 'workspace-main',
+          title: 'Imported image',
+          description: 'Copy the source before producing the initial seal',
+          idempotencyKey: randomUUID(),
+          importContent: { format: 'markdown', content: `![Imported image](${path})` },
+        };
+        const { artifactId: slides } = await send('/live/artifacts', input);
+        const { latestRevision } = await (await request(`/artifacts/${slides}`)).json();
+        expect((await request(`/artifacts/${source.artifactId}`, 'DELETE')).ok).toBe(true);
+        expect(await send('/live/artifacts', input)).toMatchObject({ artifactId: slides });
+        for (const revision of [docRevision, latestRevision.revisionId]) {
+          const tree = `/revisions/${revision}/tree`;
+          const { items } = await (await request(tree)).json();
+          const files = items.filter(({ path: entry }: { path: string }) =>
+            entry.startsWith('assets/'),
+          );
+          expect(files).toHaveLength(1);
+          const owned = await request(
+            `${tree}/content?${new URLSearchParams({ path: files[0].path })}`,
+          );
+          expect(owned.status).toBe(200);
+          expect(Buffer.from(await owned.arrayBuffer())).toEqual(image);
+        }
+      },
+      { maxConnections: 1 },
+    );
+  },
+  45_000,
+);
+
+it.skipIf(postgres === undefined)(
+  'limits append reads alongside viewers and leaves a connection for an unrelated edit',
+  async () => {
+    await withShelf(
+      async (origin, token) => {
+        const { request, send, create, insert } = docFixture(origin, token);
+        const { artifactId: doc } = await create();
+        const { artifactId } = await send('/live/artifacts', {
+          liveType: 'data',
+          workspaceId: 'workspace-main',
+          title: 'Append capture pressure',
+          description: 'An append shares the capture limit with readers',
+          slots: [
+            {
+              slotName: 'counts',
+              mode: 'append',
+              retainVersions: 1,
+              schema: { type: 'object', properties: { count: { type: 'integer' } } },
+            },
+          ],
+        });
+        const live = `/live/artifacts/${artifactId}`;
+        await send(`${live}/slots/counts/versions`, {
+          idempotencyKey: randomUUID(),
+          rows: [{ count: 1, padding: 'x'.repeat(2 * 1024 * 1024) }],
+        });
+        await send(`${live}/edits`, {
+          liveType: 'data',
+          idempotencyKey: randomUUID(),
+          operations: [
+            {
+              op: 'upsertTile',
+              tileId: 'counts',
+              tile: {
+                type: 'chart',
+                title: 'Counts',
+                slot: 'counts',
+                spec: { mark: 'bar', encoding: { y: { field: 'count', type: 'quantitative' } } },
+              },
+            },
+          ],
+        });
+        const { publicCode } = await send(
+          `/workspaces/workspace-main/artifacts/${artifactId}/shares`,
+          { accessType: 'public', target: { mode: 'latest' } },
+          { 'idempotency-key': randomUUID() },
+        );
+        const entered = Promise.withResolvers<undefined>();
+        const resume = Promise.withResolvers<undefined>();
+        const read = LocalContentStorage.prototype.read;
+        const hook = vi
+          .spyOn(LocalContentStorage.prototype, 'read')
+          .mockImplementation(async function (this: LocalContentStorage, content, options) {
+            if (content.byteCount >= 2 * 1024 * 1024) {
+              entered.resolve(undefined);
+              await resume.promise;
+            }
+            return read.call(this, content, options);
+          });
+        const append = (count: number) =>
+          request(
+            `${live}/slots/counts/versions`,
+            'POST',
+            {
+              idempotencyKey: randomUUID(),
+              rows: [{ count }],
+            },
+            {},
+            AbortSignal.timeout(8_000),
+          );
+        const first = append(2);
+        try {
+          await Promise.race([
+            entered.promise,
+            first.then((response) => {
+              throw new Error(`Append finished before capture (${response.status}).`);
+            }),
+          ]);
+          const viewer = `${origin}/api/v1/public/shares/by-selector/${publicCode}/live/slots/counts`;
+          const responses = await Promise.all([
+            append(3),
+            fetch(viewer, { signal: AbortSignal.timeout(3_000) }),
+          ]);
+          for (const response of responses) {
+            expect(response.status).toBe(429);
+            expect(response.headers.get('retry-after')).toBe('1');
+            expect(await response.json()).toMatchObject({
+              error: { code: 'SERVICE_UNAVAILABLE', retryable: true },
+            });
+          }
+          let committed = false;
+          const edit = insert(doc, 'Committed while append capture waited').then((result) => {
+            committed = true;
+            return result;
+          });
+          void edit.catch(() => undefined);
+          await vi.waitFor(() => expect(committed).toBe(true), { timeout: 3_000 });
+        } finally {
+          resume.resolve(undefined);
+          await first.catch(() => undefined);
+          hook.mockRestore();
+        }
+        expect((await first).ok).toBe(true);
+        expect((await append(3)).ok).toBe(true);
+        const rows = (await (await request(`${live}/slots/counts`)).json()).rows;
+        expect(rows.map((row: { count: number }) => row.count)).toEqual([1, 2, 3]);
+      },
+      { maxConnections: 2 },
+    );
   },
   45_000,
 );

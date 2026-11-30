@@ -5,6 +5,7 @@ import {
   type LiveSealerDependencies,
   ShelfCoreError,
 } from '@shelf/core';
+import { sql } from 'kysely';
 
 import type { ShelfPostgresDatabase } from '../database.js';
 import { liveGroups } from './groups.js';
@@ -22,6 +23,24 @@ export function createPostgresLiveRepositories(database: ShelfPostgresDatabase):
     ...liveGroups(database),
     ...liveSlots(database),
     ...liveSnapshots(database),
+    async isMemberAuthorityActive({ kind, id, installationId, actorId }) {
+      // The gateway already authenticated the secret and bound it to this identity.
+      const authority =
+        kind === 'access-credential'
+          ? sql`join shelf_access_credentials as authority on authority.actor_id = actor.actor_id
+                and authority.installation_id = actor.installation_id
+                and authority.credential_id = ${id} and authority.revoked_at is null
+                and (authority.expires_at is null or authority.expires_at > clock_timestamp())`
+          : sql`join auth."session" as authority on authority."userId" = actor.auth_user_id
+                and authority.id = ${id} and authority."expiresAt" > clock_timestamp()`;
+      const { rows } = await sql`
+        select actor.actor_id from shelf_actors as actor ${authority}
+        where actor.actor_id = ${actorId} and actor.installation_id = ${installationId}
+          and actor.disabled_at is null
+        for share of actor, authority
+      `.execute(database);
+      return rows.length !== 0;
+    },
     async withSlotRead(select, consume) {
       for (let attempt = 0; ; attempt++) {
         let selected = false;

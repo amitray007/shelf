@@ -24,6 +24,7 @@ import { createLiveArtifactAccessReader } from './live/access.js';
 import { createLiveEngineRegistry } from './live/engines.js';
 import { createBoardEngine } from './live/engines/tldraw/index.js';
 import { createBoardContentAdapter } from './live/content/board.js';
+import { createRichTextImageCapture } from './live/content/images.js';
 import { createLiveContentRegistry } from './live/content/registry.js';
 import { createDataAdapter } from './live/data/adapter.js';
 import { createDocAdapter } from './live/edits/doc-adapter.js';
@@ -245,11 +246,20 @@ export async function createShelfServer(
       options: { ...config.liveGrouping, ...live?.grouping },
     });
     const beforeTrash = { seal: grouping.sealBeforeTrash, onError: reportError };
+    const origin = new URL(config.auth.baseUrl).origin;
+    const captureImages = createRichTextImageCapture({
+      dependencies: { ...persistence, authorizer },
+      repositories,
+      origin,
+      maxTotalBytes: config.boardAssetMaxBytes ?? DEFAULT_BOARD_ASSET_MAX_BYTES,
+      reportError,
+    });
     const yjs = createYjsEngine({
       repositories,
       updates: grouping,
       pacing: config.liveAgentPacing ?? 'auto',
       recordUpdate: grouping.recordUpdate,
+      captureImages,
       async lastEditorDisconnected(key) {
         return admissions.accepting ? grouping.lastEditorDisconnected(key) : null;
       },
@@ -266,7 +276,6 @@ export async function createShelfServer(
       },
       config.tldrawLicenseKey ?? '',
     );
-    const origin = new URL(config.auth.baseUrl).origin;
     const yjsContent = {
       repositories,
       runAgentSession: yjs.runAgentSession,
@@ -341,6 +350,7 @@ export async function createShelfServer(
       },
       liveArtifacts: {
         persistence: persistence.liveArtifacts,
+        captureImages,
         content,
         async agentName(installationId, credentialId) {
           const credential = await persistence.authRepository.findInstallationCredential(

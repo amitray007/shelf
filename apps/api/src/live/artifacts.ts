@@ -38,6 +38,7 @@ import {
   type LiveArtifactLifecycleHooks,
   type LiveRestoreService,
   type LiveRepositories,
+  type LivePreparedImport,
   type LiveSettings,
   ShelfCoreError,
 } from '@shelf/core';
@@ -48,6 +49,7 @@ import { Value } from 'typebox/value';
 import type { ShelfAppDependencies } from '../app.js';
 import { authenticate, type AuthenticationContext } from '../authenticate.js';
 import { requestCancellationSignal } from '../request-cancellation.js';
+import { prepareImportedImages, type RichTextImageCapture } from './content/images.js';
 import { importMarkdown } from './content/markdown.js';
 import type { LiveContentRegistry } from './content/registry.js';
 import { importSheet } from './sheets/import.js';
@@ -65,6 +67,7 @@ export interface LiveArtifactPersistence {
     input: LiveCreateRequest,
     actor: AuthenticationContext,
     importedState?: Uint8Array,
+    prepareImport?: () => Promise<LivePreparedImport | undefined>,
   ): Promise<LiveSettings>;
 }
 
@@ -73,6 +76,7 @@ export interface LiveArtifactHttpOptions {
   restore?: LiveRestoreService;
   onEditModeChanged?: (artifactId: string) => void;
   content?: LiveContentRegistry;
+  captureImages?: RichTextImageCapture;
   agentName?: (installationId: string, credentialId: string) => Promise<string | undefined>;
   onSlotPushed?: (artifactId: string, slotName: string, version: number) => void;
   checkpoint?: (input: LiveEpoch) => Promise<string | null>;
@@ -220,7 +224,22 @@ export function registerLiveArtifactRoutes(
           : imported.format === 'markdown'
             ? importMarkdown(input.liveType === 'slides' ? 'slides' : 'doc', imported.content)
             : await importSheet(imported.format, imported.content);
-      const state = await persistence().create(input, actor, importedState);
+      const capture = options?.captureImages;
+      const kind = input.liveType;
+      const prepareImport =
+        importedState !== undefined &&
+        capture !== undefined &&
+        (kind === 'doc' || kind === 'slides')
+          ? () =>
+              prepareImportedImages(
+                importedState,
+                kind,
+                capture,
+                actor,
+                requestCancellationSignal(request, reply),
+              )
+          : undefined;
+      const state = await persistence().create(input, actor, importedState, prepareImport);
       return reply.code(201).send({
         ...version(state.artifactId),
         workspaceId: input.workspaceId,
@@ -364,6 +383,7 @@ export function registerLiveArtifactRoutes(
           repositories: persistence().repositories,
           contentStore: dependencies.contentStore,
           contentReader: dependencies.contentReader,
+          captureSlots,
           async writableEpoch(repositories) {
             return (await requireOpenForHuman(actor, artifactId, repositories)).epoch;
           },

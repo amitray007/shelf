@@ -249,7 +249,7 @@ export function liveSnapshots(
             from shelf_live_assets where artifact_id = ${artifactId}
           `.execute(transaction);
           if (quota?.allowed !== true)
-            throw new ShelfCoreError('LIVE_STATE_TOO_LARGE', 'The board asset quota is full.', {
+            throw new ShelfCoreError('LIVE_STATE_TOO_LARGE', 'The live asset quota is full.', {
               retryable: false,
             });
         }
@@ -264,8 +264,7 @@ export function liveSnapshots(
             and shelf_live_assets.byte_count = excluded.byte_count
           returning content_id, content_hash, byte_count
         `.execute(transaction);
-        if (row === undefined)
-          throw liveConflict('A different board asset already uses this path.');
+        if (row === undefined) throw liveConflict('A different live asset already uses this path.');
         return descriptor(row);
       });
     },

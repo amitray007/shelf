@@ -1,5 +1,6 @@
 import { LIVE_LIMITS } from '@shelf/contracts';
 import { type LiveSnapshotSource, ShelfCoreError } from '@shelf/core';
+import { liveAssetName } from '@shelf/core/live/doc';
 import { InMemorySyncStorage, type RoomSnapshot, TLSocketRoom } from '@tldraw/sync-core';
 import { createTLSchema, type TLRecord } from '@tldraw/tlschema';
 
@@ -43,17 +44,11 @@ function compare(a: string, b: string): number {
   return a < b ? -1 : Number(a > b);
 }
 
-export function boardAssetUrl(artifactId: string, name: string): string {
-  return `/api/v1/live/${artifactId}/assets/${name}`;
-}
-
 export function boardAssetPath(record: TLRecord, artifactId: string): string | undefined {
   if (record.typeName !== 'asset' || !['image', 'video'].includes(record.type)) return;
   const src = record.props.src;
-  const prefix = boardAssetUrl(artifactId, '');
-  if (typeof src !== 'string' || !src.startsWith(prefix)) return;
-  const name = src.slice(prefix.length);
-  if (/^[a-f0-9]{64}$/u.test(name)) return `assets/${name}`;
+  const name = typeof src === 'string' ? liveAssetName(artifactId, src) : undefined;
+  if (name !== undefined) return `assets/${name}`;
 }
 
 export function boardSnapshotAssets(snapshot: RoomSnapshot, artifactId: string): string[] {

@@ -221,7 +221,13 @@ describeBrowser(skipReason ?? 'Live board canvas on PostgreSQL', () => {
       let imageCommitStarted = false;
       const board = createBoardEngine(
         {
-          repositories,
+          repositories: {
+            ...repositories,
+            transaction: (artifact, run) =>
+              repositories.transaction(artifact, (tx) =>
+                run({ ...tx, isMemberAuthorityActive: async () => true }),
+              ),
+          },
           grouping: {
             ...grouping,
             async recordUpdate(tx, update) {

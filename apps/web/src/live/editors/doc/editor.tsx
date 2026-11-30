@@ -20,6 +20,7 @@ import { connectLiveYjs } from '../../connection/yjs.js';
 import type { LiveEditorModule, LiveEditorProps, LiveSyncState } from '../../editor-module.js';
 import { useSealedSlotSource } from '../data/slot-data.js';
 import { SlideChartExtension, SlideSlots, useSlideSlots } from '../slides/chart.js';
+import { liveImageExtension } from './images.js';
 import { renderLiveCaret } from './caret.js';
 import { DocToolbar } from './toolbar.js';
 import './editor.css';
@@ -56,6 +57,7 @@ function DocSurface({
           filterTransaction: (transaction) => !isChangeOrigin(transaction),
         },
         SlideChartExtension,
+        liveImageExtension(artifactId, source, provider.document),
       ),
       Collaboration.configure({ document: provider.document, field: liveDocField }),
       ...(author
@@ -194,7 +196,11 @@ function SealedDoc({
       editorProps: {
         attributes: { class: 'doc-content', role: 'document', 'aria-label': 'Document' },
       },
-      extensions: liveDocExtensions({ updateDocument: false }, SlideChartExtension),
+      extensions: liveDocExtensions(
+        { updateDocument: false },
+        SlideChartExtension,
+        liveImageExtension(artifactId, sealedSource),
+      ),
     },
     [snapshot],
   );

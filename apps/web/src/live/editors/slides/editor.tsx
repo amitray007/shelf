@@ -30,6 +30,7 @@ import { XIcon } from '@phosphor-icons/react/X';
 import { Modal } from '../../../dashboard/dialogs.js';
 import { ActiveChartSlide, SlideChartExtension, SlideSlots, useSlideSlots } from './chart.js';
 import { type DataSlotSource, useSealedSlotSource } from '../data/slot-data.js';
+import { liveImageExtension } from '../doc/images.js';
 import { downloadDeck, downloadSlideExport, SlideFrame, SlidePreview } from './preview.js';
 import { DeckToolbar } from './toolbar.js';
 import './editor.css';
@@ -204,10 +205,12 @@ function Deck({
   author,
   source,
   artifactId,
+  shareExportUrl,
   provider = null,
 }: {
   source: DataSlotSource | undefined;
   artifactId: string;
+  shareExportUrl?: string | undefined;
   provider?: HocuspocusProvider | null;
   editor: Editor;
   editable: boolean;
@@ -303,8 +306,8 @@ function Deck({
           presentButton={present}
           exportHtml={() =>
             exportDeck(() =>
-              source?.kind === 'member'
-                ? downloadSlideExport(artifactId, 'html')
+              source?.kind === 'member' || shareExportUrl !== undefined
+                ? downloadSlideExport(artifactId, 'html', shareExportUrl)
                 : downloadDeck(slides.map(({ node }) => node)),
             )
           }
@@ -415,12 +418,14 @@ function DeckEditor({
   source,
   author,
   editable,
+  shareExportUrl,
 }: {
   provider: HocuspocusProvider;
   artifactId: string;
   source: LiveEditorProps['sync'];
   author: boolean;
   editable: boolean;
+  shareExportUrl: string | undefined;
 }) {
   const editor = useEditor({
     editable,
@@ -442,6 +447,7 @@ function DeckEditor({
           filterTransaction: (transaction) => !isChangeOrigin(transaction),
         },
         SlideChartExtension,
+        liveImageExtension(artifactId, source, provider.document),
       ),
       Collaboration.configure({ document: provider.document, field: liveSlidesField }),
       ...(author
@@ -468,12 +474,13 @@ function DeckEditor({
         provider={provider}
         artifactId={artifactId}
         source={source}
+        shareExportUrl={shareExportUrl}
       />
     )
   );
 }
 
-function ConnectedDeck({ artifactId, permission, sync, onSync }: LiveEditorProps) {
+function ConnectedDeck({ artifactId, permission, sync, onSync, shareExportUrl }: LiveEditorProps) {
   const [room, setRoom] = useState<{ provider: HocuspocusProvider; author: boolean }>();
   const [state, setState] = useState<LiveSyncState>();
   const [restored, setRestored] = useState(false);
@@ -523,6 +530,7 @@ function ConnectedDeck({ artifactId, permission, sync, onSync }: LiveEditorProps
         provider={room.provider}
         artifactId={artifactId}
         source={sync}
+        shareExportUrl={shareExportUrl}
         author={room.author}
         editable={state?.connection === 'connected' && state.permission === 'edit'}
       />
@@ -534,10 +542,12 @@ function SnapshotDeck({
   snapshot,
   artifactId,
   source,
+  shareExportUrl,
 }: {
   snapshot: JSONContent;
   artifactId: string;
   source: LiveEditorProps['sealedSource'];
+  shareExportUrl: string | undefined;
 }) {
   const slots = useSealedSlotSource(source);
   const editor = useEditor({
@@ -553,7 +563,11 @@ function SnapshotDeck({
       },
     },
     extensions: [
-      ...liveSlidesExtensions({ updateDocument: false }, SlideChartExtension),
+      ...liveSlidesExtensions(
+        { updateDocument: false },
+        SlideChartExtension,
+        liveImageExtension(artifactId, source),
+      ),
       protectOtherSlides,
     ],
   });
@@ -565,6 +579,7 @@ function SnapshotDeck({
         author={false}
         artifactId={artifactId}
         source={slots}
+        shareExportUrl={shareExportUrl}
       />
     )
   );
@@ -601,6 +616,7 @@ export const editor: LiveEditorModule = {
             snapshot={snapshot}
             artifactId={next.artifactId}
             source={next.sealedSource}
+            shareExportUrl={next.shareExportUrl}
           />
         ),
       );
