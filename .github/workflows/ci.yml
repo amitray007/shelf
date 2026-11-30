@@ -75,7 +75,7 @@ jobs:
       - run: pnpm build
       - run: |
           : "${SHELF_TEST_POSTGRES_URL:?Set SHELF_TEST_POSTGRES_URL for PostgreSQL tests}"
-          pnpm test --maxWorkers=2 --shard=${{ matrix.shard }}/4
+          pnpm test --maxWorkers=1 --shard=${{ matrix.shard }}/4
         env:
           SHELF_TEST_POSTGRES_URL: postgresql://postgres:postgres@localhost:5432/postgres
       - if: matrix.shard == 1
