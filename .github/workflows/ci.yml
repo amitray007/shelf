@@ -55,6 +55,17 @@ jobs:
         with:
           node-version: 24
           cache: pnpm
+      - name: Install PostgreSQL 16 client tools
+        shell: bash
+        run: |
+          # Newer pg_restore versions emit settings that PostgreSQL 16 rejects.
+          curl -fsSL https://www.postgresql.org/media/keys/ACCC4CF8.asc \
+            | sudo tee /usr/share/keyrings/shelf-postgresql.asc >/dev/null
+          echo "deb [signed-by=/usr/share/keyrings/shelf-postgresql.asc] https://apt.postgresql.org/pub/repos/apt $(lsb_release -cs)-pgdg main" \
+            | sudo tee /etc/apt/sources.list.d/shelf-postgresql.list >/dev/null
+          sudo apt-get update
+          sudo apt-get install -y postgresql-client-16
+          echo "/usr/lib/postgresql/16/bin" >> "$GITHUB_PATH"
       - run: pnpm install --frozen-lockfile
       # Workspace packages resolve through their dist entry points.
       - run: pnpm build

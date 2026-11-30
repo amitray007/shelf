@@ -96,9 +96,11 @@ gate, and remain separately disableable. No such command exists in this slice.
 ## Offline Local File backup and restore
 
 The first recovery workflow targets a host-native PostgreSQL plus Local File installation. It
-requires `pg_dump`, `pg_restore`, `psql`, and `tar` on `PATH`. Use a PostgreSQL client major version
-that can dump the configured server. The workflow does not support R2 and does not yet orchestrate
-the named volumes in the Docker Compose reference profile.
+requires `pg_dump`, `pg_restore`, `psql`, and `tar` on `PATH`. For a backup and restore on the same
+PostgreSQL major version, use client tools from that major version. Newer clients can produce
+archives that older clients cannot read or send restore commands that older servers reject. The
+workflow does not support R2 and does not yet orchestrate the named volumes in the Docker Compose
+reference profile.
 
 Stop every Shelf process and any other writer first. The confirmation value must exactly match
 `SHELF_INSTALLATION_ID`. Run the command from a shell that already provides the normal Shelf
