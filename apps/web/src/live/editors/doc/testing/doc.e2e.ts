@@ -43,6 +43,61 @@ function content(locator: Locator) {
   );
 }
 
+test('updates the existing image when its owned binding arrives', async ({ page, request }) => {
+  await request.post('/test/restore', { data: { text: 'Image test' } });
+  await page.setExtraHTTPHeaders({ 'x-fixture-actor': 'Mira' });
+  await page.goto(memberPath);
+  const editor = page.getByRole('textbox', { name: 'Document' });
+  await expect(editor).toHaveAttribute('contenteditable', 'true');
+  await request.post('/test/hold');
+  try {
+    await editor.press('End');
+    await editor.evaluate((element) => {
+      const clipboardData = new DataTransfer();
+      clipboardData.setData('text/html', '<img src="/fixture-pixel.png" alt="Fixture pixel">');
+      element.dispatchEvent(new ClipboardEvent('paste', { clipboardData, bubbles: true }));
+    });
+    const image = editor.getByRole('img', { name: 'Fixture pixel' });
+    await expect(image).toHaveAttribute('src', '/fixture-pixel.png');
+    const original = await image.elementHandle();
+    await request.post('/test/release');
+    await expect(image).toHaveAttribute(
+      'src',
+      `/api/v1/live/art_0000000000000000000000/assets/${'a'.repeat(64)}`,
+    );
+    expect(await original?.evaluate((node) => node.isConnected)).toBe(true);
+  } finally {
+    await request.post('/test/release');
+  }
+});
+
+test('recovers from an oversized paste and shows why it was discarded', async ({
+  page,
+  request,
+}) => {
+  await request.post('/test/restore', { data: { text: 'Saved before paste' } });
+  await page.setExtraHTTPHeaders({ 'x-fixture-actor': 'Mira' });
+  await page.goto(memberPath);
+  const editor = page.getByRole('textbox', { name: 'Document' });
+  const status = page.getByRole('status', { name: 'Connection and save status' });
+  await expect(editor).toHaveAttribute('contenteditable', 'true');
+  await editor.press('End');
+  await editor.evaluate((element) => {
+    const clipboardData = new DataTransfer();
+    clipboardData.setData('text/plain', ' Oversized paste'.repeat(70_000));
+    element.dispatchEvent(new ClipboardEvent('paste', { clipboardData, bubbles: true }));
+  });
+  await expect(page.getByRole('alert').filter({ hasText: 'Edit not saved' })).toContainText(
+    'The edit exceeds 1 MiB. Paste a smaller section.',
+  );
+  await expect(editor).toHaveAttribute('contenteditable', 'true');
+  await content(editor).toBe('Saved before paste');
+  await editor.press('End');
+  await page.keyboard.insertText(' again');
+  await expect(status).toHaveText('Saved');
+  await content(editor).toBe('Saved before paste again');
+});
+
 test('syncs two editors and a read-only visitor through committed edits and restore', async ({
   browser,
   request,

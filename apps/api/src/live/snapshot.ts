@@ -1,11 +1,16 @@
 import type { LiveRepositories, LiveSnapshotInput, LiveSnapshotSource } from '@shelf/core';
 import { dataTileSlot, readDataDashboard } from '@shelf/core/live/data';
+import { liveImageAssets } from '@shelf/core/live/doc';
 import { sheetModel } from '@shelf/core/live/sheets';
 import { type JSONContent, slideChartSlots } from '@shelf/core/live/slides';
 import { replayYjsState } from '@shelf/core/live/yjs';
 import * as Y from 'yjs';
 import { readDoc } from './content/doc.js';
-import { projectOwnedImages } from './content/images.js';
+import {
+  obsoleteImageBindings,
+  projectOwnedImages,
+  richTextImageSources,
+} from './content/images.js';
 import { projectRichText } from './content/rich-text.js';
 import { liveTreeBudget } from './content/tree.js';
 
@@ -72,6 +77,17 @@ function snapshotSlotNames({ settings, state, tail, sequence }: LiveSnapshotInpu
   }
 }
 
+function pruneSnapshotBindings(doc: Y.Doc, content: JSONContent) {
+  const obsolete = obsoleteImageBindings(doc, new Set(richTextImageSources(content).values()));
+  if (obsolete.length === 0) return undefined;
+  const replayState = Y.encodeStateAsUpdate(doc);
+  const bindings = liveImageAssets(doc);
+  doc.transact(() => {
+    for (const key of obsolete) bindings.delete(key);
+  });
+  return replayState;
+}
+
 export const yjsSnapshotSource: LiveSnapshotSource = {
   slotNames: snapshotSlotNames,
   async snapshot({ settings, state, tail, sequence, slots: slotReader }) {
@@ -79,6 +95,10 @@ export const yjsSnapshotSource: LiveSnapshotSource = {
     try {
       replayYjsState(doc, { state, tail: tail.filter((entry) => entry.sequence <= sequence) });
       const content = yjsProjection(doc, settings.liveType);
+      const replayState =
+        settings.liveType === 'doc' || settings.liveType === 'slides'
+          ? pruneSnapshotBindings(doc, content as JSONContent)
+          : undefined;
       const assets =
         settings.liveType === 'doc' || settings.liveType === 'slides'
           ? projectOwnedImages(doc, content as JSONContent, settings.artifactId)
@@ -95,6 +115,7 @@ export const yjsSnapshotSource: LiveSnapshotSource = {
       }
       return {
         state: Y.encodeStateAsUpdate(doc),
+        ...(replayState === undefined ? {} : { replayState }),
         content: Buffer.from(JSON.stringify(canonical(content))),
         slots,
         assets,

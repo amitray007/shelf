@@ -3,15 +3,11 @@ import { Image } from '@tiptap/extension-image';
 import { TableKit } from '@tiptap/extension-table';
 import { UniqueID } from '@tiptap/extension-unique-id';
 import { StarterKit } from '@tiptap/starter-kit';
-import type { Doc } from 'yjs';
-
 import { SlotChartNode } from './chart-node.js';
 
 export const liveDocField = 'default';
 
-export function liveImageAssets(document: Doc) {
-  return document.getMap<string>('shelf:image-assets');
-}
+export { liveImageAssets, liveImageKey } from '../yjs/image-bindings.js';
 
 export function liveAssetUrl(artifactId: string, name: string): string {
   return `/api/v1/live/${artifactId}/assets/${name}`;

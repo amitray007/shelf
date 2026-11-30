@@ -222,7 +222,17 @@ export async function registerLiveGateway(
 
     socket.on('message', receiveFirst);
     socket.once('close', cleanup);
-    socket.on('error', disconnect);
+    socket.on('error', (error: NodeJS.ErrnoException) => {
+      if (
+        error.code === 'WS_ERR_UNSUPPORTED_MESSAGE_LENGTH' &&
+        !preAuth &&
+        peer.claims?.engine === 'yjs' &&
+        peer.claims.authority.kind === 'human-session'
+      ) {
+        // ws has sent a 1009 close frame. Let the editor receive it before the socket closes.
+        cleanup();
+      } else disconnect();
+    });
   }
 
   app.route({

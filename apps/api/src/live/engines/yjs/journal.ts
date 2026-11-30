@@ -1,4 +1,5 @@
 import type { Document } from '@hocuspocus/server';
+import { LIVE_UPDATE_TOO_LARGE_NOTICE } from '@shelf/contracts';
 import type {
   LiveEpoch,
   LiveGroupingService,
@@ -19,11 +20,12 @@ import {
   assertImageBindingsUnchanged,
   assertRichTextSnapshotLimits,
   prepareImageUpdate,
+  richTextImageSources,
   type RichTextImageCapture,
 } from '../../content/images.js';
 import { readRichText } from '../../content/rich-text.js';
 import { validateDataTile, validateDataTransition } from '../../data/operations.js';
-import { validateDocRepair } from '../../edits/doc.js';
+import { readDocForRepair, validateDocRepair } from '../../edits/doc.js';
 import type { AgentWrite } from './agent.js';
 import type { PresencePeer } from './presence.js';
 import { isEmptyYjsUpdate } from './wire.js';
@@ -56,6 +58,7 @@ export interface YjsRoom extends LiveEpoch {
   lastCompactCheck: number;
   queue: Promise<unknown>;
   settings?: Promise<LiveSettings | undefined> | undefined;
+  imageSources?: ReadonlyMap<string, string>;
   awarenessOwners: Map<number, PresencePeer>;
 }
 
@@ -139,6 +142,20 @@ export class YjsCommitTimeoutError extends ShelfCoreError {
   }
 }
 
+export class YjsUpdateRejectedError extends Error {
+  constructor(message: string, cause?: unknown) {
+    super(message, { cause });
+    this.name = 'YjsUpdateRejectedError';
+  }
+}
+
+export function isYjsValidationError(error: unknown): error is ShelfCoreError {
+  return (
+    error instanceof ShelfCoreError &&
+    (error.code === 'INVALID_REQUEST' || error.code === 'LIVE_STATE_TOO_LARGE')
+  );
+}
+
 export async function withDeadline<T>(
   timeoutMs: number,
   error: Error,
@@ -183,7 +200,7 @@ async function roomTransaction<T>(
         ),
     );
   } catch (error) {
-    if (error instanceof ShelfCoreError && error.code === 'INVALID_REQUEST') throw error;
+    if (error instanceof YjsUpdateRejectedError || isYjsValidationError(error)) throw error;
     options.invalidate(room);
     if (error instanceof ShelfCoreError) throw error;
     throw new ShelfCoreError('SERVICE_UNAVAILABLE', 'The live commit failed.', {
@@ -212,11 +229,12 @@ export async function commitYjsUpdate(
   if (settings?.epoch !== epoch) throw new Error('The live artifact no longer permits this edit.');
   // An empty sync reply must let editors load legacy state before they can repair it.
   if (agent === undefined && isEmptyYjsUpdate(bytes)) return undefined;
-  if (bytes.byteLength > UPDATE_LIMIT) throw new Error('The Yjs update is too large.');
+  if (bytes.byteLength > UPDATE_LIMIT)
+    throw new YjsUpdateRejectedError(LIVE_UPDATE_TOO_LARGE_NOTICE);
   let sheetSlots: Set<string> | undefined;
   let tiles: ReturnType<typeof validateDataTransition> = [];
   let charts: ReturnType<typeof changedCharts> = [];
-  let richText: JSONContent | undefined;
+  let imageSources: ReadonlyMap<string, string> | undefined;
   const validate = (candidate: Y.Doc, capturedImages = false) => {
     switch (settings.liveType) {
       case 'sheet':
@@ -230,59 +248,89 @@ export async function commitYjsUpdate(
         tiles = validateDataTransition(document, candidate);
         break;
       case 'doc':
-      case 'slides':
+      case 'slides': {
         if (!capturedImages) assertImageBindingsUnchanged(document, candidate);
-        if (settings.liveType === 'doc' && agent?.steps.every((step) => step.repairsDoc))
-          validateDocRepair(document, candidate);
-        else {
-          richText = readRichText(candidate, settings.liveType).toJSON() as JSONContent;
-          assertRichTextSnapshotLimits(candidate, richText);
-        }
+        const node =
+          settings.liveType === 'doc' && agent?.steps.every((step) => step.repairsDoc)
+            ? validateDocRepair(document, candidate)
+            : readRichText(candidate, settings.liveType);
+        const richText = node.toJSON() as JSONContent;
+        imageSources = richTextImageSources(richText);
+        assertRichTextSnapshotLimits(candidate, richText, imageSources);
         charts = changedCharts(
           document,
           candidate,
           settings.liveType === 'doc' ? liveDocField : liveSlidesField,
         );
         break;
+      }
       // no default
     }
   };
   let images: Awaited<ReturnType<typeof prepareImageUpdate>>;
   const discardStagedUpdate = (error: unknown): never => {
     validation.reset();
-    if (images !== undefined)
+    if (images?.assets !== undefined)
       options.track(images.assets.discardAfterFailure(options.repositories, artifactId));
     throw error;
   };
 
-  const { planned, update: validated } = validation.stage(agent?.steps ?? bytes, validate);
+  const stage = (edit: Parameters<typeof validation.stage>[0], captured = false) => {
+    try {
+      return validation.stage(edit, (candidate) => validate(candidate, captured));
+    } catch (error) {
+      if (agent !== undefined || isYjsValidationError(error)) throw error;
+      throw new YjsUpdateRejectedError(
+        error instanceof Error &&
+          ['The live state exceeds 10 MiB.', 'The Yjs update has missing dependencies.'].includes(
+            error.message,
+          )
+          ? error.message
+          : 'The edit could not be applied to the current document.',
+        error,
+      );
+    }
+  };
+  const { planned, update: validated } = stage(agent?.steps ?? bytes);
   const conflicted = !planned;
   const capture = options.captureImages;
   const kind = settings.liveType;
   try {
     if (agent !== undefined && validated !== undefined && validated.byteLength > UPDATE_LIMIT)
-      throw new Error('The Yjs update is too large.');
+      throw new YjsUpdateRejectedError(LIVE_UPDATE_TOO_LARGE_NOTICE);
     if (
       validated !== undefined &&
-      richText !== undefined &&
-      capture !== undefined &&
+      imageSources !== undefined &&
       (kind === 'doc' || kind === 'slides')
     ) {
       images = await prepareImageUpdate(
         document,
         validated,
-        richText,
-        kind,
-        capture,
-        authority,
-        signal,
+        imageSources,
+        () =>
+          (room.imageSources ??= richTextImageSources(
+            (kind === 'doc'
+              ? readDocForRepair(document)
+              : readRichText(document, kind)
+            ).toJSON() as JSONContent,
+          )),
+        capture === undefined
+          ? undefined
+          : (candidate, introduced) =>
+              capture(
+                candidate,
+                introduced,
+                authority,
+                signal,
+                agent === undefined && authority.kind === 'human-session' ? kind : undefined,
+              ),
       );
       if (images !== undefined && images.update !== validated) {
         if (images.update.byteLength > UPDATE_LIMIT)
-          throw new Error('The Yjs update is too large.');
+          throw new YjsUpdateRejectedError(LIVE_UPDATE_TOO_LARGE_NOTICE);
         // Rebuild from the committed state so the shadow validates the exact journal entry.
         validation.reset();
-        validation.stage(images.update, (candidate) => validate(candidate, true));
+        stage(images.update, true);
       }
     }
   } catch (error) {
@@ -301,7 +349,7 @@ export async function commitYjsUpdate(
         authority.kind === 'human-session' &&
         (await repository.getSettings(artifactId))?.editMode !== 'open'
       )
-        throw new Error('The live artifact no longer permits browser edits.');
+        throw new YjsUpdateRejectedError('This artifact is locked for browser edits.');
       signal.throwIfAborted();
       if (agent !== undefined) {
         const current = await repository.beginOperation(agent.operation);
@@ -321,7 +369,7 @@ export async function commitYjsUpdate(
         await assertDeclaredSheetSlots(repository, artifactId, sheetSlots);
       for (const tile of tiles) await validateDataTile(tile, artifactId, repository);
       await validateChartReferences(charts, artifactId, repository);
-      const retained = await images?.assets.register(repository, key);
+      const retained = await images?.assets?.register(repository, key);
       const sequence = changed
         ? await repository.append({ ...key, actorId, update })
         : room.sequence;
@@ -342,11 +390,12 @@ export async function commitYjsUpdate(
     },
     agent?.operation.committedProgress,
   ).catch(discardStagedUpdate);
-  if (images !== undefined && committed.retained !== undefined)
+  if (images?.assets !== undefined && committed.retained !== undefined)
     options.track(images.assets.discard(committed.retained));
 
   if (changed) {
     room.sequence = committed.event.sequence;
+    if (imageSources !== undefined) room.imageSources = imageSources;
     Y.applyUpdate(document, update, { source: 'local', skipStoreHooks: true });
     options.track(
       Promise.resolve()

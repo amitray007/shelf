@@ -12,6 +12,8 @@ import type {
 
 export interface LiveSnapshot {
   state: Uint8Array;
+  /** State before seal-only cleanup, when a later journal entry can still depend on it. */
+  replayState?: Uint8Array;
   /** Canonical JSON bytes for the viewer export. */
   content: Uint8Array;
   assets: readonly string[];

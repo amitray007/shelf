@@ -2,6 +2,7 @@ import { LIVE_LIMITS } from '@shelf/contracts';
 import * as Y from 'yjs';
 
 import type { LiveJournalEntry, LiveState } from '../model.js';
+import { migrateImageKeys } from './image-bindings.js';
 
 export function replayYjsState(
   document: Y.Doc,
@@ -9,6 +10,7 @@ export function replayYjsState(
 ): void {
   if (state.state.byteLength > 0) Y.applyUpdate(document, state.state);
   for (const entry of tail) Y.applyUpdate(document, entry.update);
+  migrateImageKeys(document);
 }
 
 /** Each step describes its expected target state, including when resumed after a partial commit. */

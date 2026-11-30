@@ -8,6 +8,7 @@ import { fileURLToPath } from 'node:url';
 
 import { HocuspocusProviderWebsocket } from '@hocuspocus/provider';
 import { MessageType } from '@hocuspocus/server';
+import { LIVE_YJS_UPDATE_REJECTED } from '@shelf/contracts';
 import {
   createLiveGroupingService,
   createLiveInitialSeal,
@@ -221,6 +222,7 @@ describePostgres('Yjs gateway with committed PostgreSQL state', () => {
         nested = parent;
       }
       expect(await sendRawWrite(client, messageYjsUpdate, richTextUpdate(type, nested))).toBe(-1);
+      expect(client.closeCodes).toContain(LIVE_YJS_UPDATE_REJECTED);
       expect((await repos.readState(artifactId))?.state.committedSequence).toBe(0);
       const fresh = await connect(server, { artifactId });
       expect(

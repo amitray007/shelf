@@ -63,9 +63,13 @@ function revisionImage(url: URL) {
   );
 }
 
-export function isShelfRevisionImage(src: string, origin: string) {
+function liveImage(url: URL) {
+  return /^\/api\/v1\/live\/(art_[A-Za-z0-9_-]{22})\/assets\/([a-f0-9]{64})$/u.exec(url.pathname);
+}
+
+export function isShelfImage(src: string, origin: string) {
   const url = sameOriginImage(src, origin);
-  return url !== undefined && revisionImage(url) !== null;
+  return url !== undefined && (revisionImage(url) !== null || liveImage(url) !== null);
 }
 
 export function resolveShelfExportImage(
@@ -94,9 +98,7 @@ export function resolveShelfExportImage(
           : readEntry({ ...scope, revisionId, path })
         : readRevision({ ...scope, revisionId });
     }
-    const asset = /^\/api\/v1\/live\/(art_[A-Za-z0-9_-]{22})\/assets\/([a-f0-9]{64})$/u.exec(
-      url.pathname,
-    );
+    const asset = liveImage(url);
     const artifactId = asset?.[1];
     const name = asset?.[2];
     if (artifactId === undefined || name === undefined) return undefined;

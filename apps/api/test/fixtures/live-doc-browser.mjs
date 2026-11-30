@@ -13,7 +13,7 @@ import {
   encodeStateAsUpdate,
 } from 'yjs';
 
-import { liveDocField } from '@shelf/core/live/doc';
+import { liveDocField, liveImageAssets } from '@shelf/core/live/doc';
 import { createLiveEngineRegistry } from '../../dist/live/engines.js';
 import { createYjsEngine } from '../../dist/live/engines/yjs/index.js';
 import { registerLiveRoutes } from '../../dist/live/routes.js';
@@ -86,6 +86,15 @@ let entered = false;
 let tickets = 0;
 const engines = createLiveEngineRegistry();
 const engine = createYjsEngine({
+  async captureImages(doc, sources) {
+    const key = sources.get('/fixture-pixel.png');
+    if (key !== undefined) liveImageAssets(doc).set(key, 'a'.repeat(64));
+    return {
+      register: async () => new Set(),
+      discard: async () => undefined,
+      discardAfterFailure: async () => undefined,
+    };
+  },
   repositories: {
     ...repos,
     async transaction(id, work) {

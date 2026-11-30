@@ -402,6 +402,9 @@ importers:
       '@tiptap/starter-kit':
         specifier: 3.35.1
         version: 3.35.1
+      lib0:
+        specifier: 0.2.119
+        version: 0.2.119
       yjs:
         specifier: 13.6.33
         version: 13.6.33

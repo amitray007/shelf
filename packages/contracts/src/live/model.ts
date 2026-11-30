@@ -16,6 +16,10 @@ export const LIVE_PROJECTION_BYTES = 32 * 1024 * 1024;
 
 export const LIVE_TREE_LIMITS = { depth: 64, nodes: 100_000 } as const;
 
+export const LIVE_YJS_UPDATE_REJECTED = 4002;
+export const LIVE_WS_MESSAGE_TOO_LARGE = 1009;
+export const LIVE_UPDATE_TOO_LARGE_NOTICE = 'The edit exceeds 1 MiB. Paste a smaller section.';
+
 /** Total UTF-8 bytes of evaluated cell strings in JSON, including quotes and escapes. */
 export const LIVE_SHEET_RESULT_BYTES = 32 * 1024 * 1024;
 export const LIVE_XLSX_EXPORT_BYTES = 32 * 1024 * 1024;

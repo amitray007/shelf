@@ -1,4 +1,9 @@
 import { HocuspocusProvider, HocuspocusProviderWebsocket, MessageType } from '@hocuspocus/provider';
+import {
+  LIVE_UPDATE_TOO_LARGE_NOTICE,
+  LIVE_WS_MESSAGE_TOO_LARGE,
+  LIVE_YJS_UPDATE_REJECTED,
+} from '@shelf/contracts';
 import { createDecoder, readVarString, readVarUint, readVarUint8Array } from 'lib0/decoding';
 import { Doc } from 'yjs';
 
@@ -140,7 +145,9 @@ export function connectLiveYjs(options: YjsConnectionOptions): () => void {
   let delay = INITIAL_DELAY;
   let epochCloses = 0;
   let restorePending = false;
+  let discardPending = false;
   let lostEdits = false;
+  let editNotice: string | undefined;
   const report = (connection: LiveSyncState['connection']) =>
     options.onState({
       connection,
@@ -148,6 +155,7 @@ export function connectLiveYjs(options: YjsConnectionOptions): () => void {
       save: { editedThrough: null, persistedThrough: null },
       permission: 'read-only',
       lostEdits,
+      editNotice,
     });
 
   function retireSession(previous: Session) {
@@ -197,6 +205,7 @@ export function connectLiveYjs(options: YjsConnectionOptions): () => void {
       session !== undefined &&
       session.epoch === epoch &&
       !restorePending &&
+      !discardPending &&
       session.editable === editable;
     const replay = reuse && lostEdits;
     const address = new URL('/api/v1/live/connect', location.href);
@@ -206,16 +215,20 @@ export function connectLiveYjs(options: YjsConnectionOptions): () => void {
     let readyAt: number | undefined;
     let publishQueued = false;
 
-    function end(reason: 'network' | 'epoch') {
+    function end(reason: 'network' | 'epoch' | 'rejected', notice?: string) {
       if (ended || signal.aborted) return;
       ended = true;
-      lostEdits ||= tracker.progress().editedThrough !== null;
+      if (reason === 'rejected') {
+        discardPending = true;
+        lostEdits = false;
+        editNotice = notice || 'The edit could not be applied to the current document.';
+      } else lostEdits ||= tracker.progress().editedThrough !== null;
       if (reason === 'epoch') {
         restorePending = true;
         if (readyAt !== undefined && Date.now() - readyAt >= EPOCH_STABILITY_MS) epochCloses = 0;
       }
       // Destroy outside the provider's current event dispatch.
-      queueMicrotask(() => retry(reason));
+      queueMicrotask(() => retry(reason === 'rejected' ? 'network' : reason));
     }
 
     class TrackedSocket extends HocuspocusProviderWebsocket {
@@ -240,7 +253,12 @@ export function connectLiveYjs(options: YjsConnectionOptions): () => void {
       maxAttempts: 1,
       timeout: 10_000,
       onMaxAttemptsFailed: () => end('network'),
-      onClose: ({ event }) => end(event.code === EPOCH_CHANGED ? 'epoch' : 'network'),
+      onClose({ event }) {
+        if (event.code === LIVE_YJS_UPDATE_REJECTED) end('rejected', event.reason);
+        else if (event.code === LIVE_WS_MESSAGE_TOO_LARGE)
+          end('rejected', LIVE_UPDATE_TOO_LARGE_NOTICE);
+        else end(event.code === EPOCH_CHANGED ? 'epoch' : 'network');
+      },
     });
 
     if (reuse && session !== undefined) {
@@ -276,6 +294,7 @@ export function connectLiveYjs(options: YjsConnectionOptions): () => void {
           presence: collaborators(provider),
           save: tracker.progress(),
           lostEdits,
+          editNotice,
         });
       });
     }
@@ -284,6 +303,7 @@ export function connectLiveYjs(options: YjsConnectionOptions): () => void {
     const authenticationFailed = () => end('network');
     function saved({ payload }: { payload: string }) {
       if (!tracker.saved(payload)) return;
+      editNotice = undefined;
       if (tracker.progress().editedThrough === null) lostEdits = false;
       publish();
     }
@@ -297,6 +317,7 @@ export function connectLiveYjs(options: YjsConnectionOptions): () => void {
       displayed = current;
       options.onDocument(provider, restorePending, editable);
       restorePending = false;
+      discardPending = false;
       if (previous !== undefined && previous !== current) retireSession(previous);
       publish();
     }
