@@ -29,6 +29,9 @@ const app = await createShelfApp({
     async issue() {
       throw new Error('OpenAPI fixture does not issue credentials.');
     },
+    async updateGrants() {
+      throw new Error('OpenAPI fixture does not update credentials.');
+    },
     async revoke() {
       throw new Error('OpenAPI fixture does not revoke credentials.');
     },

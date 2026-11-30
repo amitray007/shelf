@@ -11,6 +11,8 @@ export interface CredentialGrant {
   action: CredentialAction;
 }
 
+export type CredentialAuthorization = CredentialGrant & { credentialId?: string | null };
+
 export interface CreateActorCredentialInput {
   installationId: string;
   actorId: string;
@@ -81,6 +83,7 @@ export type AuthEventType =
   | 'access-credential.issued'
   | 'access-credential.rotated'
   | 'access-credential.revoked'
+  | 'access-credential.grants-updated'
   | 'workspace.created'
   | 'workspace.deleted';
 
@@ -106,7 +109,7 @@ export interface AccessCredentialRepository {
   authenticateCredential(
     input: AuthenticateCredentialInput,
   ): Promise<AuthenticatedActor | undefined>;
-  hasGrant(grant: CredentialGrant): Promise<boolean>;
+  hasGrant(grant: CredentialAuthorization): Promise<boolean>;
   createRotatedCredential(
     input: CreateRotatedCredentialInput,
   ): Promise<RotatedCredentialActor | undefined>;
@@ -133,7 +136,7 @@ export interface AccessCredentialService {
   rotate(request: RotateAccessCredentialRequest): Promise<IssuedAccessCredential>;
   revoke(request: RevokeAccessCredentialRequest): Promise<boolean>;
   authenticate(token: string): Promise<AuthenticatedActor | undefined>;
-  authorize(grant: CredentialGrant): Promise<boolean>;
+  authorize(grant: CredentialAuthorization): Promise<boolean>;
 }
 
 export interface RotateAccessCredentialRequest {

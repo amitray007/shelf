@@ -208,6 +208,12 @@ export interface ActorGrantTable {
   granted_at: Date;
 }
 
+export interface CredentialGrantTable {
+  credential_id: string;
+  workspace_id: string;
+  action: CredentialAction;
+}
+
 export interface AccessCredentialTable {
   credential_id: string;
   installation_id: string;
@@ -228,6 +234,7 @@ export interface AuthEventTable {
     | 'access-credential.issued'
     | 'access-credential.rotated'
     | 'access-credential.revoked'
+    | 'access-credential.grants-updated'
     | 'workspace.created'
     | 'workspace.deleted';
   installation_id: string;
@@ -241,6 +248,7 @@ export interface ShelfPostgresSchema {
   shelf_html_preview_settings: { installation_id: string; trusted_resource_origins: unknown };
   shelf_access_credentials: AccessCredentialTable;
   shelf_actor_grants: ActorGrantTable;
+  shelf_credential_grants: CredentialGrantTable;
   shelf_actors: ActorTable;
   shelf_artifacts: ArtifactTable;
   shelf_artifact_recovery_idempotency: ArtifactRecoveryIdempotencyTable;

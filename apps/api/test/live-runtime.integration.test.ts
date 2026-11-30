@@ -6,7 +6,13 @@ import { tmpdir } from 'node:os';
 import { join, resolve } from 'node:path';
 import { promisify } from 'node:util';
 import { HocuspocusProviderWebsocket } from '@hocuspocus/provider';
-import { createPostgresDatabase, createPostgresLiveRepositories } from '@shelf/postgres';
+import { createAccessCredentialService } from '@shelf/auth';
+import type { DashboardCredentialGrant } from '@shelf/contracts';
+import {
+  createPostgresDatabase,
+  createPostgresLiveRepositories,
+  PostgresAuthRepository,
+} from '@shelf/postgres';
 import { columnName, sheetCellId, sheetModel } from '@shelf/core/live/sheets';
 import { LocalContentStorage } from '@shelf/storage';
 import { JsonChunkAssembler, TLSyncErrorCloseEventCode } from '@tldraw/sync-core';
@@ -1217,4 +1223,259 @@ it.skipIf(adminUrl === undefined)(
     }
   },
   180_000,
+);
+
+it.skipIf(adminUrl === undefined)(
+  'edits existing bearer permissions and invalidates live edit tickets and sockets',
+  async () => {
+    const { createShelfServer: createBuiltServer } = await import('../dist/server.js');
+    const root = await mkdtemp(join(tmpdir(), 'shelf-credential-runtime-'));
+    const database = `shelf_credential_runtime_${randomBytes(8).toString('hex')}`;
+    const admin = new Pool({ connectionString: adminUrl });
+    const url = new URL(adminUrl as string);
+    url.pathname = `/${database}`;
+    const installationId = 'installation-main';
+    const workspaceId = 'workspace-main';
+    const origin = 'http://127.0.0.1';
+    const env = {
+      ...process.env,
+      DATABASE_URL: url.href,
+      SHELF_STORAGE_DRIVER: 'local',
+      SHELF_STORAGE_LOCAL_ROOT: join(root, 'content'),
+      SHELF_INSTALLATION_ID: installationId,
+      SHELF_AUTH_BASE_URL: origin,
+      SHELF_AUTH_SECRET: 'runtime-live-auth-secret-at-least-32-characters',
+      SHELF_SHARE_SIGNING_KEY: 'runtime-live-share-key-at-least-32-characters',
+      SHELF_PRIVACY_KEY: 'runtime-live-privacy-key-at-least-32-characters',
+    };
+    const runAdmin = (args: string[]) =>
+      exec(process.execPath, ['apps/api/dist/operator/cli.js', ...args], { cwd, env });
+    const db = createPostgresDatabase({ connectionString: url.href });
+    const repository = new PostgresAuthRepository(db);
+    const credentials = createAccessCredentialService({ repository });
+    const peers: ReturnType<typeof connect>[] = [];
+    let server: Awaited<ReturnType<typeof createShelfServer>> | undefined;
+    try {
+      await admin.query(`create database ${database}`);
+      await runAdmin(['migrate']);
+      const password = 'test-credential-owner-password';
+      const passwordFile = join(root, 'owner-password');
+      await writeFile(passwordFile, password, { mode: 0o600 });
+      await runAdmin([
+        'owner',
+        'bootstrap',
+        '--email',
+        'owner@example.test',
+        '--name',
+        'Owner',
+        '--password-file',
+        passwordFile,
+        '--grant',
+        'workspace-main:revision.read',
+        '--grant',
+        'workspace-main:file.publish',
+        '--grant',
+        'workspace-main:live.edit',
+      ]);
+      server = await createBuiltServer({ ...(await loadShelfServerConfig(env)), port: 0 });
+      const baseUrl = await server.start();
+      const json = { 'content-type': 'application/json', origin };
+      const signIn = await fetch(`${baseUrl}/api/auth/sign-in/email`, {
+        method: 'POST',
+        headers: json,
+        body: JSON.stringify({ email: 'owner@example.test', password }),
+      });
+      expect(signIn.status).toBe(200);
+      const headers = {
+        ...json,
+        cookie: signIn.headers
+          .getSetCookie()
+          .map((cookie) => cookie.split(';')[0])
+          .join('; '),
+      };
+      const session = await fetch(`${baseUrl}/api/v1/dashboard/session`, { headers });
+      const { actorId: ownerId } = (await session.json()) as { actorId: string };
+      const read = { workspaceId, action: 'revision.read' } as const;
+      const publish = { workspaceId, action: 'file.publish' } as const;
+      const edit = { workspaceId, action: 'live.edit' } as const;
+      const initial = [read, publish];
+      const editable = [...initial, edit];
+      const expiresAt = new Date(Date.now() + 3_600_000);
+      const issue = (actorName: string, expiry = expiresAt, createdByActorId = ownerId) =>
+        credentials.issueAgent({
+          installationId,
+          actorName,
+          createdByActorId,
+          grants: initial,
+          expiresAt: expiry,
+        });
+      const agent = await issue('Legacy agent');
+      const sibling = await credentials.rotate({
+        credentialId: agent.credentialId,
+        rotatedByActorId: ownerId,
+      });
+      const patch = (
+        credentialId: string,
+        expectedGrants: DashboardCredentialGrant[],
+        grants: DashboardCredentialGrant[],
+        requestHeaders: HeadersInit = headers,
+      ) =>
+        fetch(`${baseUrl}/api/v1/access-credentials/${credentialId}`, {
+          method: 'PATCH',
+          headers: requestHeaders,
+          body: JSON.stringify({ grants, expectedGrants }),
+        });
+      const agentRequest = (path: string, token: string, body?: object) =>
+        fetch(`${baseUrl}/api/v1${path}`, {
+          ...(body === undefined ? {} : { method: 'POST', body: JSON.stringify(body) }),
+          headers: { ...json, authorization: `Bearer ${token}` },
+        });
+      const create = (token: string) =>
+        agentRequest('/live/artifacts', token, {
+          workspaceId,
+          liveType: 'doc',
+          title: 'Credential test',
+          description: 'Permission regression',
+        });
+
+      expect((await create(agent.token)).status).toBe(403);
+      expect((await patch(agent.credentialId, initial, [])).status).toBe(400);
+      expect(
+        (
+          await patch(agent.credentialId, initial, [
+            ...initial,
+            { workspaceId, action: 'live.push' },
+          ])
+        ).status,
+      ).toBe(403);
+      expect(
+        (
+          await patch(agent.credentialId, initial, [
+            ...initial,
+            { workspaceId: 'workspace-other', action: 'live.edit' },
+          ])
+        ).status,
+      ).toBe(403);
+      const expired = await issue('Expired agent', new Date(0));
+      const revoked = await issue('Revoked agent');
+      await credentials.revoke({ credentialId: revoked.credentialId, revokedByActorId: ownerId });
+      for (const target of [expired, revoked]) {
+        expect((await patch(target.credentialId, initial, editable)).status).toBe(404);
+      }
+      const anotherCreator = await issue('Another creator');
+      const outsideOwnerScope = await issue(
+        'Other creator token',
+        expiresAt,
+        anotherCreator.actorId,
+      );
+      expect((await patch(outsideOwnerScope.credentialId, initial, editable)).status).toBe(403);
+      await repository.createHumanActor({
+        installationId: 'installation-other',
+        actorId: 'actor-other-owner',
+        actorName: 'Other owner',
+        authUserId: 'test-other-auth-user',
+        createdAt: new Date(),
+      });
+      const foreign = await credentials.issueAgent({
+        installationId: 'installation-other',
+        actorName: 'Other installation agent',
+        createdByActorId: 'actor-other-owner',
+        grants: initial,
+      });
+      expect((await patch(foreign.credentialId, initial, editable)).status).toBe(403);
+      expect(
+        (
+          await patch(agent.credentialId, initial, editable, {
+            ...json,
+            authorization: `Bearer ${agent.token}`,
+          })
+        ).status,
+      ).toBe(403);
+
+      const prior = await repository.findInstallationCredential(installationId, agent.credentialId);
+      expect(prior?.lastUsedAt).toBeInstanceOf(Date);
+      const added = await patch(agent.credentialId, initial, editable);
+      expect(added.status).toBe(200);
+      expect(await added.json()).toEqual({
+        credentialId: agent.credentialId,
+        actorId: agent.actorId,
+        actorName: 'Legacy agent',
+        createdAt: prior?.createdAt.toISOString(),
+        expiresAt: expiresAt.toISOString(),
+        revokedAt: null,
+        lastUsedAt: prior?.lastUsedAt?.toISOString(),
+        grantsUpdatedAt: expect.any(String),
+        grants: editable,
+      });
+      expect((await patch(agent.credentialId, initial, [read])).status).toBe(400);
+      expect((await create(sibling.token)).status).toBe(403);
+      const created = await create(agent.token);
+      expect(created.status).toBe(201);
+      const { artifactId } = (await created.json()) as { artifactId: string };
+      const ticket = () =>
+        agentRequest('/live/tickets', agent.token, {
+          artifactId,
+          engine: 'yjs',
+          permission: 'edit',
+        });
+      const mint = async () => {
+        const response = await ticket();
+        expect(response.status).toBe(200);
+        return ((await response.json()) as { ticket: string }).ticket;
+      };
+      const open = connect(baseUrl, artifactId, await mint());
+      peers.push(open);
+      await vi.waitFor(() => expect(open.provider.synced).toBe(true));
+      const unused = await mint();
+
+      expect((await patch(agent.credentialId, editable, [read])).status).toBe(200);
+      await vi.waitFor(() => expect(open.closeCodes).toHaveLength(1), { timeout: 2_000 });
+      expect((await ticket()).status).toBe(403);
+      expect((await create(agent.token)).status).toBe(403);
+      expect(
+        (await agentRequest(`/live/artifacts/${artifactId}/settings`, agent.token)).status,
+      ).toBe(200);
+      expect(
+        await repository.hasGrant({
+          installationId,
+          actorId: agent.actorId,
+          credentialId: agent.credentialId,
+          ...publish,
+        }),
+      ).toBe(false);
+      expect(
+        await repository.hasGrant({
+          installationId,
+          actorId: sibling.actorId,
+          credentialId: sibling.credentialId,
+          ...publish,
+        }),
+      ).toBe(true);
+
+      expect((await patch(agent.credentialId, [read], editable)).status).toBe(200);
+      const stale = connect(baseUrl, artifactId, unused);
+      peers.push(stale);
+      await vi.waitFor(() => expect(stale.closeCodes).toHaveLength(1));
+      expect(stale.provider.synced).toBe(false);
+      expect(
+        (await repository.listAuthEvents(installationId)).filter(
+          (event) => event.eventType === 'access-credential.grants-updated',
+        ),
+      ).toMatchObject(
+        Array.from({ length: 3 }, () => ({
+          actorId: agent.actorId,
+          performedByActorId: ownerId,
+          credentialId: agent.credentialId,
+        })),
+      );
+    } finally {
+      for (const peer of peers) peer.dispose();
+      await server?.close();
+      await db.destroy();
+      await admin.query(`drop database if exists ${database}`);
+      await admin.end();
+      await rm(root, { recursive: true, force: true });
+    }
+  },
+  45_000,
 );

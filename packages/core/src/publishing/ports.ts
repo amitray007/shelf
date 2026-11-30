@@ -9,6 +9,7 @@ export interface AuthorizationRequest {
   installationId: string;
   workspaceId: string;
   actorId: string;
+  credentialId?: string;
   action: DashboardCredentialAction;
 }
 

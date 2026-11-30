@@ -34,6 +34,9 @@ function fixture(overrides: Partial<CredentialAdministrationRepository> = {}) {
         },
       ];
     },
+    async replaceCredentialGrants(input) {
+      return { credential: { ...active, grants: input.grants }, removed: false };
+    },
     async listInstallationCredentialPage() {
       return { items: [active] };
     },
@@ -142,6 +145,28 @@ describe('dashboard access service', () => {
       }),
     ).rejects.toBeInstanceOf(DashboardGrantDeniedError);
     expect(credentials.issueAgent).toHaveBeenCalledTimes(1);
+  });
+
+  it('validates the permission set before calling the transactional repository', async () => {
+    const replace = vi.fn(async () => ({ credential: active, removed: false }));
+    const { service } = fixture({ replaceCredentialGrants: replace });
+    const update = {
+      installationId: 'installation-main',
+      actorId: 'act_owner',
+      credentialId: active.credentialId,
+      expectedGrants: active.grants,
+      grants: active.grants,
+    };
+    await expect(service.updateGrants({ ...update, grants: [] })).rejects.toThrow('at least one');
+    await expect(
+      service.updateGrants({ ...update, grants: [...active.grants, ...active.grants] }),
+    ).rejects.toThrow('duplicates');
+    expect(replace).not.toHaveBeenCalled();
+    await expect(service.updateGrants(update)).resolves.toEqual({
+      credential: active,
+      removed: false,
+    });
+    expect(replace).toHaveBeenCalledWith(update);
   });
 
   it('lists within the authenticated installation and preserves pagination', async () => {

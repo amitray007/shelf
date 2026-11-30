@@ -63,6 +63,7 @@ export type LiveTicketClaims = Readonly<
 export interface LiveTicketService {
   mint(claims: LiveTicketClaims, clientBucket?: string): LiveTicketResponse | undefined;
   consume(proof: LiveTicketProof): LiveTicketClaims | undefined;
+  revoke(matches: (claims: LiveTicketClaims) => boolean): void;
   prune(): void;
 }
 
@@ -143,6 +144,11 @@ export function createLiveTicketService(options: {
       )
         return undefined;
       return entry.claims;
+    },
+    revoke(matches) {
+      for (const [ticket, entry] of tickets) {
+        if (matches(entry.claims)) remove(ticket, entry.authorityKey);
+      }
     },
     prune,
   };

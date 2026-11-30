@@ -5,7 +5,7 @@ Shelf separates login mechanics from product authorization. Better Auth owns the
 ## Authentication paths
 
 | Caller | Credential | Authentication result | Authorization source |
-|---|---|---|---|
+| --- | --- | --- | --- |
 | Browser owner | Better Auth secure cookie | Shelf human actor mapped from the Better Auth user ID | `shelf_actor_grants` |
 | CLI or agent | `Authorization: Bearer shf_v1...` | Stable Shelf service actor | `shelf_actor_grants` |
 | Protected viewer | Fragment capability once, then a signed per-browser viewer token | One idempotent viewer session | Share lifecycle and optional session budget |
@@ -38,14 +38,16 @@ Human auth assembly requires a PostgreSQL connection string, the externally visi
 
 `createAccessCredentialService()` issues a token shaped like `shf_v1.<public-id>.<secret>`. The token is returned once. PostgreSQL stores its non-secret credential ID and a SHA-256 digest, never the raw token. Do not place a token in a query string, CLI argument, publisher metadata, log, audit payload, or API response after issuance.
 
-Every credential belongs to one stable service actor. Grants are exact tuples of installation, actor, workspace, and action. Authentication checks the digest, expiry, revocation, and actor state; authorization is a separate exact grant lookup. Installation-coupled foreign keys prevent an actor from administering another installation even if a caller supplies a known actor ID.
+Every credential belongs to one stable service actor. Authentication checks the digest, expiry, revocation, and actor state. Human grants belong to the actor. Agent grants belong to the credential and authorize exact workspace and action pairs within its installation. Installation-coupled foreign keys prevent an actor from administering another installation even if a caller supplies a known actor ID.
 
-Rotation creates a replacement credential for the same actor and intentionally leaves the previous credential active. Verify the replacement, then revoke the old credential explicitly. After revocation commits, subsequent authentication fails closed. Credential lifecycle reads and audit events contain IDs and timestamps but no bearer secrets.
+Rotation creates a replacement credential for the same actor, copies the current permissions, and leaves the previous credential active. Verify the replacement, then revoke the old credential explicitly. After revocation commits, subsequent authentication fails closed. Credential lifecycle reads and audit events contain IDs and timestamps but no bearer secrets.
 
 ## Current boundary
 
 The injectable API mounts Better Auth below `/api/auth/*` and accepts either a valid owner cookie or Shelf bearer credential at the existing API authentication seam. All `/api/v1` operations still require an explicit workspace/action authorization check. Better Auth endpoints are hidden from the Shelf `/api/v1` OpenAPI artifact because they are a separately versioned integration surface.
 
-The production server, host-local operator executable, and authenticated web utility are present. A human owner signs in through Better Auth, discovers only their Shelf workspace grants, and can issue, list, and revoke scoped agent credentials through cookie-authenticated `/api/v1` routes. The token is returned only by the successful issue response; the browser keeps it only in component state until the reveal dialog closes, while later lists expose IDs, grants, timestamps, and status only. Bearer credentials cannot call these human-session administration routes.
+The production server, host-local operator executable, and authenticated web utility are present. A human owner signs in through Better Auth, discovers only their Shelf workspace grants, and can issue, list, edit, and revoke scoped agent credentials through cookie-authenticated `/api/v1` routes. The token is returned only by the successful issue response; the browser keeps it only in component state until the reveal dialog closes, while later lists expose IDs, grants, timestamps, and status only. Bearer credentials cannot call these human-session administration routes.
+
+In **Access**, open the credential menu and select **Edit permissions**. Choose permissions you hold, keep at least one, and review the additions and removals before saving. Shelf applies the replacement to that credential on the next request. Removing a permission closes its live sockets and invalidates unused live tickets. The same token continues to authenticate with its new permissions. The update records the human actor and time in the authentication audit log.
 
 The portable `shelf` CLI remains a remote artifact client, while `shelf-admin` remains the underlying host-local recovery and bootstrap boundary. The web-server container does not install the portable client; its lightweight `/usr/local/bin/shelf` command is an interactive owner-administration wrapper only. Social login, passkeys, external OIDC, teams, invitations, Better Auth Organizations, and Better Auth machine-token plugins remain deferred.

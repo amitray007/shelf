@@ -227,9 +227,13 @@ printf '%s' "$SHELF_OWNER_PASSWORD" | docker compose run -T --rm --no-deps shelf
 unset SHELF_OWNER_PASSWORD
 ```
 
-Every bootstrap grant is explicit. Valid actions in the current slice are `file.publish` and `revision.read`. A non-interactive reset uses `node dist/operator/cli.js owner reset` with the same `--email`, `--name`, and `--password-file` options but no grants.
+Every bootstrap grant is explicit. Valid actions are `file.publish`, `revision.read`, `live.edit`, and `live.push`. A non-interactive reset uses `node dist/operator/cli.js owner reset` with the same `--email`, `--name`, and `--password-file` options but no grants.
 
 ## Manage agent credentials
+
+To change an active token, open **Access**, choose **Edit permissions** in its row menu, and
+review the additions and removals before saving. Shelf applies the new permissions to the same
+token and shows when they changed.
 
 Issue a credential for an agent:
 

@@ -64,6 +64,9 @@ export async function registerLiveGateway(
   }
 
   const unsubscribe = options.revocations.subscribe((event) => {
+    if (event.kind === 'credential') {
+      options.tickets.revoke((claims) => matchesRevocation(claims, event));
+    }
     for (const peer of peers) {
       if (peer.claims === undefined || !matchesRevocation(peer.claims, event)) continue;
       if (event.kind === 'sessions-changed' || event.kind === 'artifacts-changed') peer.recheck();

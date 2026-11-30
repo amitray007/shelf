@@ -1,6 +1,7 @@
 import type {
   DashboardCredentialAction,
   DashboardCredentialGrant,
+  DashboardCredentialUpdateRequest,
   DashboardWorkspace,
 } from '@shelf/contracts';
 import { isWorkspaceId } from '@shelf/contracts';
@@ -19,10 +20,23 @@ import {
 
 export interface ManagedAccessCredentialSummary extends AccessCredentialSummary {
   actorName: string;
+  grantsUpdatedAt?: Date;
   grants: DashboardCredentialGrant[];
 }
 
+export interface ReplaceCredentialGrantsInput extends DashboardCredentialUpdateRequest {
+  installationId: string;
+  actorId: string;
+  credentialId: string;
+}
+
+export interface ReplacedCredentialGrants {
+  credential: ManagedAccessCredentialSummary;
+  removed: boolean;
+}
+
 export interface CredentialAdministrationRepository extends WorkspaceAdministrationRepository {
+  replaceCredentialGrants(input: ReplaceCredentialGrantsInput): Promise<ReplacedCredentialGrants>;
   listActorGrants(input: { installationId: string; actorId: string }): Promise<CredentialGrant[]>;
   listInstallationCredentialPage(input: {
     installationId: string;
@@ -40,6 +54,27 @@ export class DashboardGrantDeniedError extends Error {
   constructor() {
     super('The requested credential grant is not held by this actor.');
     this.name = 'DashboardGrantDeniedError';
+  }
+}
+
+export class InvalidCredentialGrantsError extends Error {
+  constructor(message: string) {
+    super(message);
+    this.name = 'InvalidCredentialGrantsError';
+  }
+}
+
+export function credentialGrantKey(grant: DashboardCredentialGrant): string {
+  return `${grant.workspaceId}\u0000${grant.action}`;
+}
+
+export function assertDashboardGrantsHeld(
+  heldGrants: DashboardCredentialGrant[],
+  requestedGrants: DashboardCredentialGrant[],
+): void {
+  const held = new Set(heldGrants.map(credentialGrantKey));
+  if (requestedGrants.some((grant) => !held.has(credentialGrantKey(grant)))) {
+    throw new DashboardGrantDeniedError();
   }
 }
 
@@ -97,12 +132,7 @@ export function createDashboardAccessService(options: {
       grants: DashboardCredentialGrant[];
       expiresAt?: Date;
     }) {
-      const held = new Set(
-        (await grantsFor(input)).map((grant) => `${grant.workspaceId}\u0000${grant.action}`),
-      );
-      if (input.grants.some((grant) => !held.has(`${grant.workspaceId}\u0000${grant.action}`))) {
-        throw new DashboardGrantDeniedError();
-      }
+      assertDashboardGrantsHeld(await grantsFor(input), input.grants);
       const issued = await options.credentials.issueAgent({
         installationId: input.installationId,
         actorName: input.actorName,
@@ -111,6 +141,17 @@ export function createDashboardAccessService(options: {
         ...(input.expiresAt === undefined ? {} : { expiresAt: input.expiresAt }),
       });
       return { ...issued, actorName: input.actorName, grants: input.grants };
+    },
+
+    async updateGrants(input: ReplaceCredentialGrantsInput): Promise<ReplacedCredentialGrants> {
+      for (const grants of [input.grants, input.expectedGrants]) {
+        if (grants.length === 0 || new Set(grants.map(credentialGrantKey)).size !== grants.length) {
+          throw new InvalidCredentialGrantsError(
+            'Select at least one permission and remove duplicates.',
+          );
+        }
+      }
+      return options.repository.replaceCredentialGrants(input);
     },
 
     async list(input: {

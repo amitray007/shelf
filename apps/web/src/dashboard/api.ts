@@ -17,6 +17,8 @@ import {
   type DashboardCredentialIssueRequest,
   type DashboardCredentialPage,
   type DashboardCredentialRevoke,
+  type DashboardCredentialSummary,
+  type DashboardCredentialUpdateRequest,
   type DashboardSession,
   type FolderEntry,
   type HtmlPreviewSettings,
@@ -31,6 +33,7 @@ import {
   isDashboardCredentialIssue,
   isDashboardCredentialPage,
   isDashboardCredentialRevoke,
+  isDashboardCredentialSummary,
   isDashboardSession,
   isErrorEnvelope,
   isFolderTreePage,
@@ -780,6 +783,20 @@ export async function createDashboardCredential(
 ): Promise<DashboardCredentialIssue> {
   const value = await requestJson('/api/v1/access-credentials', jsonRequest('POST', request));
   if (!isDashboardCredentialIssue(value)) {
+    throw new DashboardApiError('INVALID_RESPONSE', 'Shelf returned an invalid response.');
+  }
+  return value;
+}
+
+export async function updateDashboardCredentialGrants(
+  credentialId: string,
+  request: DashboardCredentialUpdateRequest,
+): Promise<DashboardCredentialSummary> {
+  const value = await requestJson(
+    `/api/v1/access-credentials/${encodeURIComponent(credentialId)}`,
+    jsonRequest('PATCH', request),
+  );
+  if (!isDashboardCredentialSummary(value)) {
     throw new DashboardApiError('INVALID_RESPONSE', 'Shelf returned an invalid response.');
   }
   return value;

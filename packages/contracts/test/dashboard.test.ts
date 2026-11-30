@@ -34,6 +34,7 @@ describe('dashboard contracts', () => {
       expiresAt: null,
       revokedAt: null,
       lastUsedAt: null,
+      grantsUpdatedAt: null,
       grants: [grant],
     };
     expect(

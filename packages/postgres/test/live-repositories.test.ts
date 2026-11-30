@@ -73,6 +73,7 @@ describePostgres('live repositories', () => {
       { migrationName: '0025_live_frozen_groups', status: 'Success' },
       { migrationName: '0026_live_frozen_slots', status: 'Success' },
       { migrationName: '0027_live_slot_freshness', status: 'Success' },
+      { migrationName: '0028_credential_grants', status: 'Success' },
     ]);
   });
 
@@ -121,6 +122,7 @@ describePostgres('live repositories', () => {
       const down = await migrator.migrateTo('0026_live_frozen_slots');
       expect(down.error).toBeUndefined();
       expect(down.results).toEqual([
+        { migrationName: '0028_credential_grants', status: 'Success', direction: 'Down' },
         { migrationName: '0027_live_slot_freshness', status: 'Success', direction: 'Down' },
       ]);
       expect(
@@ -139,6 +141,7 @@ describePostgres('live repositories', () => {
     } finally {
       await expect(migratePostgresToLatest(database)).resolves.toEqual([
         { migrationName: '0027_live_slot_freshness', status: 'Success' },
+        { migrationName: '0028_credential_grants', status: 'Success' },
       ]);
     }
     await expect(repos.getSlot(slot)).resolves.toMatchObject({ ...slot, staleAfter: null });
