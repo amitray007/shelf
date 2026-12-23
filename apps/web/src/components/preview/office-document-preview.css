@@ -366,6 +366,6 @@
   }
 
   .office-docx-page-shell {
-    padding: 10px 10px calc(64px + max(16px, env(safe-area-inset-bottom)));
+    padding: 10px 16px calc(64px + max(16px, env(safe-area-inset-bottom)));
   }
 }

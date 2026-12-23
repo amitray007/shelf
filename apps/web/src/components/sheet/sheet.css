@@ -261,3 +261,12 @@
       visibility 0s linear var(--sheet-time) !important;
   }
 }
+
+@media (max-width: 680px) and (prefers-reduced-motion: reduce) {
+  [data-sheet],
+  [data-sheet][hidden],
+  [data-sheet] > [data-side] {
+    animation: none !important;
+    transition: opacity 100ms !important;
+  }
+}

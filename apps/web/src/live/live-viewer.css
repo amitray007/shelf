@@ -112,8 +112,7 @@
 
 @media (max-width: 680px) {
   .live-map-bar {
-    padding: 0.625rem max(0.75rem, env(safe-area-inset-right)) 0.625rem
-      max(0.75rem, env(safe-area-inset-left));
+    padding: calc(0.25rem + env(safe-area-inset-top)) 0.75rem 0.25rem;
   }
 
   .live-title-row,
@@ -123,7 +122,11 @@
 
   .live-title-row {
     gap: 0.5rem;
-    min-height: 1.75rem;
+    min-height: var(--touch);
+  }
+
+  .live-title-row .phone-back {
+    margin-left: -8px;
   }
 
   .live-title-row h1 {
@@ -154,6 +157,5 @@
 
   .live-stage {
     overscroll-behavior: contain;
-    padding-inline: env(safe-area-inset-left) env(safe-area-inset-right);
   }
 }

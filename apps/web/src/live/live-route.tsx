@@ -1,6 +1,8 @@
 import type { LoaderFunctionArgs } from 'react-router';
-import { useLoaderData } from 'react-router';
+import { useLoaderData, useParams } from 'react-router';
 
+import { usePhone } from '../components/sheet/phone.js';
+import { PhoneBackLink } from '../dashboard/phone-navigation.js';
 import { isLiveType } from './editor-host.js';
 import type { LiveType } from './editor-module.js';
 import { LiveViewer } from './live-viewer.js';
@@ -53,6 +55,8 @@ const member = { kind: 'member' } as const;
 
 export function LiveArtifactRoute() {
   const artifact = useLoaderData<typeof liveArtifactLoader>();
+  const { workspaceId = '' } = useParams();
+  const phone = usePhone();
 
   const editable =
     artifact.liveType === 'doc' ||
@@ -63,6 +67,14 @@ export function LiveArtifactRoute() {
   return (
     <LiveViewer
       {...artifact}
+      back={
+        phone ? (
+          <PhoneBackLink
+            label="artifact"
+            to={`/app/w/${encodeURIComponent(workspaceId)}/artifacts/${encodeURIComponent(artifact.artifactId)}`}
+          />
+        ) : null
+      }
       connection="offline"
       permission={editable ? 'edit' : 'read-only'}
       {...(editable ? { sync: member } : {})}

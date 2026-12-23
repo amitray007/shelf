@@ -2,7 +2,6 @@ import { MagnifyingGlassMinusIcon } from '@phosphor-icons/react/MagnifyingGlassM
 import { MagnifyingGlassPlusIcon } from '@phosphor-icons/react/MagnifyingGlassPlus';
 import { useEffect, useLayoutEffect, useRef, useState } from 'react';
 
-import { isPhone } from '../sheet/phone.js';
 import { pinchScale, usePinch } from './pinch.js';
 import './image-preview.css';
 
@@ -20,6 +19,7 @@ export function ImagePreview({ alt, src }: { readonly alt: string; readonly src:
   const drag = useRef<{ id: number; x: number; y: number; left: number; top: number } | null>(null);
   const dragged = useRef(false);
   const lastTap = useRef(Number.NEGATIVE_INFINITY);
+  const touched = useRef(false);
   const anchor = useRef<{ x: number; y: number; u: number; v: number } | null>(null);
   const ready = size.width > 0 && size.height > 0 && !failed;
   const fit = ready
@@ -186,7 +186,7 @@ export function ImagePreview({ alt, src }: { readonly alt: string; readonly src:
                   dragged.current = false;
                   return;
                 }
-                if (event.detail !== 0 && isPhone()) {
+                if (event.detail !== 0 && touched.current) {
                   const second = event.timeStamp - lastTap.current < 300;
                   lastTap.current = second ? Number.NEGATIVE_INFINITY : event.timeStamp;
                   if (!second) return;
@@ -200,6 +200,7 @@ export function ImagePreview({ alt, src }: { readonly alt: string; readonly src:
               onPointerCancel={stopDrag}
               onPointerDown={(event) => {
                 dragged.current = false;
+                touched.current = event.pointerType === 'touch';
                 if (
                   !enlarged ||
                   event.pointerType !== 'mouse' ||

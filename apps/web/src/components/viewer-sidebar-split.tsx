@@ -124,6 +124,8 @@ export function ViewerSidebarSplit({
     <Group
       className={rootClassName}
       data-sidebar-collapsed={sidebarOpen ? 'false' : 'true'}
+      // A sheet covers the resize line, which would swallow the taps that land on it.
+      disabled={phone}
       id="viewer-sidebar-split"
       onLayoutChanged={(_, meta) => {
         if (!meta.isUserInteraction) return;

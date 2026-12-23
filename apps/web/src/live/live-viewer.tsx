@@ -1,4 +1,4 @@
-import { useEffect, useState } from 'react';
+import { type ReactNode, useEffect, useState } from 'react';
 import { Badge } from '@cloudflare/kumo/components/badge';
 import { Banner } from '@cloudflare/kumo/components/banner';
 import { RobotIcon } from '@phosphor-icons/react/Robot';
@@ -21,6 +21,8 @@ export interface LiveSaveProgress {
 export interface LiveViewerProps extends LiveEditorProps {
   readonly title: string;
   readonly save: LiveSaveProgress;
+  /** The way back when the page around the viewer has no bar of its own. */
+  readonly back?: ReactNode;
 }
 
 function initials(name: string) {
@@ -128,7 +130,7 @@ function BoardStage({ props }: { readonly props: LiveEditorProps }) {
   return <liveEditors.board {...props} boardLicenseKey={config} />;
 }
 
-function LiveViewerSession({ title, save, ...editorProps }: LiveViewerProps) {
+function LiveViewerSession({ back, title, save, ...editorProps }: LiveViewerProps) {
   const [session, setSession] = useState<LiveSyncState>();
   const Editor = liveEditors[editorProps.liveType];
   const permission = session?.permission ?? editorProps.permission;
@@ -137,6 +139,7 @@ function LiveViewerSession({ title, save, ...editorProps }: LiveViewerProps) {
     <section aria-label={title} className="live-viewer">
       <header className="live-map-bar">
         <div className="live-title-row">
+          {back}
           <h1>{title}</h1>
           <div className="live-state">
             {permission === 'read-only' && <Badge variant="secondary">Read-only</Badge>}
