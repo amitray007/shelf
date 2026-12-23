@@ -16,9 +16,12 @@ import {
   shareReferenceFromViewerPath,
 } from './capability.js';
 import { LoadingView } from './components/boot-views.js';
+import { trackKeyboardInset } from './components/sheet/keyboard-inset.js';
+import { installOverlaySheets } from './components/sheet/overlay-sheets.js';
 import './components/viewer-controls.css';
 import './components/viewer-loading.css';
 import './styles.css';
+import './components/sheet/sheet.css';
 import { startShareBoot } from './share-boot.js';
 import { ViewerRecoveryView } from './viewer-recovery-view.js';
 import { consumeViewerRecovery } from './viewer-retry.js';
@@ -41,6 +44,8 @@ if (shareRoute) startShareBoot(shareBootUrl);
 const viewerLoaderModule = shareRoute ? import('./viewer-loader.js') : undefined;
 const viewerPageModule = shareRoute ? import('./viewer-page.js') : undefined;
 document.documentElement.dataset.mode = 'dark';
+installOverlaySheets();
+trackKeyboardInset();
 
 function ViewerErrorBoundary() {
   const error = useRouteError();
