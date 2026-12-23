@@ -36,12 +36,12 @@ function watchEscape(): void {
   );
 }
 
-function scrolledContent(target: Element, sheet: HTMLElement): boolean {
-  for (let node: Element | null = target; node !== null; node = node.parentElement) {
-    if (node.scrollTop > 0) return true;
-    if (node === sheet) return false;
-  }
-  return false;
+/** The touched elements from the finger up to the sheet, including those in a shadow tree. */
+function touchedInside(event: TouchEvent, sheet: HTMLElement): Element[] {
+  const path = event.composedPath();
+  return path
+    .slice(0, path.indexOf(sheet) + 1)
+    .filter((node): node is Element => node instanceof Element);
 }
 
 /** Follows a downward drag anywhere on the sheet that has nothing left to scroll. */
@@ -54,11 +54,10 @@ function followDrag(sheet: HTMLElement, close: () => void, signal: AbortSignal):
   };
   const start = (event: TouchEvent) => {
     const touch = event.touches[0];
-    const target = event.target;
     if (drag?.held === true) settle();
     drag = undefined;
-    if (touch === undefined || event.touches.length > 1 || !(target instanceof Element)) return;
-    if (target.closest(ownsDrag) !== null) return;
+    if (touch === undefined || event.touches.length > 1) return;
+    if (touchedInside(event, sheet).some((element) => element.matches(ownsDrag))) return;
     drag = {
       startX: touch.clientX,
       startY: touch.clientY,
@@ -76,12 +75,10 @@ function followDrag(sheet: HTMLElement, close: () => void, signal: AbortSignal):
     if (!drag.held) {
       const across = Math.abs(touch.clientX - drag.startX);
       if (down === 0 && across === 0) return;
-      const target = event.target;
       if (
         !event.cancelable ||
         down <= across ||
-        !(target instanceof Element) ||
-        scrolledContent(target, sheet)
+        touchedInside(event, sheet).some((element) => element.scrollTop > 0)
       ) {
         drag = undefined;
         return;

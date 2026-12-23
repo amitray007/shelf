@@ -1,6 +1,13 @@
 import { expect, type Locator, type Page, test } from '@playwright/test';
 
-import { artifactId, htmlShareId, longArtifactName, shareSecret, workspaceId } from './fixtures.js';
+import {
+  artifactId,
+  folderShareId,
+  htmlShareId,
+  longArtifactName,
+  shareSecret,
+  workspaceId,
+} from './fixtures.js';
 
 test.use({ hasTouch: true, viewport: { width: 390, height: 844 } });
 
@@ -82,6 +89,28 @@ test('a tap outside the details sheet closes it over an embedded page', async ({
   await expect(details).toBeHidden();
 });
 
+test('a scrolled file list scrolls back before its sheet moves', async ({ browserName, page }) => {
+  test.skip(browserName !== 'chromium', 'Only Chromium exposes real touch input to the test.');
+  await page.route(`**/api/v1/public/shares/${folderShareId}/tree**`, async (route) => {
+    const response = await route.fetch();
+    const payload = await response.json();
+    const file = payload.items.find((entry: { kind: string }) => entry.kind === 'file');
+    payload.items = Array.from({ length: 60 }, (_, index) => ({
+      ...file,
+      path: `file-${String(index).padStart(2, '0')}.txt`,
+    }));
+    await route.fulfill({ response, json: { ...payload, nextCursor: null } });
+  });
+  await page.goto(`/s/${folderShareId}#${shareSecret}`);
+  await page.getByRole('button', { name: 'Open files sidebar' }).tap();
+  const list = page.locator('[data-file-tree-virtualized-scroll="true"]');
+  await expect(list).toBeVisible();
+  await list.evaluate((element) => element.scrollTo({ top: 900 }));
+  await drag(page, list, 300);
+  await expect.poll(() => list.evaluate((element) => element.scrollTop)).toBeLessThan(800);
+  await expect(list).toBeInViewport();
+});
+
 test('phone navigation returns to the list where it was', async ({ page }) => {
   await page.goto(`/app/w/${workspaceId}/artifacts`);
   const sections = page.getByRole('navigation', { name: 'Dashboard sections' });
@@ -90,6 +119,10 @@ test('phone navigation returns to the list where it was', async ({ page }) => {
   await sections.getByRole('link', { name: 'Artifacts' }).tap();
   await page.getByRole('link', { name: longArtifactName, exact: true }).tap();
   await expect(page).toHaveURL(new RegExp(`${artifactId}$`, 'u'));
+  // Another step inside the artifact must not become the target of Back.
+  await page.getByRole('tab', { name: 'History' }).tap();
+  await page.getByRole('button', { name: 'View', exact: true }).last().tap();
+  await expect(page).toHaveURL(/revision=/u);
   await page.getByRole('link', { name: 'Back to artifacts' }).tap();
   await expect(page).toHaveURL(new RegExp(`/w/${workspaceId}/artifacts$`, 'u'));
   await expect(page.getByRole('link', { name: longArtifactName, exact: true })).toBeVisible();

@@ -81,6 +81,9 @@ async function expectNoAxeViolations(page: Page): Promise<void> {
   ).toEqual([]);
 }
 
+/** Safari reports the keyboard setting that Android needs, then ignores it. */
+const androidViewportKey = /^Viewport argument key "interactive-widget" not recognized/u;
+
 function trackPageErrors(
   page: Page,
   ignoredConsoleErrors: readonly RegExp[] = [],
@@ -90,7 +93,7 @@ function trackPageErrors(
   page.on('console', (message) => {
     if (
       message.type() === 'error' &&
-      !ignoredConsoleErrors.some((pattern) => pattern.test(message.text()))
+      ![androidViewportKey, ...ignoredConsoleErrors].some((pattern) => pattern.test(message.text()))
     ) {
       errors.push(message.text());
     }

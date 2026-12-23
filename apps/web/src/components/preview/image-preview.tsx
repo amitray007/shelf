@@ -2,6 +2,7 @@ import { MagnifyingGlassMinusIcon } from '@phosphor-icons/react/MagnifyingGlassM
 import { MagnifyingGlassPlusIcon } from '@phosphor-icons/react/MagnifyingGlassPlus';
 import { useEffect, useLayoutEffect, useRef, useState } from 'react';
 
+import { isPhone } from '../sheet/phone.js';
 import { pinchScale, usePinch } from './pinch.js';
 import './image-preview.css';
 
@@ -186,7 +187,7 @@ export function ImagePreview({ alt, src }: { readonly alt: string; readonly src:
                   dragged.current = false;
                   return;
                 }
-                if (event.detail !== 0 && touched.current) {
+                if (event.detail !== 0 && touched.current && isPhone()) {
                   const second = event.timeStamp - lastTap.current < 300;
                   lastTap.current = second ? Number.NEGATIVE_INFINITY : event.timeStamp;
                   if (!second) return;

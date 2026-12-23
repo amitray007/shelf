@@ -1,4 +1,4 @@
-import { type RefObject, useEffect, useEffectEvent } from 'react';
+import { type RefObject, useEffect, useEffectEvent, useRef } from 'react';
 
 import { attachSheet } from './attach-sheet.js';
 import { usePhone } from './phone.js';
@@ -13,7 +13,9 @@ function closeOnEscape(sheet: HTMLElement, close: () => void): () => void {
     if (openSheets.at(-1) !== sheet) return;
     const inFront = [...document.querySelectorAll(overlays)].some(
       (overlay) =>
-        !overlay.contains(sheet) && overlay.checkVisibility({ visibilityProperty: true }),
+        !overlay.contains(sheet) &&
+        overlay.getClientRects().length > 0 &&
+        getComputedStyle(overlay).visibility === 'visible',
     );
     if (inFront) return;
     event.preventDefault();
@@ -57,14 +59,15 @@ export function useSheet(
 ): void {
   const phone = usePhone();
   const close = useEffectEvent(onClose);
+  const opener = useRef<Element | null>(null);
   useEffect(() => {
     const element = sheet.current;
     if (!phone || !open || element === null) return;
-    const opener = document.activeElement;
+    opener.current ??= document.activeElement;
     const release = holdBackground(element);
     const detach = attachSheet(element, () => close());
     const stopEscape = closeOnEscape(element, () => close());
-    if (!element.contains(opener)) {
+    if (!element.contains(document.activeElement)) {
       element.setAttribute('tabindex', '-1');
       element.focus({ preventScroll: true });
     }
@@ -72,11 +75,21 @@ export function useSheet(
       detach();
       stopEscape();
       release();
-      const active = document.activeElement;
-      const lost = active === null || active === document.body || element.contains(active);
-      if (lost && opener instanceof HTMLElement && !element.contains(opener)) {
-        opener.focus({ preventScroll: true });
-      }
     };
   }, [open, phone, sheet]);
+
+  // Separate, so that turning the phone while typing leaves the focus in the sheet.
+  useEffect(() => {
+    const element = sheet.current;
+    if (!open || element === null) return;
+    return () => {
+      const origin = opener.current;
+      opener.current = null;
+      const active = document.activeElement;
+      const lost = active === null || active === document.body || element.contains(active);
+      if (lost && origin instanceof HTMLElement && !element.contains(origin)) {
+        origin.focus({ preventScroll: true });
+      }
+    };
+  }, [open, sheet]);
 }

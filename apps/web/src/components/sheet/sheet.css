@@ -263,6 +263,10 @@
 }
 
 @media (max-width: 680px) and (prefers-reduced-motion: reduce) {
+  :root {
+    --sheet-time: 0s;
+  }
+
   [data-sheet],
   [data-sheet][hidden],
   [data-sheet] > [data-side] {

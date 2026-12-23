@@ -62,15 +62,26 @@ export function PhoneTabBar({
   );
 }
 
-function hasEarlierPage(): boolean {
+/** The path at each step of this tab's history, by the index that the router stores there. */
+const visitedPaths = new Map<number, string>();
+
+function historyIndex(): number {
   const state: unknown = window.history.state;
-  return (
-    typeof state === 'object' &&
+  return typeof state === 'object' &&
     state !== null &&
     'idx' in state &&
-    typeof state.idx === 'number' &&
-    state.idx > 0
-  );
+    typeof state.idx === 'number'
+    ? state.idx
+    : 0;
+}
+
+/** Counts the steps back to the last visit of a page, or 0 when the history does not hold one. */
+function stepsBackTo(path: string): number {
+  const current = historyIndex();
+  for (let index = current - 1; index >= 0; index -= 1) {
+    if (visitedPaths.get(index) === path) return current - index;
+  }
+  return 0;
 }
 
 /** Goes back like the system gesture, so the list keeps its page, search and position. */
@@ -81,9 +92,10 @@ export function PhoneBackLink({ label, to }: { readonly label: string; readonly 
       aria-label={`Back to ${label}`}
       className="phone-back"
       onClick={(event) => {
-        if (!hasEarlierPage()) return;
+        const steps = stepsBackTo(to);
+        if (steps === 0) return;
         event.preventDefault();
-        void navigate(-1);
+        void navigate(-steps);
       }}
       to={to}
     >
@@ -96,7 +108,11 @@ const scrollPositions = new Map<string, number>();
 
 /** Returns to the same place in a page after Back. The page scrolls inside the shell on a phone. */
 export function useRestoredScroll(scroller: RefObject<HTMLElement | null>): void {
-  const { key } = useLocation();
+  const { key, pathname } = useLocation();
+  // Without dependencies: one page can hold several steps of the history.
+  useLayoutEffect(() => {
+    visitedPaths.set(historyIndex(), pathname);
+  });
   const navigationType = useNavigationType();
   useLayoutEffect(() => {
     const element = scroller.current;

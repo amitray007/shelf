@@ -219,6 +219,11 @@
     padding: 0;
   }
 
+  /* Level with the cell text, which leaves room above it for other people's cursors. */
+  .sheet-row-number {
+    padding-block-start: 1.125rem;
+  }
+
   .sheet-head .sheet-cell button {
     width: 100%;
     height: 100%;

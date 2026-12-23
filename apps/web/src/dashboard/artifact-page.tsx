@@ -367,7 +367,6 @@ export function ArtifactPage() {
   const [shareOpen, setShareOpen] = useState(false);
   const [deleteOpen, setDeleteOpen] = useState(false);
   const [inspectorOpen, setInspectorOpen] = useState(true);
-  const [folderSidebarOpen, setFolderSidebarOpen] = useState(false);
   const [restoreRevision, setRestoreRevision] = useState<ArtifactRevision | null>(null);
   const [commentThreads, setCommentThreads] = useState<readonly CommentThread[]>(payload.comments);
   const [commentNextCursor, setCommentNextCursor] = useState<string | null>(
@@ -384,6 +383,8 @@ export function ArtifactPage() {
   const activePanel = inspectorPanel(searchParams.get('panel'));
   const historyOrder = searchParams.get('historyOrder') === 'oldest' ? 'oldest' : 'newest';
   const discussionOpen = searchParams.get('discussion') === '1';
+  // A discussion link opens its sheet on a phone. Wider windows start with the sidebar closed.
+  const [folderSidebarOpen, setFolderSidebarOpen] = useState(() => discussionOpen && isPhone());
   const activeThreadId = searchParams.get('thread') ?? undefined;
   useEffect(() => {
     if (!discussionOpen || activeThreadId === undefined) return;
