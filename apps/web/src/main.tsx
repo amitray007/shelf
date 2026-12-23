@@ -209,8 +209,12 @@ const router = createBrowserRouter([
 sheetHistory.moved();
 router.subscribe(() => sheetHistory.moved());
 
-window.addEventListener('hashchange', () => {
-  if (captureCurrentCapability() !== null) void router.revalidate();
+window.addEventListener('hashchange', (event) => {
+  // A closing sheet puts the page's own address back, which is no visit to another link.
+  const restored = window.location.href !== event.newURL;
+  const captured = captureCurrentCapability() !== null;
+  sheetHistory.moved();
+  if (captured && !restored) void router.revalidate();
 });
 
 const root = document.querySelector('#root');

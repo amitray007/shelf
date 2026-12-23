@@ -8,17 +8,23 @@ interface Entry {
 }
 
 /** A browser tab with a router in it. Traversals arrive later, as they do in a browser. */
-function tab(entries: Entry[] = [{ state: { idx: 0, key: 'list' }, href: '/list' }]) {
+function tab(
+  entries: Entry[] = [{ state: { idx: 0, key: 'list' }, href: '/list' }],
+  /** When the browser works out where a step leads: when it is asked for, or when it is made. */
+  targets: 'call' | 'delivery' = 'delivery',
+  latency = 5,
+) {
   let index = entries.length - 1;
   const routed: string[] = [];
   const entry = () => entries[index] as Entry;
-  const go = (delta: number) => {
+  const go = (delta: number, delay = 5) => {
+    const fixed = targets === 'call' ? index + delta : undefined;
     setTimeout(() => {
-      const target = index + delta;
+      const target = fixed ?? index + delta;
       if (target < 0 || target >= entries.length) return;
       index = target;
       if (!sheets.traversed()) routed.push(entry().href);
-    }, 5);
+    }, delay);
   };
   const push = (state: unknown, href = entry().href) => {
     entries.splice(index + 1, entries.length, { state, href });
@@ -31,7 +37,7 @@ function tab(entries: Entry[] = [{ state: { idx: 0, key: 'list' }, href: '/list'
     replace: (state, href) => {
       entries[index] = { state, href };
     },
-    go,
+    go: (delta) => go(delta, latency),
     wait: (run, milliseconds) => void setTimeout(run, milliseconds),
   };
   const sheets = new SheetHistory(host);
@@ -133,13 +139,24 @@ describe('sheets in the browser history', () => {
     expect([phone.href(), phone.index(), phone.routed]).toEqual(['/list', 0, ['/list']]);
   });
 
-  it('keeps the new page when a link lands while the sheet is leaving', () => {
-    const phone = tab();
-    phone.sheet().release();
-    vi.advanceTimersByTime(52);
+  it.each(['call', 'delivery'] as const)(
+    'keeps the new page when a link lands while the sheet is leaving, with targets set at %s',
+    (targets) => {
+      const phone = tab(undefined, targets);
+      phone.sheet().release();
+      vi.advanceTimersByTime(52);
+      phone.follow('/artifact');
+      later();
+      expect([phone.href(), phone.routed]).toEqual(['/artifact', []]);
+    },
+  );
+
+  it('steps back once when the browser is slow', () => {
+    const phone = tab(undefined, 'delivery', 2000);
     phone.follow('/artifact');
-    later();
-    expect([phone.href(), phone.routed]).toEqual(['/artifact', []]);
+    phone.sheet().release();
+    vi.advanceTimersByTime(8000);
+    expect([phone.index(), phone.routed]).toEqual([1, []]);
   });
 
   it('keeps a change made in place under the sheet', () => {

@@ -3,14 +3,20 @@ import { expect, type Locator, type Page, test } from '@playwright/test';
 import {
   artifactId,
   folderShareId,
+  folderTreePage,
   htmlShareId,
   longArtifactName,
   markdownShareId,
+  rendererOrigin,
   shareSecret,
   workspaceId,
 } from './fixtures.js';
 
 test.use({ hasTouch: true, viewport: { width: 390, height: 844 } });
+test.skip(
+  ({ browserName }) => browserName === 'firefox',
+  'Playwright taps do not become clicks in Firefox.',
+);
 
 /** Pulls down from the top of a sheet with real touch input, so the browser may also scroll. */
 async function drag(page: Page, sheet: Locator, distance: number): Promise<void> {
@@ -93,14 +99,18 @@ test('a tap outside the details sheet closes it over an embedded page', async ({
 test('a scrolled file list scrolls back before its sheet moves', async ({ browserName, page }) => {
   test.skip(browserName !== 'chromium', 'Only Chromium exposes real touch input to the test.');
   await page.route(`**/api/v1/public/shares/${folderShareId}/tree**`, async (route) => {
-    const response = await route.fetch();
-    const payload = await response.json();
-    const file = payload.items.find((entry: { kind: string }) => entry.kind === 'file');
-    payload.items = Array.from({ length: 60 }, (_, index) => ({
-      ...file,
+    if (!new URL(route.request().url()).pathname.endsWith('/tree')) {
+      await route.fulfill({ contentType: 'text/plain', body: 'A short file.' });
+      return;
+    }
+    const items = Array.from({ length: 60 }, (_, index) => ({
       path: `file-${String(index).padStart(2, '0')}.txt`,
+      kind: 'file' as const,
+      mediaType: 'text/plain',
+      byteCount: 13,
+      contentHash: `sha256:${'a'.repeat(64)}`,
     }));
-    await route.fulfill({ response, json: { ...payload, nextCursor: null } });
+    await route.fulfill({ json: { ...folderTreePage, items, nextCursor: null } });
   });
   await page.goto(`/s/${folderShareId}#${shareSecret}`);
   await page.getByRole('button', { name: 'Open files sidebar' }).tap();
@@ -191,18 +201,29 @@ test('a reload with an open sheet comes back to the page alone', async ({ page }
 });
 
 test('back closes a sheet before it steps back inside the embedded page', async ({ page }) => {
-  await page.goto(`/s/${folderShareId}#${shareSecret}`);
-  await page.getByRole('button', { name: 'Open files sidebar' }).tap();
-  await page.getByRole('treeitem', { name: 'index.html', exact: true }).tap();
+  // The fixture navigates itself away on purpose. This test needs a page that stays.
+  await page.route(`${rendererOrigin}/render`, async (route) => {
+    const response = await route.fetch();
+    const body = (await response.text()).replace(
+      "location.href = 'https://navigation-canary.invalid/leak';",
+      '',
+    );
+    await route.fulfill({ response, body });
+  });
+  await page.goto(`/s/${htmlShareId}#${shareSecret}`);
   await expect(page.locator('.renderer-stage[data-status="ready"]')).toBeVisible();
   const frame = page.frames().find((candidate) => candidate !== page.mainFrame());
   if (frame === undefined) throw new Error('The embedded page is missing.');
-  await frame.evaluate(() => {
-    window.location.hash = 'section';
-  });
-  await page.getByRole('button', { name: 'Open files sidebar' }).tap();
+  await expect(async () => {
+    await frame.evaluate(() => {
+      window.location.hash = 'section';
+    });
+    await page.waitForTimeout(300);
+    expect(await frame.evaluate(() => window.location.hash)).toBe('#section');
+  }).toPass();
+  await page.getByRole('button', { name: 'Open discussion' }).tap();
   await expect.poll(() => openSheets(page)).toBe(1);
   await goBack(page);
-  await expect(page.getByRole('treeitem', { name: 'index.html', exact: true })).toBeHidden();
+  await expect(page.getByRole('textbox', { name: 'Start a discussion…' })).toBeHidden();
   expect(await frame.evaluate(() => window.location.hash)).toBe('#section');
 });

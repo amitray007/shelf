@@ -98,10 +98,13 @@ test('HTML preview settings are keyboard reachable and do not overflow on mobile
     await page.keyboard.press(tabKey);
   }
   await expect(settingsLink).toBeFocused();
+  // The tab bar follows the page, so start again to reach the form.
+  await page.goto('/app/settings');
   const textarea = page.getByRole('textbox', { name: 'Trusted asset sources' });
+  await expect(textarea).toBeVisible();
   for (
     let index = 0;
-    index < 8 && !(await textarea.evaluate((element) => element === document.activeElement));
+    index < 12 && !(await textarea.evaluate((element) => element === document.activeElement));
     index += 1
   ) {
     await page.keyboard.press(tabKey);

@@ -36,10 +36,10 @@ interface Sheet {
 /** Lets a menu that opens a dialog hand its entry over instead of leaving and adding one. */
 const HANDOVER_MS = 50;
 /** How long a sheet may take to close. One that stays, such as a busy dialog, gets its entry back. */
-const REFUSAL_MS = 150;
-/** A step that the browser dropped, or that moved only an embedded frame, is tried again. */
-const LOST_STEP_MS = 600;
-const MAX_TRIES = 3;
+const REFUSAL_MS = 30;
+/** When to stop waiting for a step that the browser dropped. It is not repeated: a late one would
+ * then count twice and leave the page. */
+const LOST_STEP_MS = 3000;
 
 function readState(value: unknown): { mark: Mark | undefined; state: Record<string, unknown> } {
   // The router reads a missing index as null, never as undefined.
@@ -58,8 +58,7 @@ export class SheetHistory {
   private mark: Mark;
   private page: Page;
   /** The step this class asked for and still waits on. */
-  private step: { readonly delta: number; overtaken: boolean } | undefined;
-  private tries = 0;
+  private step: { overtaken: boolean } | undefined;
   /** Only the latest request to settle counts. */
   private request = 0;
 
@@ -106,10 +105,9 @@ export class SheetHistory {
     const { mark, state } = readState(this.host.state());
     const step = this.step;
     this.step = undefined;
-    this.tries = 0;
-    if (step?.overtaken === true) {
+    if (step?.overtaken === true && mark !== undefined && mark.at !== this.mark.at) {
       // A link's page arrived while a sheet's entry was being left, so the step undid the link.
-      this.travel(-step.delta);
+      this.travel(this.mark.at - mark.at);
       return true;
     }
     const samePage = mark !== undefined && pagePosition(mark) === pagePosition(this.mark);
@@ -152,14 +150,13 @@ export class SheetHistory {
   }
 
   private travel(delta: number): void {
-    const step = { delta, overtaken: false };
+    const step = { overtaken: false };
     this.step = step;
     this.host.go(delta);
     this.host.wait(() => {
       if (this.step !== step) return;
       this.step = undefined;
-      this.tries += 1;
-      if (this.tries < MAX_TRIES) this.settle();
+      if (this.open.length > this.mark.sheets) this.settle();
     }, LOST_STEP_MS);
   }
 
