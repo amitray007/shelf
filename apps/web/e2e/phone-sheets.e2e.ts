@@ -1,0 +1,96 @@
+import { expect, type Locator, type Page, test } from '@playwright/test';
+
+import { artifactId, htmlShareId, longArtifactName, shareSecret, workspaceId } from './fixtures.js';
+
+test.use({ hasTouch: true, viewport: { width: 390, height: 844 } });
+
+/** Pulls down from the top of a sheet with real touch input, so the browser may also scroll. */
+async function drag(page: Page, sheet: Locator, distance: number): Promise<void> {
+  const box = await sheet.boundingBox();
+  if (box === null) throw new Error('The sheet is not visible.');
+  const client = await page.context().newCDPSession(page);
+  const x = box.x + box.width / 2;
+  const touch = (type: 'touchStart' | 'touchMove', y: number) =>
+    client.send('Input.dispatchTouchEvent', { type, touchPoints: [{ x, y }] });
+  await touch('touchStart', box.y + 12);
+  for (let step = 1; step <= 10; step += 1) {
+    await touch('touchMove', box.y + 12 + (distance * step) / 10);
+    await page.waitForTimeout(16);
+  }
+  // Rest before release, so the distance decides and not the speed.
+  await page.waitForTimeout(120);
+  await client.send('Input.dispatchTouchEvent', { type: 'touchEnd', touchPoints: [] });
+}
+
+test('a menu sheet closes from a drag, an outside tap, Escape and its close button', async ({
+  browserName,
+  page,
+}) => {
+  await page.goto(`/app/w/${workspaceId}/artifacts`);
+  const opener = page.getByRole('button', { name: `More actions for ${longArtifactName}` });
+  const menu = page.getByRole('menu');
+  const closings: (() => Promise<unknown>)[] = [
+    () => page.touchscreen.tap(195, 40),
+    () => page.keyboard.press('Escape'),
+    () => page.getByRole('button', { name: 'Close', exact: true }).tap(),
+  ];
+  if (browserName === 'chromium') closings.push(() => drag(page, menu, 220));
+  for (const close of closings) {
+    await opener.tap();
+    await expect(menu).toBeVisible();
+    await close();
+    await expect(menu).toHaveCount(0);
+    await expect(opener).toBeFocused();
+  }
+});
+
+test('the discussion sheet takes typing, holds the page and closes by drag', async ({
+  browserName,
+  page,
+}) => {
+  await page.goto(`/s/${htmlShareId}#${shareSecret}`);
+  const opener = page.getByRole('button', { name: 'Open discussion' });
+  await opener.tap();
+  const composer = page.getByRole('textbox', { name: 'Start a discussion…' });
+  await expect(composer).toBeVisible();
+  await expect(composer).not.toBeFocused();
+  await composer.tap();
+  await expect(composer).toBeFocused();
+  await expect(composer).toHaveCSS('font-size', '16px');
+  expect(
+    await page
+      .locator('.artifact-surface')
+      .evaluate((surface) => surface.closest('[inert]') !== null),
+  ).toBe(true);
+
+  if (browserName !== 'chromium') return;
+  const sheet = page.locator("[data-testid='viewer-sidebar']");
+  await drag(page, sheet, 40);
+  await expect(composer).toBeVisible();
+  await drag(page, sheet, 420);
+  await expect(composer).toBeHidden();
+  await expect(opener).toBeFocused();
+});
+
+test('a tap outside the details sheet closes it over an embedded page', async ({ page }) => {
+  await page.goto(`/s/${htmlShareId}#${shareSecret}`);
+  await expect(page.locator('iframe[title="idea.html isolated preview"]')).toBeVisible();
+  await page.getByRole('button', { name: 'Open artifact details' }).tap();
+  const details = page.getByRole('dialog', { name: 'Artifact details' });
+  await expect(details).toBeVisible();
+  await page.touchscreen.tap(195, 30);
+  await expect(details).toBeHidden();
+});
+
+test('phone navigation returns to the list where it was', async ({ page }) => {
+  await page.goto(`/app/w/${workspaceId}/artifacts`);
+  const sections = page.getByRole('navigation', { name: 'Dashboard sections' });
+  await sections.getByRole('link', { name: 'Trash' }).tap();
+  await expect(page.getByRole('heading', { level: 1, name: 'Trash' })).toBeVisible();
+  await sections.getByRole('link', { name: 'Artifacts' }).tap();
+  await page.getByRole('link', { name: longArtifactName, exact: true }).tap();
+  await expect(page).toHaveURL(new RegExp(`${artifactId}$`, 'u'));
+  await page.getByRole('link', { name: 'Back to artifacts' }).tap();
+  await expect(page).toHaveURL(new RegExp(`/w/${workspaceId}/artifacts$`, 'u'));
+  await expect(page.getByRole('link', { name: longArtifactName, exact: true })).toBeVisible();
+});

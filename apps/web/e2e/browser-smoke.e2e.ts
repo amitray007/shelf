@@ -49,6 +49,11 @@ declare global {
   }
 }
 
+/** Phones get the tab bar, the bottom sheets and the compact rows. */
+function onPhone(page: Page): boolean {
+  return (page.viewportSize()?.width ?? 0) <= 680;
+}
+
 async function expectNoHorizontalOverflow(page: Page, surfaces: Locator[] = []): Promise<void> {
   await expect
     .poll(() =>
@@ -155,26 +160,34 @@ for (const viewport of densityViewports) {
     const applicationBar = page.getByRole('banner');
     await expect(applicationBar).toBeVisible();
     await expect(applicationBar.getByRole('navigation', { name: 'Workspace' })).toBeVisible();
-    const dashboardSections = applicationBar.getByRole('navigation', {
+    const phone = onPhone(page);
+    const dashboardSections = (phone ? page : applicationBar).getByRole('navigation', {
       name: 'Dashboard sections',
     });
     await expect(dashboardSections.getByRole('link', { name: 'Artifacts' })).toBeVisible();
     await expect(dashboardSections.getByRole('link', { name: 'Access' })).toBeVisible();
-    await expect(dashboardSections.getByRole('link', { name: 'Trash' })).toHaveCount(0);
+    await expect(dashboardSections.getByRole('link', { name: 'Trash' })).toHaveCount(phone ? 1 : 0);
     const trashLink = applicationBar.getByRole('link', { name: 'Trash', exact: true });
     const signOutButton = applicationBar.getByRole('button', { name: 'Sign out' });
-    await expect(trashLink).toBeVisible();
-    await expect(signOutButton).toBeVisible();
-    await expect(trashLink.locator('svg')).toHaveCount(1);
     const sectionBox = await dashboardSections.boundingBox();
-    const trashBox = await trashLink.boundingBox();
-    const signOutBox = await signOutButton.boundingBox();
     expect(sectionBox).not.toBeNull();
-    expect(trashBox).not.toBeNull();
-    expect(signOutBox).not.toBeNull();
-    expect(signOutBox?.x ?? 0).toBeGreaterThan((trashBox?.x ?? 0) + (trashBox?.width ?? 0));
-    expect(Math.abs((trashBox?.y ?? 0) - (signOutBox?.y ?? 0))).toBeLessThanOrEqual(4);
-    if (viewport.width > 430) {
+    if (phone) {
+      await expect(trashLink).toHaveCount(0);
+      await expect(signOutButton).toHaveCount(0);
+      expect((sectionBox?.y ?? 0) + (sectionBox?.height ?? 0)).toBeCloseTo(viewport.height, 0);
+      for (const tab of await dashboardSections.getByRole('link').all()) {
+        expect((await tab.boundingBox())?.height ?? 0).toBeGreaterThanOrEqual(44);
+      }
+    } else {
+      await expect(trashLink).toBeVisible();
+      await expect(signOutButton).toBeVisible();
+      await expect(trashLink.locator('svg')).toHaveCount(1);
+      const trashBox = await trashLink.boundingBox();
+      const signOutBox = await signOutButton.boundingBox();
+      expect(trashBox).not.toBeNull();
+      expect(signOutBox).not.toBeNull();
+      expect(signOutBox?.x ?? 0).toBeGreaterThan((trashBox?.x ?? 0) + (trashBox?.width ?? 0));
+      expect(Math.abs((trashBox?.y ?? 0) - (signOutBox?.y ?? 0))).toBeLessThanOrEqual(4);
       const workspaceBox = await applicationBar
         .getByRole('button', { name: /Workspace menu/u })
         .boundingBox();
@@ -208,7 +221,10 @@ for (const viewport of densityViewports) {
     await expect(page).toHaveURL(new RegExp(`${artifactId}$`, 'u'));
     await expect(applicationBar).toBeVisible();
     await expect(
-      applicationBar.getByRole('link', { name: 'Artifacts', exact: true }),
+      applicationBar.getByRole('link', {
+        name: phone ? 'Back to artifacts' : 'Artifacts',
+        exact: true,
+      }),
     ).toBeVisible();
     const detailHeading = page.getByRole('heading', { level: 1, name: longArtifactName });
     await expect(detailHeading).toBeVisible();
@@ -280,7 +296,9 @@ test('artifact detail keeps revision and share controls compact and explicit', a
   ).toBeVisible();
 
   await expect(page.getByRole('complementary', { name: 'Artifact inspector' })).toBeVisible();
-  await expect(page.getByRole('button', { name: 'Hide inspector' })).toHaveCount(1);
+  await expect(page.getByRole('button', { name: 'Hide inspector' })).toHaveCount(
+    onPhone(page) ? 0 : 1,
+  );
   await expect(page.getByRole('tab', { name: 'Compare' })).toHaveCount(0);
   await page.getByRole('tab', { name: 'History' }).click();
   const revisions = page.locator('.revision-row');
@@ -351,16 +369,23 @@ test('artifact detail keeps revision and share controls compact and explicit', a
   await shareDialog.getByRole('button', { name: 'Cancel' }).click();
   await expect(page.locator('.shelf-dialog')).toHaveCount(0);
 
-  await page.getByRole('button', { name: 'Hide inspector' }).click();
-  await expect(page.getByRole('complementary', { name: 'Artifact inspector' })).toHaveCount(0);
+  const phone = onPhone(page);
+  if (!phone) {
+    await page.getByRole('button', { name: 'Hide inspector' }).click();
+    await expect(page.getByRole('complementary', { name: 'Artifact inspector' })).toHaveCount(0);
+  }
 
-  await page.getByRole('button', { name: 'Rename artifact' }).click();
+  // A phone keeps Rename and Delete in one menu.
+  const more = page.getByRole('button', { name: 'More actions' });
+  if (phone) await more.click();
+  await page.getByRole(phone ? 'menuitem' : 'button', { name: 'Rename artifact' }).click();
   await expect(page.getByRole('dialog', { name: 'Rename artifact' })).toBeVisible();
   await page
     .getByRole('dialog', { name: 'Rename artifact' })
     .getByRole('button', { name: 'Cancel' })
     .click();
-  await page.getByRole('button', { name: 'Delete' }).click();
+  if (phone) await more.click();
+  await page.getByRole(phone ? 'menuitem' : 'button', { name: 'Delete' }).click();
   await expect(page.getByRole('dialog', { name: 'Delete artifact?' })).toBeVisible();
   await page
     .getByRole('dialog', { name: 'Delete artifact?' })
@@ -483,7 +508,8 @@ test('the authenticated utility stays artifact-first, accessible, and responsive
 
   await page.goto(`/app/w/${workspaceId}/artifacts`);
   await expect(page.getByRole('heading', { level: 1, name: 'Artifacts' })).toBeVisible();
-  await expect(page.getByText('shelf publish ./path --share')).toBeVisible();
+  const phone = onPhone(page);
+  await expect(page.getByText('shelf publish ./path --share')).toBeVisible({ visible: !phone });
   await expect(page.getByRole('link', { name: longArtifactName, exact: true })).toBeVisible();
   await expect(page.getByText('Collections', { exact: true })).toHaveCount(0);
   const dashboardSections = page.getByRole('navigation', { name: 'Dashboard sections' });
@@ -493,12 +519,14 @@ test('the authenticated utility stays artifact-first, accessible, and responsive
   );
   await expect(
     page.locator('.dashboard-bar').getByRole('button', { name: 'Sign out' }),
-  ).toBeVisible();
+  ).toHaveCount(phone ? 0 : 1);
   await page.getByRole('button', { name: /Workspace menu/u }).click();
   const workspaceMenu = page.locator('.workspace-menu-content');
   await expect(workspaceMenu.getByText('Workspaces', { exact: true })).toBeVisible();
   await expect(workspaceMenu.getByRole('menuitem', { name: 'Access' })).toHaveCount(0);
-  await expect(workspaceMenu.getByRole('menuitem', { name: 'Sign out' })).toHaveCount(0);
+  await expect(workspaceMenu.getByRole('menuitem', { name: 'Sign out' })).toHaveCount(
+    phone ? 1 : 0,
+  );
   await page.keyboard.press('Escape');
 
   const artifactTable = page.getByRole('table', { name: 'Artifacts' });
@@ -534,12 +562,25 @@ test('the authenticated utility stays artifact-first, accessible, and responsive
     await expect(page).toHaveURL(/sort=updated&order=desc/u);
   }
   await expectNoHorizontalOverflow(page, [page.locator('.dashboard-main')]);
+  const rowActions = page.getByRole('button', { name: `More actions for ${longArtifactName}` });
+  if (phone) await rowActions.click();
   await expect(
-    page.getByRole('link', { name: `Preview artifact ${longArtifactName}` }),
+    phone
+      ? page.getByRole('menuitem', { name: 'Preview' })
+      : page.getByRole('link', { name: `Preview artifact ${longArtifactName}` }),
   ).toHaveAttribute('href', `/preview/${artifactId}`);
+  if (phone) {
+    await page.keyboard.press('Escape');
+    await expect(page.getByRole('menu')).toHaveCount(0);
+  }
   await expectNoAxeViolations(page);
 
-  await page.getByRole('button', { name: `Share artifact ${longArtifactName}` }).click();
+  if (phone) {
+    await rowActions.click();
+    await page.getByRole('menuitem', { name: 'Share' }).click();
+  } else {
+    await page.getByRole('button', { name: `Share artifact ${longArtifactName}` }).click();
+  }
   const shareOverviewDialog = page.getByRole('dialog', { name: 'Share artifact' });
   await expect(shareOverviewDialog).toContainText('Protected link');
   await expect(shareOverviewDialog).toContainText('Public link');
@@ -782,6 +823,10 @@ test('the public viewer scrubs its capability and reloads from tab-local state',
     ),
   ).toBe(false);
   await page.getByRole('tab', { name: 'Source' }).click();
+  if (onPhone(page)) {
+    await page.getByRole('button', { name: 'Close artifact details' }).click();
+    await expect(detailsPanel).toBeHidden();
+  }
   const sourceScroller = page.locator('.source-view-content > diffs-container');
   await expect(sourceScroller).toContainText('title: Markdown fixture metadata');
   await expect(sourceScroller).toHaveCSS('overflow-y', 'auto');
@@ -806,6 +851,7 @@ test('the public viewer scrubs its capability and reloads from tab-local state',
   await expect
     .poll(() => sourceScroller.evaluate((element) => element.scrollTop))
     .toBeGreaterThan(0);
+  if (onPhone(page)) await revealViewerControls(page);
   await page.getByRole('tab', { name: 'Preview' }).click();
   await expectNoHorizontalOverflow(page, [page.locator('.artifact-surface')]);
 
@@ -965,6 +1011,7 @@ test('a shared-history viewer moves between revisions and returns to Latest', as
   }
   await expect(page).not.toHaveURL(/[?&]revision=/u);
   await expect(page.getByRole('heading', { level: 1, name: 'One useful idea' })).toBeVisible();
+  await expect(page.getByRole('listbox')).toHaveCount(0);
   await expectNoHorizontalOverflow(page, [page.locator('.artifact-surface')]);
   await expectNoAxeViolations(page);
   diagnostics.assertClean();

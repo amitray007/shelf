@@ -282,6 +282,22 @@ export function FolderBrowser({
     onSelectionChange: handleSelectionChange,
   });
 
+  const fileTree = (
+    <FileTree
+      aria-label="Folder contents"
+      className="folder-browser-pierre-tree"
+      model={model}
+      onClick={(event) => {
+        if (selectedPath === undefined || !isPhone()) return;
+        // The open file is already selected, so the tree reports no change for a tap on it.
+        const tapped = event.nativeEvent
+          .composedPath()
+          .some((node) => node instanceof HTMLElement && node.dataset.itemPath === selectedPath);
+        if (tapped) closeSidebarRef.current();
+      }}
+    />
+  );
+
   useEffect(() => {
     treeMountedRef.current = true;
   }, []);
@@ -673,27 +689,15 @@ export function FolderBrowser({
                       className="folder-browser-sidebar-pane"
                       hidden={review.mode === 'discussion'}
                     >
-                      <FileTree
-                        aria-label="Folder contents"
-                        className="folder-browser-pierre-tree"
-                        model={model}
-                      />
+                      {fileTree}
                     </div>
                   </>
                 ) : (
-                  <FileTree
-                    aria-label="Folder contents"
-                    className="folder-browser-pierre-tree"
-                    model={model}
-                  />
+                  fileTree
                 )}
               </div>
             ) : (
-              <FileTree
-                aria-label="Folder contents"
-                className="folder-browser-pierre-tree"
-                model={model}
-              />
+              fileTree
             )}
             {treeStatus && sidebarOpen && review?.mode !== 'discussion' ? (
               // oxlint-disable-next-line jsx-a11y/prefer-tag-over-role -- Keep the existing live region and its layout without native output element behavior.
