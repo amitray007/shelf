@@ -1,6 +1,10 @@
 import { type ReactNode, useEffect, useMemo, useRef, useState } from 'react';
 import { Group, Panel, Separator, usePanelRef } from 'react-resizable-panels';
 
+import { usePhone } from './sheet/phone.js';
+import { SheetScrim } from './sheet/sheet-panel.js';
+import { useSheet } from './sheet/use-sheet.js';
+
 export const VIEWER_SIDEBAR_WIDTH_STORAGE_KEY = 'shelf:viewer-sidebar-width:v1';
 export const VIEWER_SIDEBAR_COLLAPSED_WIDTH = 0;
 
@@ -67,6 +71,7 @@ export interface ViewerSidebarSplitProps {
   readonly sidebar: ReactNode;
   readonly content: ReactNode;
   readonly sidebarOpen: boolean;
+  readonly onClose: () => void;
   readonly className?: string | undefined;
 }
 
@@ -74,8 +79,12 @@ export function ViewerSidebarSplit({
   sidebar,
   content,
   sidebarOpen,
+  onClose,
   className,
 }: ViewerSidebarSplitProps) {
+  const phone = usePhone();
+  const sheetRef = useRef<HTMLDivElement>(null);
+  useSheet(sheetRef, sidebarOpen, onClose);
   const panelRef = usePanelRef();
   const [viewportWidth, setViewportWidth] = useState(() =>
     typeof window === 'undefined' ? 1024 : window.innerWidth,
@@ -128,9 +137,12 @@ export function ViewerSidebarSplit({
       resizeTargetMinimumSize={{ coarse: 24, fine: 16 }}
       style={{ height: '100%', width: '100%' }}
     >
+      <SheetScrim onClose={onClose} open={sidebarOpen} />
       <Panel
         className="viewer-sidebar-split-sidebar"
+        data-sheet={phone ? '' : undefined}
         defaultSize={sidebarOpen ? defaultWidth : VIEWER_SIDEBAR_COLLAPSED_WIDTH}
+        elementRef={sheetRef}
         groupResizeBehavior="preserve-pixel-size"
         id="viewer-sidebar"
         maxSize={sidebarOpen ? bounds.max : VIEWER_SIDEBAR_COLLAPSED_WIDTH}

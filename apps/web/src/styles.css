@@ -2386,10 +2386,6 @@ a {
 }
 
 @media (max-width: 640px) {
-  .viewer-sidebar-split-separator {
-    display: none;
-  }
-
   .rail {
     min-height: var(--bar-size);
     flex: 0 0 var(--bar-size);
@@ -2426,95 +2422,6 @@ a {
 
   .source-view-settings-grid {
     grid-template-columns: 1fr;
-  }
-
-  .viewer-main > .viewer-sidebar-split {
-    display: contents !important;
-  }
-
-  .viewer-main .viewer-sidebar-split > [data-testid='viewer-sidebar'] {
-    position: fixed;
-    inset: var(--bar-size) 0 0;
-    z-index: 8;
-    width: auto;
-    min-width: 0;
-    height: auto !important;
-    border-left: 0;
-  }
-
-  .viewer-main .viewer-sidebar-split > [data-testid='viewer-content'] {
-    width: 100% !important;
-    min-width: 0 !important;
-    max-width: none !important;
-    height: 100% !important;
-    flex: 1 1 auto !important;
-  }
-
-  .viewer-main .viewer-sidebar-split-collapsed > [data-testid='viewer-sidebar'] {
-    position: static;
-    width: 0;
-    min-width: 0;
-    height: 100% !important;
-    flex: 0 0 0;
-  }
-
-  .viewer-main .viewer-sidebar-split-collapsed > [data-testid='viewer-content'] {
-    width: 100% !important;
-    height: 100% !important;
-  }
-
-  .folder-browser .viewer-sidebar-split {
-    display: grid !important;
-    grid-template-rows: 0 minmax(0, 1fr);
-  }
-
-  .folder-browser .viewer-sidebar-split > [data-panel] {
-    display: block !important;
-    width: 100% !important;
-    min-width: 0 !important;
-    max-width: none !important;
-    height: auto !important;
-    min-height: 0 !important;
-    flex: none !important;
-    overflow: visible !important;
-  }
-
-  .folder-browser
-    .folder-browser-sidebar-split-review.viewer-sidebar-split-open
-    > [data-testid='viewer-sidebar'],
-  .folder-browser
-    .folder-browser-sidebar-split-tree.viewer-sidebar-split-open
-    > [data-testid='viewer-sidebar'] {
-    position: fixed;
-    inset: var(--bar-size) 0 0;
-    z-index: 8;
-    height: auto !important;
-    background: var(--canvas);
-  }
-
-  .folder-browser
-    .folder-browser-sidebar-split-review.viewer-sidebar-split-collapsed
-    > [data-testid='viewer-sidebar'],
-  .folder-browser
-    .folder-browser-sidebar-split-tree.viewer-sidebar-split-collapsed
-    > [data-testid='viewer-sidebar'] {
-    position: static;
-    width: 0 !important;
-    min-width: 0 !important;
-    max-width: 0 !important;
-    height: 0 !important;
-    flex-basis: 0 !important;
-  }
-
-  .folder-browser-tree {
-    padding: 0;
-    border-right: 0;
-    border-bottom: 1px solid var(--rule);
-  }
-
-  .folder-browser-tree:has(> [aria-label='Review tools'] [aria-expanded='true']),
-  .folder-browser-tree:has(> .review-panel [aria-expanded='true']) {
-    z-index: auto;
   }
 
   .tree-row {
@@ -2636,4 +2543,255 @@ input:-webkit-autofill:focus {
   padding: 8px 12px;
   color: var(--text-muted);
   font-size: 12px;
+}
+
+@media (max-width: 680px) {
+  .viewer-sidebar-split-separator {
+    display: none;
+  }
+
+  .viewer-sidebar-split > [data-testid='viewer-content'] {
+    min-width: 0 !important;
+    flex: 1 1 100% !important;
+  }
+
+  .viewer-sidebar-split > [data-testid='viewer-sidebar'][data-sheet] {
+    min-width: 100% !important;
+    height: 82dvh !important;
+    flex: none !important;
+    transition: translate var(--sheet-time) var(--ease-out) !important;
+  }
+
+  .viewer-sidebar-split.viewer-sidebar-split-collapsed
+    > [data-testid='viewer-sidebar'][data-sheet] {
+    visibility: hidden;
+    translate: 0 100% !important;
+    transition:
+      translate var(--sheet-time) var(--ease-out),
+      visibility 0s linear var(--sheet-time) !important;
+  }
+
+  /* A closing sheet keeps its content until it has left the screen. */
+  [data-sheet] .viewer-sidebar-preserved[hidden] {
+    display: block;
+  }
+
+  [data-sheet] .review-sidebar-content[hidden],
+  [data-sheet] .folder-browser-sidebar-content[hidden] {
+    display: flex;
+  }
+
+  [data-sheet] :is(.review-panel, .review-chat-body, .review-chat-footer, .review-sidebar-toolbar) {
+    background: transparent;
+  }
+
+  [data-sheet] .review-panel {
+    width: 100%;
+    min-width: 0;
+    max-height: none;
+    min-height: 0;
+    flex: 1;
+    border: 0;
+  }
+
+  .review-sidebar-toolbar {
+    min-height: 60px;
+    flex-basis: 60px;
+    padding: 12px 8px 4px 20px;
+  }
+
+  .review-sidebar-heading {
+    color: var(--text);
+    font-size: 16px;
+  }
+
+  .review-sidebar-count {
+    font-size: 13px;
+  }
+
+  .review-sidebar-mode {
+    min-height: var(--touch);
+    font-size: 15px;
+  }
+
+  .review-sidebar-tool,
+  .review-post-menu-trigger {
+    width: var(--touch);
+    height: var(--touch);
+  }
+
+  .review-post-menu-trigger {
+    margin-block: -9px;
+  }
+
+  .review-search {
+    width: calc(100% - 32px);
+    min-height: var(--touch);
+    margin: 12px 16px 4px;
+    border-radius: 10px;
+  }
+
+  .review-discussion-file-heading-button {
+    min-height: var(--touch);
+    font-size: 13px;
+  }
+
+  .review-thread-select:active {
+    background: var(--line);
+  }
+
+  .review-thread-button > .review-thread-location {
+    display: inline-flex;
+    min-height: var(--touch);
+    align-items: center;
+    padding: 0 16px;
+  }
+
+  .review-thread-location,
+  .review-chat-thread-anchor {
+    font-size: 13px;
+  }
+
+  .review-thread-author strong,
+  .review-post-heading strong {
+    font-size: 15px;
+  }
+
+  .review-thread-card .review-body,
+  .review-chat-message .review-body {
+    font-size: 15px;
+  }
+
+  .review-thread-meta,
+  .review-thread-author time,
+  .review-post-heading time {
+    font-size: 13px;
+  }
+
+  .review-chat-thread-header .review-back-button {
+    min-height: var(--touch);
+    font-size: 15px;
+  }
+
+  .review-chat-scroll {
+    overscroll-behavior: contain;
+  }
+
+  .review-chat-footer {
+    padding: 10px 12px calc(10px + env(safe-area-inset-bottom));
+  }
+
+  .review-composer-avatar,
+  .review-composer-submit,
+  .review-composer-cancel {
+    width: var(--touch);
+    height: var(--touch);
+  }
+
+  .review-composer-input {
+    border-radius: 28px;
+    padding: 5px;
+    grid-template-columns: var(--touch) minmax(0, 1fr) var(--touch);
+  }
+
+  .review-button,
+  .review-delete-confirm .review-button {
+    min-height: var(--touch);
+    font-size: 15px;
+  }
+
+  .review-delete-confirm {
+    font-size: 14px;
+  }
+
+  .folder-browser-pierre-tree {
+    --trees-bg-override: transparent;
+    --trees-font-size-override: 15px;
+  }
+
+  .viewer-folder-listing button,
+  .viewer-folder-directory {
+    min-height: 48px;
+    font-size: 16px;
+  }
+
+  .managed-stage .file-view-toolbar {
+    height: 52px;
+    min-height: 52px;
+    flex-basis: 52px;
+    padding-inline: 4px 8px;
+  }
+
+  .managed-stage .file-view-toolbar :is(button, [role='tab']) {
+    min-height: var(--touch);
+  }
+
+  .managed-stage .file-view-toolbar [role='tablist'] {
+    height: var(--touch);
+  }
+
+  .managed-stage .file-view-sidebar-toggle {
+    width: var(--touch);
+    height: var(--touch);
+  }
+
+  .managed-stage .file-view-download-label,
+  .managed-stage .source-view-label {
+    display: none;
+  }
+
+  .managed-stage .file-view-actions button {
+    width: var(--touch);
+    justify-content: center;
+    padding: 0;
+  }
+
+  .managed-stage .source-view-actions {
+    overflow-x: auto;
+    scrollbar-width: none;
+  }
+
+  .managed-stage .source-view-toolbar button {
+    min-height: var(--touch);
+  }
+
+  .review-dialog-backdrop {
+    display: contents;
+  }
+
+  .review-dialog-backdrop > .sheet-scrim {
+    z-index: 49;
+  }
+
+  .review-dialog[data-sheet] {
+    z-index: 50;
+    width: 100%;
+    padding: 28px 20px calc(20px + env(safe-area-inset-bottom));
+    background: var(--elevated);
+    animation: sheet-in var(--sheet-time) var(--ease-out);
+  }
+
+  .review-dialog p {
+    font-size: 15px;
+  }
+
+  .review-field {
+    font-size: 14px;
+  }
+
+  .review-dialog-actions {
+    display: grid;
+    grid-template-columns: 1fr 1fr;
+  }
+
+  .viewer-update-notification {
+    z-index: 29;
+    right: max(12px, env(safe-area-inset-right));
+    left: max(12px, env(safe-area-inset-left));
+    width: auto;
+  }
+
+  .viewer-update-notification button {
+    min-height: var(--touch);
+  }
 }

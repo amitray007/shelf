@@ -6,6 +6,7 @@ import { CaretRightIcon } from '@phosphor-icons/react/CaretRight';
 import { DotsThreeIcon } from '@phosphor-icons/react/DotsThree';
 import type { CommentAnchor, CommentThread } from '@shelf/contracts';
 import { useDeferredValue, useEffect, useMemo, useRef, useState } from 'react';
+import { isPhone } from '../sheet/phone.js';
 import {
   ReviewAvatar,
   ReviewAvatarImage,
@@ -163,6 +164,7 @@ export function ReviewComposer({
                 void submit();
               }
             }}
+            enterKeyHint="enter"
             placeholder={placeholder}
             ref={textareaRef}
             rows={docked ? 1 : 3}
@@ -593,7 +595,7 @@ export function DiscussionPanel({
               <div className="review-thread-actions review-chat-footer">
                 {activeThread.permissions.canReply ? (
                   <ReviewComposer
-                    autoFocus
+                    autoFocus={!isPhone()}
                     disabled={saving}
                     docked
                     moderator={moderator}
@@ -645,7 +647,7 @@ export function DiscussionPanel({
                   </p>
                 ) : null}
                 <ReviewComposer
-                  autoFocus
+                  autoFocus={!isPhone()}
                   disabled={saving}
                   docked
                   moderator={moderator}

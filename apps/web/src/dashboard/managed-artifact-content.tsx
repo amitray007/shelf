@@ -5,6 +5,8 @@ import { ArtifactFileView } from '../components/artifact-file-view.js';
 import { LazyFolderBrowser as FolderBrowser } from '../components/lazy-views.js';
 import { DiscussionPanel } from '../components/review/discussion-panel.js';
 import type { ReviewSidebarMode } from '../components/review/types.js';
+import { usePhone } from '../components/sheet/phone.js';
+import { SheetPanel } from '../components/sheet/sheet-panel.js';
 import { selectRenderer, usesPreviewUrl } from '../rendering.js';
 import {
   folderEntryDownloadUrl,
@@ -69,6 +71,8 @@ export const ManagedArtifactContent = memo(function ManagedArtifactContent({
     () => setPreviewFolderSidebarOpen((open) => !open),
     [],
   );
+
+  const phone = usePhone();
 
   if (revision.kind === 'live') return null;
   if (revision.kind === 'folder') {
@@ -150,27 +154,30 @@ export const ManagedArtifactContent = memo(function ManagedArtifactContent({
                 })}
           />
         </div>
-        {review && discussionOpen ? (
-          <DiscussionPanel
-            activeThreadId={review.activeThreadId}
-            error={review.error}
-            loading={review.loading}
-            loadingOlder={review.loadingOlder}
-            nextCursor={review.nextCursor}
-            moderator={review.moderator}
-            onCreateThread={review.onCreateThread}
-            onDeletePost={review.onDeletePost}
-            onEditPost={review.onEditPost}
-            {...(review.onLoadOlder === undefined ? {} : { onLoadOlder: review.onLoadOlder })}
-            onModeratePost={review.onModeratePost}
-            onNavigateToThread={review.onNavigateToThread}
-            onReply={review.onReply}
-            onSelectThread={review.onSelectThread}
-            onSetThreadStatus={review.onSetThreadStatus}
-            saving={review.saving}
-            sidebarControlsId="managed-artifact-discussion-sidebar"
-            threads={review.threads}
-          />
+        {review && onDiscussionToggle ? (
+          <SheetPanel onClose={onDiscussionToggle} open={discussionOpen}>
+            <DiscussionPanel
+              activeThreadId={review.activeThreadId}
+              error={review.error}
+              loading={review.loading}
+              loadingOlder={review.loadingOlder}
+              nextCursor={review.nextCursor}
+              moderator={review.moderator}
+              onCreateThread={review.onCreateThread}
+              onDeletePost={review.onDeletePost}
+              onEditPost={review.onEditPost}
+              {...(review.onLoadOlder === undefined ? {} : { onLoadOlder: review.onLoadOlder })}
+              onModeratePost={review.onModeratePost}
+              onNavigateToThread={review.onNavigateToThread}
+              onReply={review.onReply}
+              onSelectThread={review.onSelectThread}
+              onSetThreadStatus={review.onSetThreadStatus}
+              saving={review.saving}
+              sidebarControlsId="managed-artifact-discussion-sidebar"
+              threads={review.threads}
+              {...(phone ? { onClose: onDiscussionToggle } : {})}
+            />
+          </SheetPanel>
         ) : null}
       </div>
     </div>

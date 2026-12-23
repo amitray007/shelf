@@ -228,6 +228,7 @@ describe('viewer content states', () => {
     const html = renderToStaticMarkup(
       <ViewerSidebarSplit
         content={<main>Preview</main>}
+        onClose={() => undefined}
         sidebarOpen
         sidebar={<aside>Sidebar</aside>}
       />,

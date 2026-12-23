@@ -20,6 +20,7 @@ import { DiscussionPanel } from './review/discussion-panel.js';
 import { ReviewSidebarToolbar } from './review/sidebar-toolbar.js';
 import type { ReviewSidebarMode, ReviewThreadFilter } from './review/types.js';
 import { useViewerControls, ViewerSidebarLauncher } from './viewer-controls.js';
+import { isPhone } from './sheet/phone.js';
 import { ViewerSidebarSplit } from './viewer-sidebar-split.js';
 
 export interface FolderBrowserReview {
@@ -209,6 +210,7 @@ export function FolderBrowser({
   const [discussionSearchOpen, setDiscussionSearchOpen] = useState(false);
   const [threadFilter, setThreadFilter] = useState<ReviewThreadFilter>('all');
   const sidebarOpen = review?.sidebarOpen ?? navigation?.sidebarOpen ?? true;
+  const toggleSidebar = review?.onSidebarToggle ?? navigation?.onSidebarToggle;
   const sidebarControlsId =
     review?.sidebarControlsId ?? navigation?.sidebarControlsId ?? 'folder-browser-sidebar-content';
   const restoredExpandedPaths = useMemo(() => readExpandedTreePaths(paths), [paths]);
@@ -217,6 +219,11 @@ export function FolderBrowser({
   const [linkedFragment, setLinkedFragment] = useState<
     { readonly path: string; readonly fragment: string } | undefined
   >(undefined);
+  const closeSidebarRef = useRef(() => {});
+  // oxlint-disable-next-line react/refs -- The tree model keeps its first selection handler, so the handler reads the current sidebar state here.
+  closeSidebarRef.current = () => {
+    if (sidebarOpen) toggleSidebar?.();
+  };
   const handleSelectionChange = useCallback((selectedPaths: readonly string[]) => {
     const nextFile = Array.from(selectedPaths)
       .toReversed()
@@ -229,6 +236,7 @@ export function FolderBrowser({
       setLinkedFragment(undefined);
     }
     setSelectedPath(nextFile);
+    if (treeMountedRef.current && isPhone()) closeSidebarRef.current();
   }, []);
   // A link inside rendered folder HTML selects its target like a tree click.
   const openLinkedPath = useCallback((path: string, fragment: string) => {
@@ -239,6 +247,7 @@ export function FolderBrowser({
   }, []);
   const { model } = useFileTree({
     density: 'default',
+    ...(isPhone() ? { itemHeight: 44 } : {}),
     fileTreeSearchMode: 'expand-matches',
     icons: { colored: false, set: 'complete' },
     initialExpansion: restoredExpandedPaths === null ? 'open' : 'closed',
@@ -321,7 +330,6 @@ export function FolderBrowser({
     }
   }, [model, selectedPath]);
 
-  const toggleSidebar = review?.onSidebarToggle ?? navigation?.onSidebarToggle;
   const previousSidebarOpenRef = useRef(sidebarOpen);
 
   useEffect(() => {
@@ -332,7 +340,7 @@ export function FolderBrowser({
       !sidebarOpen ||
       toggleSidebar === undefined ||
       typeof window === 'undefined' ||
-      window.innerWidth > 640
+      !isPhone()
     )
       return;
     const frame = window.requestAnimationFrame(() => {
@@ -343,17 +351,6 @@ export function FolderBrowser({
     });
     return () => window.cancelAnimationFrame(frame);
   }, [sidebarControlsId, sidebarOpen, toggleSidebar]);
-
-  useEffect(() => {
-    if (!sidebarOpen || toggleSidebar === undefined) return;
-    const handleKeyDown = (event: KeyboardEvent) => {
-      if (event.key !== 'Escape' || event.defaultPrevented || window.innerWidth > 640) return;
-      event.preventDefault();
-      toggleSidebar();
-    };
-    window.addEventListener('keydown', handleKeyDown);
-    return () => window.removeEventListener('keydown', handleKeyDown);
-  }, [sidebarOpen, toggleSidebar]);
 
   useEffect(() => {
     let visibleCount = model.getVisibleCount();
@@ -487,6 +484,7 @@ export function FolderBrowser({
         />
       ) : null}
       <ViewerSidebarSplit
+        onClose={() => closeSidebarRef.current()}
         className={
           review ? 'folder-browser-sidebar-split-review' : 'folder-browser-sidebar-split-tree'
         }

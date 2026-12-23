@@ -312,19 +312,83 @@ button.share-option-select {
 }
 
 @media (max-width: 680px) {
-  .shelf-dialog {
-    top: auto;
-    right: 8px;
-    bottom: 8px;
-    left: 8px;
-    width: auto;
-    max-width: none;
-    max-height: calc(100dvh - 16px);
-    translate: none;
+  .shelf-dialog[data-sheet] {
+    display: block;
+    overflow: hidden auto;
+    padding: 0;
   }
 
-  .dialog-actions > button,
-  .dialog-form input {
-    min-height: 44px;
+  .dialog-header {
+    position: sticky;
+    top: 0;
+    z-index: 2;
+    padding: 24px 8px 12px 20px;
+    border-bottom: 0;
+    background: var(--elevated);
+  }
+
+  .dialog-header button {
+    width: var(--touch);
+    height: var(--touch);
+    margin-top: -8px;
+    border-radius: 50%;
+  }
+
+  .dialog-form {
+    grid-template-columns: minmax(0, 1fr);
+    padding: 8px 20px 0;
+  }
+
+  .share-access-group,
+  .share-access-group * {
+    min-width: 0;
+    white-space: normal;
+  }
+
+  .dialog-form input,
+  .dialog-form [role='combobox'],
+  .dialog-form textarea {
+    min-height: 48px;
+  }
+
+  .dialog-form label:has(input[type='checkbox'], input[type='radio']),
+  .share-options-trigger {
+    min-height: var(--touch);
+  }
+
+  .dialog-actions {
+    position: sticky;
+    bottom: 0;
+    z-index: 2;
+    display: grid;
+    grid-auto-columns: minmax(0, 1fr);
+    grid-auto-flow: column;
+    margin: 0 -20px;
+    padding: 12px 20px calc(16px + env(safe-area-inset-bottom));
+    background: var(--elevated);
+  }
+
+  .dialog-form [role='combobox'] {
+    width: 100%;
+    justify-content: space-between;
+    font-size: 16px;
+  }
+
+  .dialog-header button svg {
+    width: 18px;
+    height: 18px;
+  }
+
+  .dialog-actions > button {
+    width: 100%;
+    min-height: 48px;
+    justify-content: center;
+    font-size: 16px;
+  }
+
+  .confirmation-block span,
+  .confirmation-block code,
+  .share-policy-help {
+    font-size: 13px;
   }
 }

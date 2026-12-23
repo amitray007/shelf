@@ -11,6 +11,20 @@
   display: none;
 }
 
+.sheet-panel {
+  display: contents;
+}
+
+.sheet-panel[hidden] {
+  display: none;
+}
+
+@keyframes sheet-in {
+  from {
+    translate: 0 100%;
+  }
+}
+
 @media (max-width: 680px) {
   /* A smaller field makes iOS zoom the page when it takes focus. */
   input:not([type='checkbox'], [type='radio'], [type='range']),
@@ -72,8 +86,7 @@
     translate: -50% 0;
   }
 
-  /* Menus, selects and popovers. */
-  [data-base-ui-portal]:has(> [data-sheet][data-side]) {
+  [data-base-ui-portal]:has(> [data-sheet]) {
     position: relative;
     z-index: 60;
   }
@@ -197,5 +210,48 @@
     width: 20px;
     height: 20px;
     margin-right: 12px;
+  }
+
+  /* Panels and dialogs that Shelf renders itself. */
+  .sheet-scrim {
+    position: fixed;
+    inset: 0;
+    z-index: 39;
+    display: block;
+    background: rgb(0 0 0 / 60%);
+    opacity: 0;
+    pointer-events: none;
+    transition: opacity var(--sheet-time) var(--ease-out);
+  }
+
+  .sheet-scrim[data-open] {
+    opacity: 1;
+    pointer-events: auto;
+  }
+
+  .sheet-panel[data-sheet],
+  [data-testid='viewer-sidebar'][data-sheet],
+  .viewer-details-window[data-sheet] {
+    z-index: 40;
+    outline: 0;
+  }
+
+  .sheet-panel[data-sheet] {
+    height: 82dvh;
+  }
+
+  .sheet-panel[data-sheet] .review-panel {
+    max-height: none;
+    flex: 1;
+  }
+
+  .sheet-panel[data-sheet][hidden],
+  .viewer-details-window[data-sheet][hidden] {
+    display: flex;
+    visibility: hidden;
+    translate: 0 100% !important;
+    transition:
+      translate var(--sheet-time) var(--ease-out),
+      visibility 0s linear var(--sheet-time) !important;
   }
 }

@@ -7,7 +7,7 @@ import { SignOutIcon } from '@phosphor-icons/react/SignOut';
 import { StackIcon } from '@phosphor-icons/react/Stack';
 import { TrashIcon } from '@phosphor-icons/react/Trash';
 import type { DashboardSession } from '@shelf/contracts';
-import { useEffect, useState } from 'react';
+import { useEffect, useRef, useState } from 'react';
 import {
   isRouteErrorResponse,
   Link,
@@ -21,8 +21,15 @@ import {
 } from 'react-router';
 
 import { ShelfBrand } from '../components/shelf-brand.js';
+import { usePhone } from '../components/sheet/phone.js';
 import { signOut } from './api.js';
 import { DeleteWorkspaceDialog } from './delete-workspace-dialog.js';
+import {
+  type DashboardSection,
+  PhoneBackLink,
+  PhoneTabBar,
+  useRestoredScroll,
+} from './phone-navigation.js';
 import { CreateWorkspaceDialog } from './workspace-dialog.js';
 import './shell.css';
 import './responsive.css';
@@ -79,10 +86,22 @@ export function DashboardLayout() {
   const accessActive = location.pathname.endsWith('/access');
   const trashActive = location.pathname.endsWith('/trash');
   const settingsActive = location.pathname === '/app/settings';
+  const section: DashboardSection = accessActive
+    ? 'access'
+    : trashActive
+      ? 'trash'
+      : settingsActive
+        ? 'settings'
+        : 'artifacts';
+  const phone = usePhone();
+  const mainRef = useRef<HTMLElement>(null);
+  useRestoredScroll(mainRef);
+  const artifactOpen = params.artifactId !== undefined;
+  const editorOpen = artifactOpen && location.pathname.split('/')[6] === 'live';
 
   const changeWorkspace = (workspaceId: string) => {
-    const section = accessActive ? 'access' : trashActive ? 'trash' : 'artifacts';
-    void navigate(`/app/w/${encodeURIComponent(workspaceId)}/${section}`);
+    const target = section === 'settings' ? 'artifacts' : section;
+    void navigate(`/app/w/${encodeURIComponent(workspaceId)}/${target}`);
   };
   const createdWorkspace = (workspaceId: string) => {
     setCreateOpen(false);
@@ -107,14 +126,18 @@ export function DashboardLayout() {
   };
 
   return (
-    <div className="dashboard-shell">
+    <div className="dashboard-shell" data-editor={editorOpen || undefined}>
       <header className="dashboard-bar">
         <div className="dashboard-location">
           <div className="dashboard-primary">
             <nav className="dashboard-context" aria-label="Workspace">
-              <Link className="dashboard-wordmark" to={artifactsPath}>
-                <ShelfBrand />
-              </Link>
+              {phone && artifactOpen ? (
+                <PhoneBackLink label="artifacts" to={artifactsPath} />
+              ) : (
+                <Link className="dashboard-wordmark" to={artifactsPath}>
+                  <ShelfBrand />
+                </Link>
+              )}
               <span className="location-separator" aria-hidden="true">
                 /
               </span>
@@ -175,6 +198,14 @@ export function DashboardLayout() {
                       </DropdownMenu.Item>
                     </>
                   )}
+                  {phone ? (
+                    <>
+                      <DropdownMenu.Separator />
+                      <DropdownMenu.Item icon={SignOutIcon} onClick={() => void leave()}>
+                        Sign out
+                      </DropdownMenu.Item>
+                    </>
+                  ) : null}
                 </DropdownMenu.Content>
               </DropdownMenu>
             </nav>
@@ -235,9 +266,17 @@ export function DashboardLayout() {
           Sign out failed. Your session is still active.
         </p>
       ) : null}
-      <main className="dashboard-main" key={location.pathname}>
+      <main className="dashboard-main" key={location.pathname} ref={mainRef}>
         <Outlet />
       </main>
+      {phone && !editorOpen ? (
+        <PhoneTabBar
+          canManageSettings={session.canManageSettings === true}
+          paths={{ access: accessPath, artifacts: artifactsPath, trash: trashPath }}
+          scroller={mainRef}
+          section={section}
+        />
+      ) : null}
       <CreateWorkspaceDialog
         onCreated={createdWorkspace}
         onOpenChange={setCreateOpen}

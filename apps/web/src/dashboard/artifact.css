@@ -213,7 +213,7 @@
   overflow: hidden;
 }
 
-.managed-file-review-body > .review-panel {
+.managed-file-review-body .review-panel {
   width: min(360px, 34%);
   min-width: 300px;
   min-height: 0;
@@ -682,7 +682,7 @@
     flex-direction: column;
   }
 
-  .managed-file-review-body > .review-panel {
+  .managed-file-review-body .review-panel {
     width: 100%;
     min-width: 0;
     max-height: 420px;
@@ -707,41 +707,6 @@
   .artifact-inspector button,
   .artifact-inspector .control {
     min-height: 44px;
-  }
-}
-
-@media (max-width: 680px) {
-  .artifact-detail {
-    padding-right: 14px;
-    padding-left: 14px;
-  }
-
-  .artifact-share-action,
-  .artifact-delete-action {
-    min-height: 44px;
-  }
-
-  .artifact-detail .managed-stage-bar {
-    min-height: 48px;
-    flex-basis: 48px;
-    align-items: center;
-    flex-direction: row;
-    justify-content: space-between;
-    gap: 18px;
-    padding-top: 0;
-    padding-bottom: 0;
-  }
-}
-
-@media (max-width: 430px) {
-  .managed-stage {
-    min-height: 340px;
-    height: min(58dvh, 500px);
-  }
-
-  .inspector-section {
-    padding-right: 13px;
-    padding-left: 13px;
   }
 }
 
@@ -823,4 +788,95 @@
 .live-history-actor > svg,
 .live-revision-group time {
   flex: none;
+}
+
+@media (max-width: 680px) {
+  .artifact-heading {
+    gap: 16px;
+    margin-bottom: 16px;
+  }
+
+  .artifact-heading h1 {
+    display: -webkit-box;
+    margin: 0 0 6px;
+    -webkit-box-orient: vertical;
+    -webkit-line-clamp: 3;
+    overflow-wrap: anywhere;
+    white-space: normal;
+  }
+
+  .artifact-heading .heading-actions {
+    display: grid;
+    grid-template-columns: 1fr 1fr var(--touch);
+  }
+
+  .artifact-heading .heading-actions > * {
+    width: 100%;
+    height: var(--touch);
+    min-height: var(--touch);
+    justify-content: center;
+    font-size: 15px;
+  }
+
+  .artifact-detail .managed-stage-bar {
+    min-height: 44px;
+    flex: 0 0 44px;
+    align-items: center;
+    flex-direction: row;
+    justify-content: space-between;
+    padding: 0 14px;
+  }
+
+  .artifact-detail .inspector-toggle {
+    display: none;
+  }
+
+  .managed-stage {
+    height: min(60dvh, 520px);
+    min-height: 340px;
+    border-radius: 12px;
+  }
+
+  .managed-stage .artifact-document {
+    padding: 20px 16px 32px;
+  }
+
+  .artifact-inspector {
+    min-height: 0;
+    border-radius: 12px;
+  }
+
+  .artifact-inspector-nav {
+    height: auto;
+    min-height: 52px;
+    flex: 0 0 auto;
+  }
+
+  .artifact-inspector-tabs [role='tablist'] {
+    height: auto;
+  }
+
+  .artifact-inspector-tabs [role='tab'] {
+    height: 48px;
+    min-height: 48px;
+    font-size: 15px;
+  }
+
+  .artifact-more-action svg {
+    width: 22px;
+    height: 22px;
+  }
+
+  .inspector-section {
+    padding-right: 16px;
+    padding-left: 16px;
+  }
+
+  .artifact-workbench .control {
+    min-height: var(--touch);
+  }
+
+  .live-artifact-settings {
+    padding: 16px;
+  }
 }
