@@ -83,7 +83,7 @@
   outline-offset: 1px;
 }
 
-@media (hover: hover) {
+@media (hover: hover) and (pointer: fine) {
   .slides-list button:hover {
     background: var(--surface);
   }
@@ -282,5 +282,103 @@
 
   .slides-list li {
     flex: 0 0 8rem;
+  }
+}
+
+@media (max-width: 680px) {
+  .slides-editor,
+  .slides-deck {
+    display: flex;
+    flex-direction: column;
+  }
+
+  .slides-editor {
+    min-height: 100%;
+  }
+
+  .slides-deck {
+    flex: 1;
+  }
+
+  .slides-actions {
+    flex-wrap: nowrap;
+    gap: 0.25rem;
+    overflow-x: auto;
+    overscroll-behavior-x: contain;
+    padding: 0.25rem max(0.5rem, env(safe-area-inset-right)) 0.25rem
+      max(0.5rem, env(safe-area-inset-left));
+    scrollbar-width: none;
+  }
+
+  .slides-actions:has(.slides-format) {
+    position: sticky;
+    z-index: 2;
+    bottom: var(--keyboard-inset);
+    order: 1;
+    margin-top: auto;
+    border-block-start: 1px solid var(--line);
+    padding-bottom: calc(0.25rem + max(0px, env(safe-area-inset-bottom) - var(--keyboard-inset)));
+  }
+
+  .slides-actions button {
+    flex: none;
+    min-width: var(--touch);
+    min-height: var(--touch);
+  }
+
+  .slides-actions button:active,
+  .slides-list button:active,
+  .slides-present-controls button:active {
+    background: var(--line);
+  }
+
+  .slides-format {
+    flex: none;
+    order: 0;
+    flex-basis: auto;
+    border: 0;
+    border-inline-start: 1px solid var(--line);
+    padding: 0 0 0 0.25rem;
+  }
+
+  .slides-format .doc-toolbar.doc-toolbar {
+    width: max-content;
+    overflow: visible;
+  }
+
+  /* Present stays in view while the rest of the row scrolls under it. */
+  .slides-deck-tools {
+    position: sticky;
+    z-index: 1;
+    right: 0;
+    flex: none;
+    background: var(--surface);
+  }
+
+  .slides-list {
+    overflow-x: auto;
+    overscroll-behavior-x: contain;
+    scroll-padding-inline: 0.5rem;
+    scroll-snap-type: x proximity;
+    scrollbar-width: none;
+  }
+
+  .slides-list li {
+    scroll-snap-align: start;
+  }
+
+  .viewer-controlled .slides-stage {
+    padding-bottom: calc(80px + env(safe-area-inset-bottom));
+  }
+
+  .slides-presentation[open] {
+    padding: max(0.75rem, env(safe-area-inset-top)) max(0.75rem, env(safe-area-inset-right))
+      max(0.75rem, env(safe-area-inset-bottom)) max(0.75rem, env(safe-area-inset-left));
+    touch-action: pan-y pinch-zoom;
+  }
+
+  .slides-present-controls button {
+    min-width: var(--touch);
+    min-height: var(--touch);
   }
 }

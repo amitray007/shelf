@@ -33,6 +33,7 @@ import {
 } from 'react';
 import { createRoot } from 'react-dom/client';
 import * as Y from 'yjs';
+import { isPhone, usePhone } from '../../../components/sheet/phone.js';
 import { connectLiveYjs } from '../../connection/yjs.js';
 import type {
   LiveEditorModule,
@@ -62,7 +63,6 @@ interface Position {
 }
 
 const origin = { row: 0, column: 0 };
-const rowHeight = 40;
 const rowHeader = 56;
 const columnWidth = 112;
 const clampWidth = (width: number) => Math.max(64, Math.min(600, width));
@@ -344,6 +344,8 @@ function Grid({
   const grid = useRef<HTMLDivElement>(null);
   const formula = useRef<HTMLInputElement>(null);
   const [view, setView] = useState({ top: 0, left: 0, height: 500, width: 900 });
+  const rowHeight = usePhone() ? 44 : 40;
+  const tappedAgain = useRef(false);
 
   useEffect(() => {
     if (!provider || !document) return;
@@ -643,6 +645,7 @@ function Grid({
         </span>
         <input
           aria-label="Formula bar"
+          enterKeyHint="done"
           ref={formula}
           aria-readonly={readonly}
           readOnly={readonly}
@@ -812,6 +815,7 @@ function Grid({
                   const slot = bound.get(key);
                   const peers = presence.get(key);
                   return (
+                    // oxlint-disable-next-line jsx-a11y/click-events-have-key-events -- F2 and typing on the grid start editing.
                     <div
                       className="sheet-cell"
                       role="gridcell"
@@ -836,10 +840,15 @@ function Grid({
                       }
                       onMouseDown={(event) => {
                         event.preventDefault();
+                        tappedAgain.current = key === activeId;
                         grid.current?.focus();
                         select({ row, column }, event.shiftKey);
                       }}
                       onDoubleClick={() => formula.current?.focus()}
+                      // On a phone, a tap on the selected cell starts editing it.
+                      onClick={() => {
+                        if (tappedAgain.current && !readonly && isPhone()) formula.current?.focus();
+                      }}
                     >
                       <span className="sheet-value">{values.get(key) ?? raw.get(key) ?? ''}</span>
                       {peers && (
