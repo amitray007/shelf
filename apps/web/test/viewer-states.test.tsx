@@ -241,7 +241,7 @@ describe('viewer content states', () => {
 
   it('resolves public sidebar defaults and explicit state per share revision', () => {
     const storage = reviewTestStorage();
-    vi.stubGlobal('window', { localStorage: storage, innerWidth: 1280 });
+    vi.stubGlobal('window', { localStorage: storage });
     const folderResolution = {
       ...FOLDER_RESOLUTION,
       shareId: `shr_${'f'.repeat(22)}`,
@@ -255,11 +255,12 @@ describe('viewer content states', () => {
     expect(readViewerSidebarOpen(FILE_RESOLUTION)).toBe(false);
     expect(readViewerSidebarOpen(folderResolution)).toBe(true);
 
-    vi.stubGlobal('window', { localStorage: storage, innerWidth: 390 });
+    // On a phone the panel is a sheet over the artifact, so a visit never starts with it open.
+    vi.stubGlobal('window', { localStorage: storage, matchMedia: () => ({ matches: true }) });
     expect(readViewerSidebarOpen(folderResolution)).toBe(false);
     storage.setItem(reviewPanelStorageKey(folderResolution), 'open');
-    expect(readViewerSidebarOpen(folderResolution)).toBe(true);
-    vi.stubGlobal('window', { localStorage: storage, innerWidth: 1280 });
+    expect(readViewerSidebarOpen(folderResolution)).toBe(false);
+    vi.stubGlobal('window', { localStorage: storage });
 
     storage.setItem(reviewPanelStorageKey(FILE_RESOLUTION), 'open');
     storage.setItem(reviewPanelStorageKey(folderResolution), 'closed');

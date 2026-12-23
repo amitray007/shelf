@@ -781,6 +781,7 @@ body:has(.viewer-controlled) [role='listbox']:has(> .viewer-revision-option) {
   }
 
   .viewer-actions-body .source-view-actions > button {
+    width: 100%;
     justify-content: center;
   }
 
@@ -790,6 +791,7 @@ body:has(.viewer-controlled) [role='listbox']:has(> .viewer-revision-option) {
 
   .viewer-actions-body .source-view-settings > button {
     width: 100%;
+    justify-content: center;
   }
 
   .viewer-actions-body .source-view-setting-toggle {

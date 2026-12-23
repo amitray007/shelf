@@ -4,16 +4,16 @@ import { attachSheet } from './attach-sheet.js';
 import { usePhone } from './phone.js';
 
 const openSheets: HTMLElement[] = [];
-const overlayInFront =
-  '[role="listbox"], [role="menu"], [data-base-ui-portal] [role="dialog"][data-open]';
+const overlays = '[role="listbox"], [role="menu"], [role="dialog"]';
 
 /** Escape closes the front sheet only, after any menu or dialog above it. */
 function closeOnEscape(sheet: HTMLElement, close: () => void): () => void {
   const onKeyDown = (event: KeyboardEvent) => {
     if (event.key !== 'Escape' || event.defaultPrevented) return;
     if (openSheets.at(-1) !== sheet) return;
-    const inFront = [...document.querySelectorAll(overlayInFront)].some(
-      (overlay) => !sheet.contains(overlay) && overlay.checkVisibility(),
+    const inFront = [...document.querySelectorAll(overlays)].some(
+      (overlay) =>
+        !overlay.contains(sheet) && overlay.checkVisibility({ visibilityProperty: true }),
     );
     if (inFront) return;
     event.preventDefault();

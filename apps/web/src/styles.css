@@ -2755,6 +2755,28 @@ input:-webkit-autofill:focus {
     min-height: var(--touch);
   }
 
+  .pierre-inline-thread,
+  .pierre-inline-composer {
+    width: calc(100vw - 64px);
+  }
+
+  .pierre-inline-thread-trigger {
+    min-height: 36px;
+  }
+
+  .pierre-inline-message-heading strong,
+  .pierre-inline-message .review-body {
+    font-size: 15px;
+  }
+
+  .pierre-inline-message-actions button,
+  .pierre-inline-delete-confirm button,
+  .pierre-inline-composer-heading button {
+    min-width: var(--touch);
+    min-height: var(--touch);
+    font-size: 14px;
+  }
+
   .review-dialog-backdrop {
     display: contents;
   }
@@ -2768,7 +2790,6 @@ input:-webkit-autofill:focus {
     width: 100%;
     padding: 28px 20px calc(20px + env(safe-area-inset-bottom));
     background: var(--elevated);
-    animation: sheet-in var(--sheet-time) var(--ease-out);
   }
 
   .review-dialog p {

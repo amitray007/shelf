@@ -335,6 +335,11 @@
     border-bottom: 1px solid var(--rule);
   }
 
+  .credential-mobile-row button svg {
+    width: 22px;
+    height: 22px;
+  }
+
   .credential-mobile-row .credential-identity {
     overflow: hidden;
   }

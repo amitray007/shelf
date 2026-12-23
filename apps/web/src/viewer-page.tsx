@@ -56,7 +56,7 @@ export function readViewerSidebarOpen(
   resolution: FileShareResolution | FolderShareResolution,
 ): boolean {
   // A phone opens on the artifact; the panel would cover it.
-  if (typeof window !== 'undefined' && isPhone()) return false;
+  if (isPhone()) return false;
   const persisted = readReviewValue(reviewPanelStorageKey(resolution));
   if (persisted === 'open') return true;
   if (persisted === 'closed') return false;

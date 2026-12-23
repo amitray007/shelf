@@ -262,13 +262,6 @@ function CellInspector({
   const phone = usePhone();
   useSheet(panel, true, onClose);
   useEffect(() => {
-    if (!phone) return;
-    const trigger = document.activeElement;
-    return () => {
-      if (trigger instanceof HTMLElement) trigger.focus({ preventScroll: true });
-    };
-  }, [phone]);
-  useEffect(() => {
     closeButton.current?.focus();
     const onKeyDown = (event: globalThis.KeyboardEvent) => {
       if (event.key === 'Escape') onClose();

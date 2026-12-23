@@ -11,7 +11,7 @@ function subscribe(notify: () => void): () => void {
 
 /** Whether the window has the phone layout right now, for code outside rendering. */
 export function isPhone(): boolean {
-  return typeof window.matchMedia === 'function' && window.matchMedia(phoneQuery).matches;
+  return typeof window !== 'undefined' && window.matchMedia?.(phoneQuery).matches === true;
 }
 
 /** True while the window has the phone layout: a tab bar, bottom sheets, and rows instead of tables. */

@@ -236,6 +236,12 @@
     outline: 0;
   }
 
+  /* These mount when they open, so an animation brings them in. */
+  .review-dialog[data-sheet],
+  .preview-inspector[data-sheet] {
+    animation: sheet-in var(--sheet-time) var(--ease-out);
+  }
+
   .sheet-panel[data-sheet] {
     height: 82dvh;
   }
