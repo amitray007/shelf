@@ -92,10 +92,12 @@
   cursor: pointer;
 }
 
-.office-docx-button:hover:not(:disabled) {
-  border-color: var(--rule-strong);
-  background: var(--elevated);
-  color: var(--text);
+@media (hover: hover) and (pointer: fine) {
+  .office-docx-button:hover:not(:disabled) {
+    border-color: var(--rule-strong);
+    background: var(--elevated);
+    color: var(--text);
+  }
 }
 
 .office-docx-button:disabled {
@@ -339,5 +341,31 @@
 
   .office-docx-page-shell {
     justify-content: flex-start;
+  }
+}
+
+@media (max-width: 680px) {
+  .office-docx-button {
+    width: var(--touch);
+    height: var(--touch);
+    flex-basis: var(--touch);
+  }
+
+  .office-docx-button:active:not(:disabled),
+  .office-docx-retry:active {
+    background: var(--elevated);
+  }
+
+  .office-docx-page-input input {
+    width: 56px;
+    height: var(--touch);
+  }
+
+  .office-docx-retry {
+    min-height: var(--touch);
+  }
+
+  .office-docx-page-shell {
+    padding: 10px 10px calc(64px + max(16px, env(safe-area-inset-bottom)));
   }
 }

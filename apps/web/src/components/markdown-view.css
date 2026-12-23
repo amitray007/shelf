@@ -139,8 +139,10 @@
   overflow-wrap: anywhere;
 }
 
-.markdown-body a:hover {
-  color: var(--accent-strong);
+@media (hover: hover) and (pointer: fine) {
+  .markdown-body a:hover {
+    color: var(--accent-strong);
+  }
 }
 
 .markdown-body blockquote {
@@ -287,8 +289,10 @@
   font-weight: 500;
 }
 
-.markdown-front-matter > summary:hover {
-  color: var(--text);
+@media (hover: hover) and (pointer: fine) {
+  .markdown-front-matter > summary:hover {
+    color: var(--text);
+  }
 }
 
 .markdown-front-matter > summary:focus-visible {
@@ -359,5 +363,25 @@
 
   .markdown-body h3 {
     margin-top: 16px;
+  }
+}
+
+@media (max-width: 680px) {
+  .markdown-body {
+    padding-bottom: calc(64px + max(16px, env(safe-area-inset-bottom)));
+  }
+
+  .markdown-body summary,
+  .markdown-front-matter > summary {
+    min-height: var(--touch);
+    align-content: center;
+  }
+
+  .markdown-body summary:active {
+    background: var(--line);
+  }
+
+  .markdown-body .markdown-code-block pre {
+    overscroll-behavior-x: contain;
   }
 }

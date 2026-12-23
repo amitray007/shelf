@@ -121,3 +121,18 @@
   outline: 2px solid var(--focus-ring);
   outline-offset: -2px;
 }
+
+@media (max-width: 680px) {
+  .image-preview-toolbar {
+    margin-top: max(12px, env(safe-area-inset-top));
+  }
+
+  .image-preview-toolbar button {
+    min-width: var(--touch);
+    height: var(--touch);
+  }
+
+  .image-preview-viewport {
+    touch-action: pan-x pan-y;
+  }
+}
