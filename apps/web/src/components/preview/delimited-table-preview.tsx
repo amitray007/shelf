@@ -1,4 +1,6 @@
 import { useEffect, useId, useMemo, useRef, useState } from 'react';
+import { usePhone } from '../sheet/phone.js';
+import { useSheet } from '../sheet/use-sheet.js';
 import { ViewerToolbarContent } from '../viewer-controls.js';
 
 import {
@@ -256,6 +258,9 @@ function CellInspector({
 }) {
   const titleId = useId();
   const closeButton = useRef<HTMLButtonElement>(null);
+  const panel = useRef<HTMLElement>(null);
+  const phone = usePhone();
+  useSheet(panel, true, onClose);
   useEffect(() => {
     closeButton.current?.focus();
     const onKeyDown = (event: globalThis.KeyboardEvent) => {
@@ -265,11 +270,19 @@ function CellInspector({
     return () => document.removeEventListener('keydown', onKeyDown);
   }, [onClose]);
   return (
-    <div className="preview-inspector-backdrop">
+    // oxlint-disable-next-line jsx-a11y/click-events-have-key-events, jsx-a11y/no-static-element-interactions -- The scrim is a touch shortcut; Escape and the close button cover the keyboard.
+    <div
+      className="preview-inspector-backdrop"
+      onClick={(event) => {
+        if (phone && event.target === event.currentTarget) onClose();
+      }}
+    >
       <section
         aria-labelledby={titleId}
         aria-modal="true"
         className="preview-inspector"
+        data-sheet={phone ? '' : undefined}
+        ref={panel}
         // oxlint-disable-next-line jsx-a11y/prefer-tag-over-role -- The existing panel controls visibility and focus without native dialog behavior.
         role="dialog"
       >

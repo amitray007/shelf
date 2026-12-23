@@ -80,6 +80,15 @@ Use one desaturated action color. Status must include language and must not beco
 - Use spacing based on adjacency: rows stay compact, while preview, provenance, history, and share sections breathe.
 - Reveal secondary actions at the point of use. Never make a required mobile action hover-only.
 
+## Phones
+
+At 680px and below:
+
+- The dashboard's main destinations sit in a bottom tab bar. Detail pages have a back link.
+- Every dialog, menu, select, popover, and side panel opens as a bottom sheet. Kumo overlays get this from `components/sheet/overlay-sheets.ts`; Shelf's own panels use `useSheet` or `SheetPanel`.
+- A sheet closes by drag, a tap outside, Escape, its close button, and Android back. The page behind it stays still and out of reach.
+- Controls are at least 44px and fields use 16px text. Never disable page zoom.
+
 ## Motion
 
 Navigation, selection, filters, and keyboard actions are immediate. Motion explains an overlay or a spatial disclosure; it does not decorate data.

@@ -1,10 +1,14 @@
 import { useEffect, useRef, useState } from 'react';
+import { createPortal } from 'react-dom';
 
 import {
   type ReviewVisitorIdentity,
   readReviewVisitorIdentity,
   saveReviewVisitorIdentity,
 } from './identity.js';
+import { usePhone } from '../sheet/phone.js';
+import { SheetScrim } from '../sheet/sheet-panel.js';
+import { useSheet } from '../sheet/use-sheet.js';
 import { readModeratorDisplayName, saveModeratorDisplayName } from './moderator-identity.js';
 
 function ReviewNameDialog({
@@ -24,10 +28,15 @@ function ReviewNameDialog({
 }) {
   const [name, setName] = useState(initialName);
   const inputRef = useRef<HTMLInputElement>(null);
+  const formRef = useRef<HTMLFormElement>(null);
+  const phone = usePhone();
+  useSheet(formRef, true, onCancel);
   useEffect(() => {
     inputRef.current?.focus();
     const closeOnEscape = (event: KeyboardEvent) => {
-      if (event.key === 'Escape') onCancel();
+      if (event.key !== 'Escape' || event.defaultPrevented) return;
+      event.preventDefault();
+      onCancel();
     };
     document.addEventListener('keydown', closeOnEscape);
     return () => document.removeEventListener('keydown', closeOnEscape);
@@ -37,15 +46,23 @@ function ReviewNameDialog({
     if (required && name.trim().length === 0) return;
     onSubmitName(name);
   };
-  return (
+  return createPortal(
     <div
       // oxlint-disable-next-line jsx-a11y/role-supports-aria-props -- The dialog backdrop keeps its existing presentation semantics.
       aria-labelledby="review-visitor-title"
       className="review-dialog-backdrop"
       role="presentation"
     >
-      {/* oxlint-disable-next-line jsx-a11y/prefer-tag-over-role -- The existing panel controls visibility and focus without native dialog behavior. */}
-      <form className="review-dialog" onSubmit={submit} role="dialog" aria-modal="true">
+      <SheetScrim onClose={onCancel} open />
+      <form
+        aria-modal="true"
+        className="review-dialog"
+        data-sheet={phone ? '' : undefined}
+        onSubmit={submit}
+        ref={formRef}
+        // oxlint-disable-next-line jsx-a11y/prefer-tag-over-role -- The existing panel controls visibility and focus without native dialog behavior.
+        role="dialog"
+      >
         <h2 id="review-visitor-title">{title}</h2>
         <p>{description}</p>
         <label className="review-field">
@@ -70,7 +87,8 @@ function ReviewNameDialog({
           </button>
         </div>
       </form>
-    </div>
+    </div>,
+    document.body,
   );
 }
 

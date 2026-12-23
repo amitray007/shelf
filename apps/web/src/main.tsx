@@ -16,9 +16,13 @@ import {
   shareReferenceFromViewerPath,
 } from './capability.js';
 import { LoadingView } from './components/boot-views.js';
+import { trackKeyboardInset } from './components/sheet/keyboard-inset.js';
+import { installOverlaySheets } from './components/sheet/overlay-sheets.js';
+import { installSheetHistory } from './components/sheet/sheet-history.js';
 import './components/viewer-controls.css';
 import './components/viewer-loading.css';
 import './styles.css';
+import './components/sheet/sheet.css';
 import { startShareBoot } from './share-boot.js';
 import { ViewerRecoveryView } from './viewer-recovery-view.js';
 import { consumeViewerRecovery } from './viewer-retry.js';
@@ -41,6 +45,9 @@ if (shareRoute) startShareBoot(shareBootUrl);
 const viewerLoaderModule = shareRoute ? import('./viewer-loader.js') : undefined;
 const viewerPageModule = shareRoute ? import('./viewer-page.js') : undefined;
 document.documentElement.dataset.mode = 'dark';
+installOverlaySheets();
+trackKeyboardInset();
+const sheetHistory = installSheetHistory();
 
 function ViewerErrorBoundary() {
   const error = useRouteError();
@@ -199,8 +206,15 @@ const router = createBrowserRouter([
   { path: '*', element: <Navigate replace to="/app" /> },
 ]);
 
-window.addEventListener('hashchange', () => {
-  if (captureCurrentCapability() !== null) void router.revalidate();
+sheetHistory.moved();
+router.subscribe(() => sheetHistory.moved());
+
+window.addEventListener('hashchange', (event) => {
+  // A closing sheet puts the page's own address back, which is no visit to another link.
+  const restored = window.location.href !== event.newURL;
+  const captured = captureCurrentCapability() !== null;
+  sheetHistory.moved();
+  if (captured && !restored) void router.revalidate();
 });
 
 const root = document.querySelector('#root');

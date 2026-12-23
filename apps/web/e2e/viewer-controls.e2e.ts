@@ -170,10 +170,16 @@ test('opening details preserves the HTML frame and discussion draft', async ({ p
   const draft = page.getByRole('textbox', { name: 'Start a discussion…' });
   await draft.fill('Keep this unsent review draft.');
   const frameBox = await frame.boundingBox();
+  const phone = (page.viewportSize()?.width ?? 0) <= 680;
+  if (phone) await page.getByRole('button', { name: 'Close discussion' }).click();
   await page.getByRole('button', { name: 'Open artifact details' }).click();
   await expect(page.getByRole('dialog', { name: 'Artifact details' })).toBeVisible();
   expect(await frame.boundingBox()).toEqual(frameBox);
   await expect(frame).toBeVisible();
+  if (phone) {
+    await page.getByRole('button', { name: 'Close artifact details' }).click();
+    await page.getByRole('button', { name: 'Open discussion' }).click();
+  }
   await expect(draft).toHaveValue('Keep this unsent review draft.');
   await expect(draft).toBeVisible();
   expect(
@@ -185,9 +191,7 @@ test('opening details preserves the HTML frame and discussion draft', async ({ p
   ).toBe(true);
 });
 
-test('mobile details and discussion launchers close each other without losing a draft', async ({
-  page,
-}) => {
+test('mobile details and discussion open in turn without losing a draft', async ({ page }) => {
   await page.setViewportSize({ width: 390, height: 844 });
   await page.goto(`/s/${htmlShareId}#${shareSecret}`);
   const panel = page.getByRole('dialog', { name: 'Artifact details' });
@@ -196,10 +200,11 @@ test('mobile details and discussion launchers close each other without losing a 
 
   await page.getByRole('button', { name: 'Open discussion' }).click();
   await draft.fill('Keep this mobile draft.');
+  await page.getByRole('button', { name: 'Close discussion' }).click();
+  await expect(draft).toBeHidden();
   await launcher.click();
   await expect(panel).toBeVisible();
-  await expect(page.getByRole('button', { name: 'Open discussion' })).toBeVisible();
-  await expect(draft).toBeHidden();
+  await page.getByRole('button', { name: 'Close artifact details' }).click();
 
   await page.getByRole('button', { name: 'Open discussion' }).click();
   await expect(panel).toBeHidden();

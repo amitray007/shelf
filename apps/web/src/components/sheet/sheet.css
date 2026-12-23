@@ -1,0 +1,276 @@
+/* Bottom sheets and touch rules for the phone layout. The width matches phone.ts. */
+:root {
+  --sheet-radius: 16px;
+  --sheet-time: 240ms;
+  --keyboard-inset: 0px;
+  --touch: 44px;
+}
+
+.sheet-header,
+.sheet-scrim {
+  display: none;
+}
+
+.sheet-panel {
+  display: contents;
+}
+
+.sheet-panel[hidden] {
+  display: none;
+}
+
+@keyframes sheet-in {
+  from {
+    translate: 0 100%;
+  }
+}
+
+@media (max-width: 680px) {
+  /* A smaller field makes iOS zoom the page when it takes focus. */
+  input:not([type='checkbox'], [type='radio'], [type='range']),
+  textarea,
+  select {
+    font-size: 16px !important;
+  }
+
+  button,
+  a,
+  [role='tab'],
+  [role='menuitem'],
+  [role='option'] {
+    touch-action: manipulation;
+  }
+
+  /* The sheet: a Kumo positioner, a dialog, or one of Shelf's own panels. */
+  [data-sheet] {
+    position: fixed !important;
+    inset: auto 0 var(--keyboard-inset) !important;
+    display: flex;
+    width: 100% !important;
+    max-width: none !important;
+    max-height: calc(100dvh - max(24px, env(safe-area-inset-top)) - var(--keyboard-inset));
+    flex-direction: column;
+    border: 0;
+    border-radius: var(--sheet-radius) var(--sheet-radius) 0 0;
+    background: var(--elevated);
+    box-shadow: 0 0 0 1px var(--rule-strong);
+    overscroll-behavior: contain;
+    scale: none !important;
+    transform: none !important;
+    translate: 0 var(--sheet-offset, 0px) !important;
+    transition: translate var(--sheet-time) var(--ease-out) !important;
+  }
+
+  [data-sheet][data-sheet-dragging] {
+    transition: none !important;
+  }
+
+  [data-sheet][data-starting-style],
+  [data-sheet][data-ending-style],
+  [data-sheet]:has(> [data-starting-style]),
+  [data-sheet]:has(> [data-ending-style]) {
+    translate: 0 100% !important;
+  }
+
+  [data-sheet]::before {
+    position: absolute;
+    top: 6px;
+    left: 50%;
+    z-index: 3;
+    width: 36px;
+    height: 4px;
+    border-radius: 2px;
+    background: var(--line-strong);
+    content: '';
+    pointer-events: none;
+    translate: -50% 0;
+  }
+
+  [data-base-ui-portal]:has(> [data-sheet]) {
+    position: relative;
+    z-index: 60;
+  }
+
+  [data-base-ui-portal]:has(> [data-sheet][data-side])::before {
+    position: fixed;
+    inset: 0;
+    background: rgb(0 0 0 / 60%);
+    content: '';
+    pointer-events: none;
+    transition: opacity var(--sheet-time) var(--ease-out);
+  }
+
+  [data-base-ui-portal]:has(> [data-sheet][data-side] > [data-starting-style])::before,
+  [data-base-ui-portal]:has(> [data-sheet][data-side] > [data-ending-style])::before {
+    opacity: 0;
+  }
+
+  [data-base-ui-portal]:has(> [data-sheet][data-side][hidden])::before {
+    display: none;
+  }
+
+  [data-sheet][data-side][hidden] {
+    display: none;
+  }
+
+  [data-sheet][data-side] > .sheet-header {
+    display: flex;
+    min-height: 56px;
+    flex: 0 0 auto;
+    align-items: center;
+    justify-content: space-between;
+    gap: 12px;
+    padding: 12px 8px 4px 20px;
+    color: var(--text-muted);
+    font-size: var(--font-meta);
+    font-weight: 500;
+  }
+
+  .sheet-header > span {
+    overflow: hidden;
+    text-overflow: ellipsis;
+    white-space: nowrap;
+  }
+
+  .sheet-close {
+    display: grid;
+    width: var(--touch);
+    height: var(--touch);
+    flex: 0 0 auto;
+    place-items: center;
+    border: 0;
+    border-radius: 50%;
+    background: transparent;
+    color: var(--text-muted);
+  }
+
+  .sheet-close::before {
+    width: 14px;
+    height: 14px;
+    background: currentColor;
+    clip-path: polygon(
+      8% 0,
+      50% 42%,
+      92% 0,
+      100% 8%,
+      58% 50%,
+      100% 92%,
+      92% 100%,
+      50% 58%,
+      8% 100%,
+      0 92%,
+      42% 50%,
+      0 8%
+    );
+    content: '';
+  }
+
+  .sheet-close:active,
+  [data-sheet] [role='menuitem']:active,
+  [data-sheet] [role='option']:active {
+    background: var(--line);
+  }
+
+  [data-sheet] > [data-side] {
+    width: 100% !important;
+    min-width: 0 !important;
+    max-width: none !important;
+    height: auto !important;
+    max-height: none !important;
+    min-height: 0;
+    flex: 0 1 auto;
+    padding: 0 8px calc(8px + env(safe-area-inset-bottom)) !important;
+    overflow: hidden auto;
+    overscroll-behavior: contain;
+    border: 0;
+    border-radius: 0;
+    background: transparent;
+    box-shadow: none !important;
+    outline: 0;
+    /* Kumo waits for this before it removes the popup, so the sheet has time to leave. */
+    transition: opacity var(--sheet-time) var(--ease-out) !important;
+    animation: none !important;
+    scale: none !important;
+  }
+
+  [data-sheet] > [data-side][data-ending-style] {
+    opacity: 0.99;
+  }
+
+  [data-sheet][data-side] [role='menuitem'],
+  [data-sheet][data-side] [role='option'] {
+    min-height: 48px;
+    margin: 0;
+    padding: 0 12px;
+    border-radius: 10px;
+    font-size: 16px;
+  }
+
+  [data-sheet][data-side] [role='menuitem'] > svg {
+    width: 20px;
+    height: 20px;
+    margin-right: 12px;
+  }
+
+  /* Panels and dialogs that Shelf renders itself. */
+  .sheet-scrim {
+    position: fixed;
+    inset: 0;
+    z-index: 39;
+    display: block;
+    background: rgb(0 0 0 / 60%);
+    opacity: 0;
+    pointer-events: none;
+    transition: opacity var(--sheet-time) var(--ease-out);
+  }
+
+  .sheet-scrim[data-open] {
+    opacity: 1;
+    pointer-events: auto;
+  }
+
+  .sheet-panel[data-sheet],
+  [data-testid='viewer-sidebar'][data-sheet],
+  .viewer-details-window[data-sheet] {
+    z-index: 40;
+    outline: 0;
+  }
+
+  /* These mount when they open, so an animation brings them in. */
+  .review-dialog[data-sheet],
+  .preview-inspector[data-sheet] {
+    animation: sheet-in var(--sheet-time) var(--ease-out);
+  }
+
+  .sheet-panel[data-sheet] {
+    height: 82dvh;
+  }
+
+  .sheet-panel[data-sheet] .review-panel {
+    max-height: none;
+    flex: 1;
+  }
+
+  .sheet-panel[data-sheet][hidden],
+  .viewer-details-window[data-sheet][hidden] {
+    display: flex;
+    visibility: hidden;
+    translate: 0 100% !important;
+    transition:
+      translate var(--sheet-time) var(--ease-out),
+      visibility 0s linear var(--sheet-time) !important;
+  }
+}
+
+@media (max-width: 680px) and (prefers-reduced-motion: reduce) {
+  :root {
+    --sheet-time: 0s;
+  }
+
+  [data-sheet],
+  [data-sheet][hidden],
+  [data-sheet] > [data-side] {
+    animation: none !important;
+    transition: opacity 100ms !important;
+  }
+}

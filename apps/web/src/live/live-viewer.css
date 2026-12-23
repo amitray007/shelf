@@ -109,3 +109,44 @@
   padding: 1rem;
   place-items: center;
 }
+
+@media (max-width: 680px) {
+  .live-map-bar {
+    padding: calc(0.25rem + env(safe-area-inset-top)) 0.75rem 0.25rem;
+  }
+
+  .live-title-row,
+  .live-state {
+    flex-wrap: nowrap;
+  }
+
+  .live-title-row {
+    gap: 0.5rem;
+    min-height: var(--touch);
+  }
+
+  .live-title-row .phone-back {
+    margin-left: -8px;
+  }
+
+  .live-title-row h1 {
+    flex: 1;
+    overflow: hidden;
+    text-overflow: ellipsis;
+    white-space: nowrap;
+  }
+
+  .live-state {
+    flex: none;
+    white-space: nowrap;
+  }
+
+  .live-presence {
+    gap: 0.25rem 1rem;
+    margin-top: 0.5rem;
+  }
+
+  .live-stage {
+    overscroll-behavior: contain;
+  }
+}

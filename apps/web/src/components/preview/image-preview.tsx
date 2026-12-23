@@ -2,6 +2,8 @@ import { MagnifyingGlassMinusIcon } from '@phosphor-icons/react/MagnifyingGlassM
 import { MagnifyingGlassPlusIcon } from '@phosphor-icons/react/MagnifyingGlassPlus';
 import { useEffect, useLayoutEffect, useRef, useState } from 'react';
 
+import { isPhone } from '../sheet/phone.js';
+import { pinchScale, usePinch } from './pinch.js';
 import './image-preview.css';
 
 const ZOOM_STEPS = [0.1, 0.25, 0.5, 0.75, 1, 1.5, 2, 3, 4];
@@ -17,6 +19,8 @@ export function ImagePreview({ alt, src }: { readonly alt: string; readonly src:
   const [dragging, setDragging] = useState(false);
   const drag = useRef<{ id: number; x: number; y: number; left: number; top: number } | null>(null);
   const dragged = useRef(false);
+  const lastTap = useRef(Number.NEGATIVE_INFINITY);
+  const touched = useRef(false);
   const anchor = useRef<{ x: number; y: number; u: number; v: number } | null>(null);
   const ready = size.width > 0 && size.height > 0 && !failed;
   const fit = ready
@@ -78,6 +82,14 @@ export function ImagePreview({ alt, src }: { readonly alt: string; readonly src:
         : (ZOOM_STEPS.findLast((value) => value < scale - 0.001 && value > fit) ?? null);
     changeZoom(next);
   }
+
+  usePinch(viewport, {
+    start: () => scale,
+    move: (startScale, ratio, midpoint) => {
+      const next = pinchScale(startScale, 1, ratio, fit, 4);
+      changeZoom(next <= fit + 0.001 ? null : next, midpoint);
+    },
+  });
 
   function stopDrag() {
     drag.current = null;
@@ -175,6 +187,11 @@ export function ImagePreview({ alt, src }: { readonly alt: string; readonly src:
                   dragged.current = false;
                   return;
                 }
+                if (event.detail !== 0 && touched.current && isPhone()) {
+                  const second = event.timeStamp - lastTap.current < 300;
+                  lastTap.current = second ? Number.NEGATIVE_INFINITY : event.timeStamp;
+                  if (!second) return;
+                }
                 changeZoom(
                   enlarged ? null : Math.max(1, fit * 2),
                   event.detail === 0 ? undefined : { x: event.clientX, y: event.clientY },
@@ -184,6 +201,7 @@ export function ImagePreview({ alt, src }: { readonly alt: string; readonly src:
               onPointerCancel={stopDrag}
               onPointerDown={(event) => {
                 dragged.current = false;
+                touched.current = event.pointerType === 'touch';
                 if (
                   !enlarged ||
                   event.pointerType !== 'mouse' ||

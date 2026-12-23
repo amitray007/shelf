@@ -193,3 +193,68 @@
   width: 100%;
   height: 100%;
 }
+
+@media (max-width: 680px) {
+  .doc-editor {
+    display: flex;
+    flex-direction: column;
+  }
+
+  .doc-editor > .doc-toolbar.doc-toolbar,
+  .doc-editor > div[aria-hidden] {
+    order: 1;
+    margin-top: auto;
+  }
+
+  .doc-editor > .doc-toolbar.doc-toolbar {
+    bottom: var(--keyboard-inset);
+    top: auto;
+    border-top: 1px solid var(--line);
+    padding: 0.25rem max(0.5rem, env(safe-area-inset-right))
+      calc(0.25rem + max(0px, env(safe-area-inset-bottom) - var(--keyboard-inset)))
+      max(0.5rem, env(safe-area-inset-left));
+  }
+
+  .doc-toolbar.doc-toolbar {
+    flex-wrap: nowrap;
+    overflow-x: auto;
+    overscroll-behavior-x: contain;
+    scrollbar-width: none;
+  }
+
+  .doc-toolbar.doc-toolbar > button {
+    flex: none;
+    width: var(--touch);
+    height: var(--touch);
+  }
+
+  .doc-toolbar.doc-toolbar > button:active {
+    background: var(--line);
+  }
+
+  .doc-body {
+    padding: 1.25rem 1.25rem 2rem;
+  }
+
+  .viewer-controlled .doc-body {
+    padding-bottom: calc(80px + env(safe-area-inset-bottom));
+  }
+
+  .doc-body .doc-content table {
+    display: block;
+    max-width: 100%;
+    overflow-x: auto;
+    overscroll-behavior-x: contain;
+  }
+
+  .doc-body .doc-content tbody {
+    display: table;
+    min-width: 100%;
+    border-collapse: collapse;
+  }
+
+  .doc-body .doc-content :where(th, td) {
+    min-width: 6.5rem;
+    overflow-wrap: normal;
+  }
+}
