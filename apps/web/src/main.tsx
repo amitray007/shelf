@@ -18,6 +18,7 @@ import {
 import { LoadingView } from './components/boot-views.js';
 import { trackKeyboardInset } from './components/sheet/keyboard-inset.js';
 import { installOverlaySheets } from './components/sheet/overlay-sheets.js';
+import { installSheetHistory } from './components/sheet/sheet-history.js';
 import './components/viewer-controls.css';
 import './components/viewer-loading.css';
 import './styles.css';
@@ -46,6 +47,7 @@ const viewerPageModule = shareRoute ? import('./viewer-page.js') : undefined;
 document.documentElement.dataset.mode = 'dark';
 installOverlaySheets();
 trackKeyboardInset();
+const sheetHistory = installSheetHistory();
 
 function ViewerErrorBoundary() {
   const error = useRouteError();
@@ -203,6 +205,9 @@ const router = createBrowserRouter([
   },
   { path: '*', element: <Navigate replace to="/app" /> },
 ]);
+
+sheetHistory.moved();
+router.subscribe(() => sheetHistory.moved());
 
 window.addEventListener('hashchange', () => {
   if (captureCurrentCapability() !== null) void router.revalidate();

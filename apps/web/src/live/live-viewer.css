@@ -142,17 +142,8 @@
   }
 
   .live-presence {
-    flex-wrap: nowrap;
-    overflow-x: auto;
-    overscroll-behavior-x: contain;
+    gap: 0.25rem 1rem;
     margin-top: 0.5rem;
-    scrollbar-width: none;
-  }
-
-  .live-participant {
-    flex: none;
-    flex-wrap: nowrap;
-    white-space: nowrap;
   }
 
   .live-stage {

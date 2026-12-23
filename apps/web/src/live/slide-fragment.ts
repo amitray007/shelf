@@ -1,3 +1,5 @@
+import { replaceAddress } from '../components/sheet/sheet-history.js';
+
 export function slideIdFromHash(hash: string): string | undefined {
   if (!hash.startsWith('#slide=')) return undefined;
   const id = hash.slice('#slide='.length);
@@ -6,5 +8,5 @@ export function slideIdFromHash(hash: string): string | undefined {
 
 export function reflectSlideInHash(id: string): void {
   const hash = `#slide=${id}`;
-  if (window.location.hash !== hash) window.history.replaceState(window.history.state, '', hash);
+  if (window.location.hash !== hash) replaceAddress(hash);
 }

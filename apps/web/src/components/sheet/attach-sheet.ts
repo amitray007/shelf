@@ -1,8 +1,5 @@
 import { sheetCloses, sheetOffset } from './sheet-drag.js';
-
-interface CloseWatcherLike extends EventTarget {
-  destroy(): void;
-}
+import { followSheet } from './sheet-history.js';
 
 interface Drag {
   readonly startX: number;
@@ -20,21 +17,6 @@ interface Drag {
 const ownsDrag = 'input[type="range"], canvas, [data-separator], [data-sheet-no-drag]';
 /** A finger that rested this long before it lifted throws nothing. */
 const RESTED_MS = 80;
-
-let escapePressedAt = -Infinity;
-let watchingEscape = false;
-
-function watchEscape(): void {
-  if (watchingEscape) return;
-  watchingEscape = true;
-  document.addEventListener(
-    'keydown',
-    (event) => {
-      if (event.key === 'Escape' && event.isTrusted) escapePressedAt = performance.now();
-    },
-    { capture: true },
-  );
-}
 
 /** The touched elements from the finger up to the sheet, including those in a shadow tree. */
 function touchedInside(event: TouchEvent, sheet: HTMLElement): Element[] {
@@ -120,36 +102,17 @@ function followDrag(sheet: HTMLElement, close: () => void, signal: AbortSignal):
 }
 
 /**
- * Sends the Android back button or gesture to the sheet before it leaves the page. The platform keeps
- * the stack of open sheets, so browser history and the router stay untouched.
+ * Gives an open bottom sheet its phone gestures and the back button. Call the returned function when
+ * the sheet closes.
  */
-function followBack(close: () => void, signal: AbortSignal): void {
-  const Watcher = (window as { CloseWatcher?: new () => CloseWatcherLike }).CloseWatcher;
-  if (Watcher === undefined) return;
-  watchEscape();
-  let watcher: CloseWatcherLike;
-  const arm = () => {
-    watcher = new Watcher();
-    watcher.addEventListener('close', () => {
-      // Escape also reaches the overlay's own key handler, which has already closed the right one.
-      if (performance.now() - escapePressedAt > RESTED_MS) close();
-      requestAnimationFrame(() =>
-        requestAnimationFrame(() => {
-          if (!signal.aborted) arm();
-        }),
-      );
-    });
-  };
-  arm();
-  signal.addEventListener('abort', () => watcher.destroy());
-}
-
-/** Gives an open bottom sheet its phone gestures. Call the returned function when the sheet closes. */
 export function attachSheet(sheet: HTMLElement, close: () => void): () => void {
   const controller = new AbortController();
   delete sheet.dataset.sheetDragging;
   sheet.style.removeProperty('--sheet-offset');
   followDrag(sheet, close, controller.signal);
-  followBack(close, controller.signal);
-  return () => controller.abort();
+  const leaveHistory = followSheet(close);
+  return () => {
+    controller.abort();
+    leaveHistory();
+  };
 }

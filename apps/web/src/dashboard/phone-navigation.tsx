@@ -7,6 +7,7 @@ import { type RefObject, useLayoutEffect } from 'react';
 import { Link, useLocation, useNavigate, useNavigationType } from 'react-router';
 
 import { isPhone } from '../components/sheet/phone.js';
+import { historyPosition } from '../components/sheet/sheet-history.js';
 
 export type DashboardSection = 'artifacts' | 'access' | 'trash' | 'settings';
 
@@ -62,24 +63,14 @@ export function PhoneTabBar({
   );
 }
 
-/** The path at each step of this tab's history, by the index that the router stores there. */
+/** The path at each position of this tab's history. */
 const visitedPaths = new Map<number, string>();
-
-function historyIndex(): number {
-  const state: unknown = window.history.state;
-  return typeof state === 'object' &&
-    state !== null &&
-    'idx' in state &&
-    typeof state.idx === 'number'
-    ? state.idx
-    : 0;
-}
 
 /** Counts the steps back to the last visit of a page, or 0 when the history does not hold one. */
 function stepsBackTo(path: string): number {
-  const current = historyIndex();
-  for (let index = current - 1; index >= 0; index -= 1) {
-    if (visitedPaths.get(index) === path) return current - index;
+  const current = historyPosition();
+  for (let position = current - 1; position >= 0; position -= 1) {
+    if (visitedPaths.get(position) === path) return current - position;
   }
   return 0;
 }
@@ -87,6 +78,7 @@ function stepsBackTo(path: string): number {
 /** Goes back like the system gesture, so the list keeps its page, search and position. */
 export function PhoneBackLink({ label, to }: { readonly label: string; readonly to: string }) {
   const navigate = useNavigate();
+  const { pathname } = useLocation();
   return (
     <Link
       aria-label={`Back to ${label}`}
@@ -96,6 +88,10 @@ export function PhoneBackLink({ label, to }: { readonly label: string; readonly 
         if (steps === 0) return;
         event.preventDefault();
         void navigate(-steps);
+        // A link used inside an embedded page adds steps of its own, which keep this page open.
+        window.setTimeout(() => {
+          if (window.location.pathname === pathname) void navigate(to);
+        }, 300);
       }}
       to={to}
     >
@@ -111,7 +107,7 @@ export function useRestoredScroll(scroller: RefObject<HTMLElement | null>): void
   const { key, pathname } = useLocation();
   // Without dependencies: one page can hold several steps of the history.
   useLayoutEffect(() => {
-    visitedPaths.set(historyIndex(), pathname);
+    visitedPaths.set(historyPosition(), pathname);
   });
   const navigationType = useNavigationType();
   useLayoutEffect(() => {

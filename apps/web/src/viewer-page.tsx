@@ -35,6 +35,7 @@ import {
   ViewerUpdateNotification,
 } from './components/viewer-shell.js';
 import { isPhone } from './components/sheet/phone.js';
+import { replaceAddress } from './components/sheet/sheet-history.js';
 import { ViewerSidebarSplit } from './components/viewer-sidebar-split.js';
 import {
   type FileShareResolution,
@@ -490,9 +491,7 @@ function RevisionViewerPage({ payload }: { payload: PublicSharePayload }) {
     setFocusedLine(undefined);
     review.selectThread(threadId);
     if (typeof window !== 'undefined') {
-      window.history.replaceState(
-        window.history.state,
-        '',
+      replaceAddress(
         updateViewerThreadUrl(
           `${window.location.pathname}${window.location.search}${window.location.hash}`,
           threadId,
