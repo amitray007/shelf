@@ -19,6 +19,6 @@
   "dependencies": {
     "@shelf/core": "workspace:*",
     "fastify": "5.12.6",
-    "parse5": "8.0.1"
+    "parse5": "8.1.1"
   }
 }
