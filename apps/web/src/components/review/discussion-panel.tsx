@@ -6,6 +6,8 @@ import { CaretRightIcon } from '@phosphor-icons/react/CaretRight';
 import { DotsThreeIcon } from '@phosphor-icons/react/DotsThree';
 import type { CommentAnchor, CommentThread } from '@shelf/contracts';
 import { useDeferredValue, useEffect, useMemo, useRef, useState } from 'react';
+import { UNSAVED_TEXT_ATTRIBUTE } from '../../unsaved-text.js';
+import { isPhone } from '../sheet/phone.js';
 import {
   ReviewAvatar,
   ReviewAvatarImage,
@@ -75,22 +77,32 @@ export interface DiscussionPanelProps {
   readonly sidebarControlsId?: string | undefined;
 }
 
+interface ReviewDraft {
+  readonly body: string;
+  readonly onChange: (body: string) => void;
+}
+
 export function ReviewComposer({
   autoFocus = false,
   disabled = false,
   docked = false,
+  draft,
   moderator = false,
   onSubmit,
   placeholder = 'Add a note…',
 }: {
   readonly autoFocus?: boolean;
+  /** A draft the parent keeps, so the text stays with its file or thread. */
+  readonly draft?: ReviewDraft | undefined;
   readonly disabled?: boolean;
   readonly docked?: boolean;
   readonly moderator?: boolean;
   readonly onSubmit: (body: string) => Promise<void>;
   readonly placeholder?: string;
 }) {
-  const [body, setBody] = useState('');
+  const [ownBody, setOwnBody] = useState('');
+  const body = draft?.body ?? ownBody;
+  const setBody = draft?.onChange ?? setOwnBody;
   const [nameDialog, setNameDialog] = useState(false);
   const [pending, setPending] = useState(false);
   const [error, setError] = useState<string>();
@@ -163,6 +175,7 @@ export function ReviewComposer({
                 void submit();
               }
             }}
+            enterKeyHint="enter"
             placeholder={placeholder}
             ref={textareaRef}
             rows={docked ? 1 : 3}
@@ -247,6 +260,11 @@ export function DiscussionPanel({
   const [editingPostId, setEditingPostId] = useState<string>();
   const [deleteConfirmPostId, setDeleteConfirmPostId] = useState<string>();
   const [collapsedGroups, setCollapsedGroups] = useState<ReadonlySet<string>>(() => new Set());
+  const [drafts, setDrafts] = useState<ReadonlyMap<string, string>>(() => new Map());
+  const draftFor = (key: string): ReviewDraft => ({
+    body: drafts.get(key) ?? '',
+    onChange: (body) => setDrafts((current) => new Map(current).set(key, body)),
+  });
   const replyRef = useRef<HTMLTextAreaElement>(null);
   const searchRef = useRef<HTMLInputElement>(null);
   const activeThread = useMemo(
@@ -593,9 +611,11 @@ export function DiscussionPanel({
               <div className="review-thread-actions review-chat-footer">
                 {activeThread.permissions.canReply ? (
                   <ReviewComposer
-                    autoFocus
+                    autoFocus={!isPhone()}
                     disabled={saving}
                     docked
+                    draft={draftFor(`thread:${activeThread.threadId}`)}
+                    key={activeThread.threadId}
                     moderator={moderator}
                     onSubmit={(body) => onReply(activeThread.threadId, body)}
                     placeholder="Reply to this discussion…"
@@ -645,9 +665,10 @@ export function DiscussionPanel({
                   </p>
                 ) : null}
                 <ReviewComposer
-                  autoFocus
+                  autoFocus={!isPhone()}
                   disabled={saving}
                   docked
+                  draft={draftFor(`file:${newAnchor.path ?? ''}`)}
                   moderator={moderator}
                   onSubmit={(body) => onCreateThread(newAnchor, body)}
                   placeholder="Start a discussion…"
@@ -663,6 +684,9 @@ export function DiscussionPanel({
     <aside
       aria-label="Discussion"
       className={panelClassName}
+      {...([...drafts.values()].some((draft) => draft.trim() !== '')
+        ? { [UNSAVED_TEXT_ATTRIBUTE]: '' }
+        : {})}
       {...(collapsible ? {} : { id: sidebarControlsId })}
     >
       {collapsible ? (

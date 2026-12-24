@@ -124,9 +124,11 @@
   text-overflow: ellipsis;
 }
 
-.workbook-preview-tab:hover:not(:disabled),
-.workbook-preview-tab-arrow:hover:not(:disabled) {
-  color: var(--text);
+@media (hover: hover) and (pointer: fine) {
+  .workbook-preview-tab:hover:not(:disabled),
+  .workbook-preview-tab-arrow:hover:not(:disabled) {
+    color: var(--text);
+  }
 }
 
 .workbook-preview-tab[aria-selected='true'] {
@@ -251,10 +253,12 @@
   color: var(--text);
 }
 
-.workbook-grid-cell:hover {
-  z-index: 2;
-  outline: 1px solid var(--accent);
-  outline-offset: -1px;
+@media (hover: hover) and (pointer: fine) {
+  .workbook-grid-cell:hover {
+    z-index: 2;
+    outline: 1px solid var(--accent);
+    outline-offset: -1px;
+  }
 }
 
 @keyframes workbook-preview-spin {
@@ -279,5 +283,36 @@
 
   .workbook-preview-title {
     max-width: 100%;
+  }
+}
+
+@media (max-width: 680px) {
+  .workbook-preview-tab,
+  .workbook-preview-tab-arrow {
+    min-height: var(--touch);
+  }
+
+  .workbook-preview-tab {
+    min-width: var(--touch);
+    flex: 0 0 auto;
+  }
+
+  .workbook-preview-tab-arrow {
+    width: var(--touch);
+    flex-basis: var(--touch);
+  }
+
+  .workbook-preview-tab:active:not(:disabled),
+  .workbook-preview-tab-arrow:active:not(:disabled),
+  .workbook-preview-retry:active {
+    background: var(--elevated);
+  }
+
+  .workbook-preview-retry {
+    min-height: var(--touch);
+  }
+
+  .workbook-grid-viewport {
+    padding-bottom: calc(64px + max(16px, env(safe-area-inset-bottom)));
   }
 }

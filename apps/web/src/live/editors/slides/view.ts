@@ -33,3 +33,9 @@ export function useSlideView<T extends { id: string }>(viewKey: string, slides: 
 
   return { selected, select: setSelection };
 }
+
+/** The slide step a touch drag asks for: 1 is next, -1 is previous, 0 is not a swipe. */
+export function swipeStep(dx: number, dy: number): -1 | 0 | 1 {
+  if (Math.abs(dx) < 48 || Math.abs(dx) < Math.abs(dy) * 1.5) return 0;
+  return dx < 0 ? 1 : -1;
+}

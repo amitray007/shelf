@@ -283,21 +283,14 @@ test('a failed initial folder request exposes Retry without opening the sidebar'
 
 async function selectImage(page: Page, name: string) {
   await expect(page.getByRole('region', { name: 'Folder browser' })).toBeVisible();
-  await openArtifactDetails(page);
+  // A phone shows one sheet at a time, and choosing a file closes the Files sheet.
+  const phone = (page.viewportSize()?.width ?? 1440) <= 680;
+  if (!phone) await openArtifactDetails(page);
   const toggle = page.getByRole('button', { name: 'Open files sidebar', exact: true });
   if (await toggle.isVisible()) await toggle.click();
-  // Opening Files closes Details automatically on narrow screens.
-  if (await page.getByRole('button', { name: 'Close artifact details', exact: true }).isVisible()) {
-    await closeArtifactDetails(page);
-  }
+  if (!phone) await closeArtifactDetails(page);
   await page.getByRole('treeitem', { name, exact: true }).click();
-  if ((page.viewportSize()?.width ?? 1440) <= 640) {
-    const collapse = page.getByRole('button', {
-      name: 'Close files sidebar',
-      exact: true,
-    });
-    if (await collapse.isVisible()) await collapse.click();
-  }
+  if (phone) await expect(page.getByRole('treeitem', { name, exact: true })).toBeHidden();
   const image = page.getByRole('img', { name, exact: true });
   await expect(image).toBeVisible();
   await expect
@@ -393,14 +386,16 @@ test('a slow folder page does not block opening or selecting the first files', a
     await selectImage(page, 'portrait.png');
     release();
     await openArtifactDetails(page);
+    await closeArtifactDetails(page);
     const expand = page.getByRole('button', { name: 'Open files sidebar', exact: true });
     if (await expand.isVisible()) await expand.click();
-    await closeArtifactDetails(page);
     await expect(page.getByRole('treeitem', { name: 'landscape.png', exact: true })).toBeVisible();
     await expect(page.getByRole('img', { name: 'portrait.png', exact: true })).toHaveAttribute(
       'src',
       /^blob:/,
     );
+    const close = page.getByRole('button', { name: 'Close files sidebar', exact: true });
+    if ((page.viewportSize()?.width ?? 1440) <= 680) await close.click();
     await selectImage(page, 'landscape.png');
     delayed = new Promise<void>((resolve) => {
       release = resolve;

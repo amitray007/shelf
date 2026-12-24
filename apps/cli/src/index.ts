@@ -630,7 +630,7 @@ Example:
     .requiredOption('--artifact <artifact-id>', 'soft-deleted artifact to recover')
     .option(
       '--idempotency-key <key>',
-      'stable key that makes retries safe (1-128 characters); a fresh key is generated when omitted',
+      'stable key that makes retries safe (1-128 characters); derived from the operation journal when omitted',
     )
     .option('--allow-insecure-loopback', 'allow HTTP only for loopback development')
     .addHelpText(
@@ -640,15 +640,17 @@ Recovery only succeeds while the artifact is inside its recovery window. Shares 
 delete are not restored.
 
 Idempotency:
-  --idempotency-key is optional. Omitted, the CLI generates a fresh key per invocation. Pass your
-  own stable key and reuse it verbatim to make retries of the SAME recovery safe.
+  --idempotency-key is optional. When you omit it, the CLI saves a key until the recovery finishes,
+  so running the identical command after exit 6 repeats the SAME recovery.
 
 Example:
   shelf artifacts recover --profile default --artifact art_<id>
 `,
     )
     .action(async (options: RecoverArtifactCommandOptions) => {
-      result = await executeRecoverArtifact(options, runtime);
+      const execution = await executeRecoverArtifact(options, runtime);
+      result = execution.output;
+      finalizeResult = execution.finalize;
     });
 
   const artifactRetention = artifacts
@@ -718,10 +720,15 @@ Examples:
     .option('--profile <name>', 'use one configured profile instead of --url')
     .option('--url <url>', 'installation origin to write to; conflicts with --profile')
     .requiredOption('--artifact <artifact-id>', 'trashed artifact to recover')
-    .option('--idempotency-key <key>', 'stable retry key (1-128 characters)')
+    .option(
+      '--idempotency-key <key>',
+      'stable retry key (1-128 characters); derived from the operation journal when omitted',
+    )
     .option('--allow-insecure-loopback', 'allow HTTP only for loopback development')
     .action(async (options: RecoverArtifactCommandOptions) => {
-      result = await executeRecoverArtifact(options, runtime);
+      const execution = await executeRecoverArtifact(options, runtime);
+      result = execution.output;
+      finalizeResult = execution.finalize;
     });
   trash
     .command('delete')
@@ -948,6 +955,10 @@ Example:
     .requiredOption('--thread <thread-id>', 'comment thread to act on')
     .requiredOption('--body <text>', 'reply body text (1-20000 characters)')
     .option('--display-name <name>', 'moderator display name shown on the reply (1-128 characters)')
+    .option(
+      '--idempotency-key <key>',
+      'stable key that makes retries safe (1-128 characters); derived from the operation journal when omitted',
+    )
     .option('--allow-insecure-loopback', 'allow HTTP only for loopback development')
     .addHelpText(
       'after',
@@ -955,13 +966,19 @@ Example:
 The reply is posted as the authenticated moderator and returned as one structured post. Bodies
 are limited to 20000 characters. Add --display-name to override the recorded moderator name.
 
+After exit 6, run the identical command again: the CLI reuses the saved key, so a Shelf server
+that supports comment keys does not post twice. After a success, the same command posts a new
+comment.
+
 Example:
   shelf comments reply --url https://shelf.example --workspace <id> --artifact art_<id> --thread <thread-id> --body "Reviewed and fixed."
   shelf comments reply --profile default --artifact art_<id> --thread <thread-id> --body "Fixed." --display-name "Release bot"
 `,
     )
     .action(async (options: ReplyCommentCommandOptions) => {
-      result = await executeReplyComment(options, runtime);
+      const execution = await executeReplyComment(options, runtime);
+      result = execution.output;
+      finalizeResult = execution.finalize;
     });
 
   comments
@@ -980,16 +997,26 @@ Example:
     .option('--quoted-text <text>', 'quoted source text for anchor relocation')
     .option('--content-hash <hash>', 'content hash observed when the anchor was created')
     .option('--display-name <name>', 'actor display name shown on the comment')
+    .option(
+      '--idempotency-key <key>',
+      'stable key that makes retries safe (1-128 characters); derived from the operation journal when omitted',
+    )
     .option('--allow-insecure-loopback', 'allow HTTP only for loopback development')
     .addHelpText(
       'after',
       `
 The selected share must have comments enabled and target the supplied revision. Omit line flags
 for a whole-file comment; supply both line flags for a range comment.
+
+After exit 6, run the identical command again: the CLI reuses the saved key, so a Shelf server
+that supports comment keys does not post twice. After a success, the same command posts a new
+comment.
 `,
     )
     .action(async (options: CreateCommentCommandOptions) => {
-      result = await executeCreateComment(options, runtime);
+      const execution = await executeCreateComment(options, runtime);
+      result = execution.output;
+      finalizeResult = execution.finalize;
     });
 
   comments

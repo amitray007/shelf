@@ -1,7 +1,9 @@
 import { Button } from '@cloudflare/kumo/components/button';
 import { Input } from '@cloudflare/kumo/components/input';
 import { dataTileProblem, type DataTile } from '@shelf/core/live/data';
-import { type FormEvent, useState } from 'react';
+import { type FormEvent, useEffect, useRef, useState } from 'react';
+
+import { isPhone } from '../../../components/sheet/phone.js';
 
 import type { SlotState } from './slot-data.js';
 
@@ -34,12 +36,14 @@ function settings(tile: DataTile): unknown {
 }
 
 export function TileForm({
+  editable,
   tile,
   slot,
   onSlot,
   onClose,
   onSave,
 }: {
+  editable: boolean;
   tile: DataTile | undefined;
   slot: SlotState | undefined;
   onSlot(name: string): void;
@@ -53,8 +57,17 @@ export function TileForm({
     JSON.stringify(tile ? settings(tile) : examples.chart, null, 2),
   );
   const [error, setError] = useState<string>();
+  const form = useRef<HTMLFormElement>(null);
+  // The form sits above the tiles, so editing a lower tile would open it off a phone screen.
+  useEffect(() => {
+    if (isPhone()) form.current?.scrollIntoView({ block: 'start' });
+  }, []);
   function submit(event: FormEvent<HTMLFormElement>) {
     event.preventDefault();
+    if (!editable) {
+      setError('Reconnect to save this tile.');
+      return;
+    }
     if (slot?.state !== 'ready') {
       setError('Enter a declared slot name and wait for it to load.');
       return;
@@ -84,7 +97,7 @@ export function TileForm({
     onSave(next as DataTile);
   }
   return (
-    <form className="data-tile-form" onSubmit={submit}>
+    <form className="data-tile-form" onSubmit={submit} ref={form}>
       <label>
         Tile title
         <Input onChange={(event) => setTitle(event.target.value)} required value={title} />

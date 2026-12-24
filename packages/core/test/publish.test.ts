@@ -93,7 +93,12 @@ class TestContentStore implements ContentStore {
 class TestRevisionRepository implements RevisionRepository {
   readonly artifacts = new Map<
     string,
-    { artifactId: string; installationId: string; workspaceId: string }
+    {
+      artifactId: string;
+      installationId: string;
+      workspaceId: string;
+      kind?: 'file' | 'folder' | 'live';
+    }
   >();
   readonly revisions = new Map<string, StoredPublish>();
   readonly records = new Map<string, { fingerprint: string; result: StoredPublish }>();
@@ -231,6 +236,32 @@ describe('publish service', () => {
     expect(contentStore.sealed.size).toBe(0);
     expect(revisionRepository.revisions.size).toBe(0);
   });
+
+  it.each(['folder', 'live'] as const)(
+    'rejects a %s revision target before staging content',
+    async (kind) => {
+      const contentStore = new TestContentStore();
+      const revisionRepository = new TestRevisionRepository();
+      const artifactId = 'art_AAAAAAAAAAAAAAAAAAAAAA';
+      const { installationId, workspaceId } = request();
+      revisionRepository.artifacts.set(artifactId, {
+        artifactId,
+        installationId,
+        workspaceId,
+        kind,
+      });
+
+      await expect(
+        service(contentStore, revisionRepository)(request('version two', { artifactId })),
+      ).rejects.toMatchObject({
+        code: 'INVALID_REQUEST',
+        retryable: false,
+        details: [{ field: 'artifactId', reason: 'must identify a file artifact' }],
+      });
+      expect(contentStore.staged.size).toBe(0);
+      expect(contentStore.sealed.size).toBe(0);
+    },
+  );
 
   it('commits once, replays an identical scoped request, and conflicts on changed input', async () => {
     const contentStore = new TestContentStore();

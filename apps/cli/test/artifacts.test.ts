@@ -852,31 +852,34 @@ describe('shelf artifacts', () => {
     });
   });
 
-  it('generates one recovery idempotency key when none is supplied', async () => {
-    const fetch = vi.fn(async () => Response.json(recoveryResult));
+  it('reuses the generated recovery key after a lost reply, with a new key after success', async () => {
+    const dataDirectory = await mkdtemp(join(tmpdir(), 'shelf-recover-'));
+    roots.push(dataDirectory);
+    const keys: (string | null)[] = [];
+    const fetch = vi.fn<typeof globalThis.fetch>(async (_url, request) => {
+      keys.push(new Headers(request?.headers).get('idempotency-key'));
+      if (keys.length === 1) throw new Error('reply lost');
+      return Response.json(recoveryResult);
+    });
+    const recover = (group: string) =>
+      runCli(
+        ['node', 'shelf', group, 'recover', '--url', 'https://shelf.example'].concat(
+          '--artifact',
+          artifact.artifactId,
+        ),
+        {
+          env: { SHELF_TOKEN: 'secret-token', SHELF_DATA_DIR: dataDirectory },
+          stdout() {},
+          stderr() {},
+          fetch,
+        },
+      );
 
-    const exitCode = await runCli(
-      [
-        'node',
-        'shelf',
-        'artifacts',
-        'recover',
-        '--url',
-        'https://shelf.example',
-        '--artifact',
-        artifact.artifactId,
-      ],
-      {
-        env: { SHELF_TOKEN: 'secret-token' },
-        stdout() {},
-        stderr() {},
-        fetch,
-      },
-    );
-
-    expect(exitCode).toBe(0);
-    expect(new Headers(fetch.mock.calls[0]?.[1]?.headers).get('idempotency-key')).toMatch(
-      /^artifact-recover-[0-9a-f-]{36}$/u,
-    );
+    expect(await recover('artifacts')).toBe(6);
+    expect(await recover('trash')).toBe(0);
+    expect(await recover('artifacts')).toBe(0);
+    expect(keys[0]).toMatch(/^artifact-recover-[0-9a-f-]{36}$/u);
+    expect(keys[1]).toBe(keys[0]);
+    expect(keys[2]).not.toBe(keys[0]);
   });
 });

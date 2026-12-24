@@ -1,7 +1,9 @@
 import { Button, LinkButton } from '@cloudflare/kumo/components/button';
 import { ClipboardText } from '@cloudflare/kumo/components/clipboard-text';
+import { DropdownMenu } from '@cloudflare/kumo/components/dropdown';
 import { Input } from '@cloudflare/kumo/components/input';
 import { Tabs } from '@cloudflare/kumo/components/tabs';
+import { DotsThreeIcon } from '@phosphor-icons/react/DotsThree';
 import { EyeIcon } from '@phosphor-icons/react/Eye';
 import { GitForkIcon } from '@phosphor-icons/react/GitFork';
 import { PencilSimpleIcon } from '@phosphor-icons/react/PencilSimple';
@@ -25,6 +27,7 @@ import { readModeratorDisplayName } from '../components/review/moderator-identit
 import { markReviewThreadRead } from '../components/review/persistence.js';
 import { applyCommentPostTransition } from '../components/review/thread-state.js';
 import { ordinal, revisionSourceName } from '../components/revision-label.js';
+import { isPhone, usePhone } from '../components/sheet/phone.js';
 import {
   type ArtifactCommentPostMutation,
   createArtifactCommentReply,
@@ -358,12 +361,12 @@ export function ArtifactPage() {
   const { artifact, history } = payload;
   const viewedRevision = payload.revision;
   const navigate = useNavigate();
+  const phone = usePhone();
   const [searchParams, setSearchParams] = useSearchParams();
   const [renameOpen, setRenameOpen] = useState(false);
   const [shareOpen, setShareOpen] = useState(false);
   const [deleteOpen, setDeleteOpen] = useState(false);
   const [inspectorOpen, setInspectorOpen] = useState(true);
-  const [folderSidebarOpen, setFolderSidebarOpen] = useState(false);
   const [restoreRevision, setRestoreRevision] = useState<ArtifactRevision | null>(null);
   const [commentThreads, setCommentThreads] = useState<readonly CommentThread[]>(payload.comments);
   const [commentNextCursor, setCommentNextCursor] = useState<string | null>(
@@ -380,6 +383,8 @@ export function ArtifactPage() {
   const activePanel = inspectorPanel(searchParams.get('panel'));
   const historyOrder = searchParams.get('historyOrder') === 'oldest' ? 'oldest' : 'newest';
   const discussionOpen = searchParams.get('discussion') === '1';
+  // A discussion link opens its sheet on a phone. Wider windows start with the sidebar closed.
+  const [folderSidebarOpen, setFolderSidebarOpen] = useState(() => discussionOpen && isPhone());
   const activeThreadId = searchParams.get('thread') ?? undefined;
   useEffect(() => {
     if (!discussionOpen || activeThreadId === undefined) return;
@@ -454,9 +459,10 @@ export function ArtifactPage() {
       next.set('thread', threadId);
       // Folder discussions live in the sidebar's discussion mode; drop back to
       // the tree so the anchored file and its source are visible.
-      if (viewedRevision.kind === 'folder') next.delete('discussion');
+      if (viewedRevision.kind === 'folder' || isPhone()) next.delete('discussion');
       else next.set('discussion', '1');
       setSearchParams(next, { defaultShouldRevalidate: false, replace: true });
+      if (isPhone()) setFolderSidebarOpen(false);
       setFocusedLine(line);
       setFocusRequestId((current) => current + 1);
     },
@@ -605,17 +611,19 @@ export function ArtifactPage() {
         <div className="artifact-heading-copy">
           <div className="artifact-title-row">
             <h1 title={artifactTitle}>{artifactTitle}</h1>
-            <Button
-              aria-label="Rename artifact"
-              className="artifact-rename-action"
-              icon={PencilSimpleIcon}
-              onClick={() => setRenameOpen(true)}
-              shape="square"
-              size="sm"
-              title="Rename artifact"
-              type="button"
-              variant="ghost"
-            />
+            {phone ? null : (
+              <Button
+                aria-label="Rename artifact"
+                className="artifact-rename-action"
+                icon={PencilSimpleIcon}
+                onClick={() => setRenameOpen(true)}
+                shape="square"
+                size="sm"
+                title="Rename artifact"
+                type="button"
+                variant="ghost"
+              />
+            )}
           </div>
           {artifactDescription === undefined || artifactDescription.length === 0 ? null : (
             <p className="artifact-description" title={artifactDescription}>
@@ -654,16 +662,44 @@ export function ArtifactPage() {
           >
             Share
           </Button>
-          <Button
-            className="artifact-delete-action"
-            icon={TrashIcon}
-            onClick={() => setDeleteOpen(true)}
-            size="sm"
-            type="button"
-            variant="secondary"
-          >
-            Delete
-          </Button>
+          {phone ? (
+            <DropdownMenu>
+              <DropdownMenu.Trigger
+                render={
+                  <Button
+                    aria-label={`More actions for ${artifactTitle}`}
+                    className="artifact-more-action"
+                    icon={DotsThreeIcon}
+                    shape="square"
+                    variant="secondary"
+                  />
+                }
+              />
+              <DropdownMenu.Content align="end">
+                <DropdownMenu.Item icon={PencilSimpleIcon} onClick={() => setRenameOpen(true)}>
+                  Rename artifact
+                </DropdownMenu.Item>
+                <DropdownMenu.Item
+                  icon={TrashIcon}
+                  onClick={() => setDeleteOpen(true)}
+                  variant="danger"
+                >
+                  Delete artifact
+                </DropdownMenu.Item>
+              </DropdownMenu.Content>
+            </DropdownMenu>
+          ) : (
+            <Button
+              className="artifact-delete-action"
+              icon={TrashIcon}
+              onClick={() => setDeleteOpen(true)}
+              size="sm"
+              type="button"
+              variant="secondary"
+            >
+              Delete
+            </Button>
+          )}
         </div>
       </header>
 

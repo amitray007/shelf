@@ -91,11 +91,15 @@ function idempotencyKey(value: string): string {
 }
 
 function expiry(value: string): string {
-  const timestamp = Date.parse(value);
-  if (!Number.isFinite(timestamp) || new Date(timestamp).toISOString() !== value) {
+  const timestamp = /^\d{4}-\d{2}-\d{2}T\d{2}:\d{2}:\d{2}(?:\.\d+)?Z$/u.test(value)
+    ? Date.parse(value)
+    : Number.NaN;
+  const instant = Number.isFinite(timestamp) ? new Date(timestamp).toISOString() : '';
+  // Date.parse can roll an impossible date such as February 30 into the next month.
+  if (instant.slice(0, 19) !== value.slice(0, 19)) {
     throw usageFailure('The share expiry is invalid.');
   }
-  return value;
+  return instant;
 }
 
 function sessionLimit(value: string | undefined): number | undefined {

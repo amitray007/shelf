@@ -4,6 +4,7 @@ import { TableKit } from '@tiptap/extension-table';
 import { UniqueID } from '@tiptap/extension-unique-id';
 import { StarterKit } from '@tiptap/starter-kit';
 import { SlotChartNode } from './chart-node.js';
+import { createLiveMarkdown, fitDocSchema } from './markdown.js';
 
 export const liveDocField = 'default';
 
@@ -42,6 +43,16 @@ export function liveDocSchema() {
   return getSchema(liveDocExtensions());
 }
 
-export { MarkdownManager } from '@tiptap/markdown';
+let markdown: ReturnType<typeof createLiveMarkdown> | undefined;
+
+export function liveMarkdown() {
+  return (markdown ??= createLiveMarkdown(liveDocExtensions()));
+}
+
+export function parseLiveMarkdown(content: string): JSONContent[] {
+  return (liveMarkdown().parse(content).content ?? []).flatMap(fitDocSchema);
+}
+
+export { trimEndOf } from './markdown.js';
 export { generateUniqueIds } from '@tiptap/extension-unique-id';
 export { Image as LiveImage } from '@tiptap/extension-image';

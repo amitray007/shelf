@@ -53,7 +53,11 @@ async function configuredProfile(): Promise<string> {
 }
 
 function profileEnv(configDirectory: string) {
-  return { SHELF_CONFIG_DIR: configDirectory, SHELF_PROFILE_TOKEN: 'profile-secret' };
+  return {
+    SHELF_CONFIG_DIR: configDirectory,
+    SHELF_DATA_DIR: join(configDirectory, 'data'),
+    SHELF_PROFILE_TOKEN: 'profile-secret',
+  };
 }
 
 const artifactPage = { apiVersion: 'v1', items: [], nextCursor: null };

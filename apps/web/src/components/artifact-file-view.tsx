@@ -33,6 +33,7 @@ import {
   LazyMarkdownView as MarkdownView,
 } from './lazy-views.js';
 import type { HtmlPreviewTheme } from './renderer-frame.js';
+import { SourceExcerptNotice, sourceExcerpt } from './source-excerpt.js';
 import { useViewerControls, ViewerToolbarContent } from './viewer-controls.js';
 
 type HtmlRenderer = Extract<PassiveRenderer, { kind: 'html' }>;
@@ -129,6 +130,30 @@ export function ArtifactFileView({
     [bytes, sourceEligible],
   );
 
+  const download = capabilities?.download;
+  const toolbar = {
+    download:
+      download === undefined ? undefined : (
+        <Button
+          aria-label="Download"
+          icon={DownloadSimpleIcon}
+          onClick={download}
+          size="sm"
+          title={`Download ${file.name}`}
+          type="button"
+          variant={controls ? 'secondary' : 'primary'}
+        >
+          <span className="file-view-download-label">Download</span>
+        </Button>
+      ),
+    formatLabel: formatFileType(file.name, file.mediaType),
+  };
+
+  const markdown = useMemo(
+    () => (renderer.kind === 'markdown' && source !== null ? sourceExcerpt(source) : null),
+    [renderer.kind, source],
+  );
+
   let preview: ReactNode | undefined;
   let htmlPreview: ((theme: HtmlPreviewTheme) => ReactNode) | undefined;
   if (content.status === 'loading') {
@@ -141,7 +166,7 @@ export function ArtifactFileView({
     preview = (
       <FileImage alt={file.name} bytes={bytes} mediaType={file.mediaType} previewUrl={previewUrl} />
     );
-  } else if (renderer.kind === 'markdown' && source !== null) {
+  } else if (markdown !== null) {
     preview = (
       <section
         aria-label="Artifact document preview"
@@ -149,7 +174,8 @@ export function ArtifactFileView({
         // oxlint-disable-next-line jsx-a11y/no-noninteractive-tabindex -- Keyboard users need to focus and scroll this preview region.
         tabIndex={0}
       >
-        <MarkdownView source={source} />
+        <SourceExcerptNotice download={toolbar.download} excerpt={markdown} />
+        <MarkdownView source={markdown.text} />
       </section>
     );
   } else if (renderer.kind === 'json' && source !== null) {
@@ -195,7 +221,14 @@ export function ArtifactFileView({
       />
     );
   } else if (renderer.kind === 'text' && source !== null) {
-    preview = <CodeView fileName={file.name} label="Artifact source preview" source={source} />;
+    preview = (
+      <CodeView
+        download={toolbar.download}
+        fileName={file.name}
+        label="Artifact source preview"
+        source={source}
+      />
+    );
   } else if (renderer.kind === 'pdf' && previewUrl !== undefined) {
     preview = (
       <div className="artifact-surface artifact-pdf">
@@ -221,25 +254,6 @@ export function ArtifactFileView({
       </div>
     );
   }
-
-  const download = capabilities?.download;
-  const toolbar = {
-    download:
-      download === undefined ? undefined : (
-        <Button
-          aria-label="Download"
-          icon={DownloadSimpleIcon}
-          onClick={download}
-          size="sm"
-          title={`Download ${file.name}`}
-          type="button"
-          variant={controls ? 'secondary' : 'primary'}
-        >
-          <span className="file-view-download-label">Download</span>
-        </Button>
-      ),
-    formatLabel: formatFileType(file.name, file.mediaType),
-  };
 
   return (
     <>

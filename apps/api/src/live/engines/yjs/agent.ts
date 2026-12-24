@@ -5,6 +5,7 @@ import type { YjsAgentStep } from '@shelf/core/live/yjs';
 import { WebSocket } from 'ws';
 import * as Y from 'yjs';
 
+import { agentPeerHeaders } from '../agent-peer.js';
 import { agentBatchSize, waitForAgentCursor } from '../agent-pacing.js';
 import { withDeadline, YjsCommitTimeoutError } from './journal.js';
 import { AuthFirstYjsProvider } from './provider.js';
@@ -64,7 +65,7 @@ function loopbackWebsocket(input: YjsAgentSessionInput): HocuspocusProviderWebso
     maxAttempts: 1,
     WebSocketPolyfill: class extends WebSocket {
       constructor(address: string) {
-        super(address, { origin: input.origin });
+        super(address, { origin: input.origin, headers: agentPeerHeaders });
       }
     },
   });

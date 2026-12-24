@@ -4,6 +4,7 @@ import type { CommentAnchor, CommentThread, FolderEntry } from '@shelf/contracts
 import { type ReactNode, useCallback, useEffect, useMemo, useRef, useState } from 'react';
 
 import type { ViewerAuthority } from '../api.js';
+import { folderDefaultPath } from '../folder-landing.js';
 import {
   MAX_IMAGE_PREVIEW_BYTES,
   requiresClientBytes,
@@ -20,6 +21,7 @@ import { DiscussionPanel } from './review/discussion-panel.js';
 import { ReviewSidebarToolbar } from './review/sidebar-toolbar.js';
 import type { ReviewSidebarMode, ReviewThreadFilter } from './review/types.js';
 import { useViewerControls, ViewerSidebarLauncher } from './viewer-controls.js';
+import { isPhone } from './sheet/phone.js';
 import { ViewerSidebarSplit } from './viewer-sidebar-split.js';
 
 export interface FolderBrowserReview {
@@ -31,6 +33,9 @@ export interface FolderBrowserReview {
   readonly focusLine?: number | undefined;
   readonly focusRequestId?: number | undefined;
   readonly loading?: boolean | undefined;
+  readonly loadingOlder?: boolean | undefined;
+  readonly nextCursor?: string | null | undefined;
+  readonly onLoadOlder?: (() => Promise<void>) | undefined;
   readonly saving?: boolean | undefined;
   readonly error?: string | undefined;
   readonly mode: ReviewSidebarMode;
@@ -60,6 +65,8 @@ interface FolderBrowserProps {
   readonly loadFile: (path: string, signal: AbortSignal) => Promise<ArrayBuffer>;
   readonly loadPreviewUrl?: ((path: string) => string) | undefined;
   readonly downloadFile?: ((path: string) => void) | undefined;
+  /** Called when a file may not have loaded, including previews that fail without saying so. */
+  readonly onLoadFailed?: (() => void) | undefined;
   readonly rendererOrigin?: string | undefined;
   readonly resolution?: FolderShareResolution | undefined;
   readonly review?: FolderBrowserReview | undefined;
@@ -143,6 +150,7 @@ export function FolderBrowser({
   loadFile,
   loadPreviewUrl,
   downloadFile,
+  onLoadFailed,
   navigation,
   rendererOrigin,
   resolution,
@@ -168,10 +176,10 @@ export function FolderBrowser({
       paths: nextPaths,
     };
   }, [entries]);
-  const landingPath = ['index.html', 'index.htm', 'README.md', 'readme.md'].find((path) =>
-    filePaths.has(path),
-  );
-  const defaultPath = controls === undefined ? firstFile?.path : (landingPath ?? firstFile?.path);
+  const defaultPath =
+    controls === undefined
+      ? firstFile?.path
+      : folderDefaultPath(filePaths, firstFile?.path, entries.at(-1)?.path, treeComplete);
   const filePathsRef = useRef(filePaths);
   // oxlint-disable-next-line react/refs -- The existing callbacks read current values through this ref without changing their identity.
   filePathsRef.current = filePaths;
@@ -209,6 +217,7 @@ export function FolderBrowser({
   const [discussionSearchOpen, setDiscussionSearchOpen] = useState(false);
   const [threadFilter, setThreadFilter] = useState<ReviewThreadFilter>('all');
   const sidebarOpen = review?.sidebarOpen ?? navigation?.sidebarOpen ?? true;
+  const toggleSidebar = review?.onSidebarToggle ?? navigation?.onSidebarToggle;
   const sidebarControlsId =
     review?.sidebarControlsId ?? navigation?.sidebarControlsId ?? 'folder-browser-sidebar-content';
   const restoredExpandedPaths = useMemo(() => readExpandedTreePaths(paths), [paths]);
@@ -217,6 +226,11 @@ export function FolderBrowser({
   const [linkedFragment, setLinkedFragment] = useState<
     { readonly path: string; readonly fragment: string } | undefined
   >(undefined);
+  const closeSidebarRef = useRef(() => {});
+  // oxlint-disable-next-line react/refs -- The tree model keeps its first selection handler, so the handler reads the current sidebar state here.
+  closeSidebarRef.current = () => {
+    if (sidebarOpen) toggleSidebar?.();
+  };
   const handleSelectionChange = useCallback((selectedPaths: readonly string[]) => {
     const nextFile = Array.from(selectedPaths)
       .toReversed()
@@ -229,6 +243,7 @@ export function FolderBrowser({
       setLinkedFragment(undefined);
     }
     setSelectedPath(nextFile);
+    if (treeMountedRef.current && isPhone()) closeSidebarRef.current();
   }, []);
   // A link inside rendered folder HTML selects its target like a tree click.
   const openLinkedPath = useCallback((path: string, fragment: string) => {
@@ -239,6 +254,7 @@ export function FolderBrowser({
   }, []);
   const { model } = useFileTree({
     density: 'default',
+    ...(isPhone() ? { itemHeight: 44 } : {}),
     fileTreeSearchMode: 'expand-matches',
     icons: { colored: false, set: 'complete' },
     initialExpansion: restoredExpandedPaths === null ? 'open' : 'closed',
@@ -272,6 +288,22 @@ export function FolderBrowser({
     stickyFolders: true,
     onSelectionChange: handleSelectionChange,
   });
+
+  const fileTree = (
+    <FileTree
+      aria-label="Folder contents"
+      className="folder-browser-pierre-tree"
+      model={model}
+      onClick={(event) => {
+        if (selectedPath === undefined || !isPhone()) return;
+        // The open file is already selected, so the tree reports no change for a tap on it.
+        const tapped = event.nativeEvent
+          .composedPath()
+          .some((node) => node instanceof HTMLElement && node.dataset.itemPath === selectedPath);
+        if (tapped) closeSidebarRef.current();
+      }}
+    />
+  );
 
   useEffect(() => {
     treeMountedRef.current = true;
@@ -321,7 +353,6 @@ export function FolderBrowser({
     }
   }, [model, selectedPath]);
 
-  const toggleSidebar = review?.onSidebarToggle ?? navigation?.onSidebarToggle;
   const previousSidebarOpenRef = useRef(sidebarOpen);
 
   useEffect(() => {
@@ -332,7 +363,7 @@ export function FolderBrowser({
       !sidebarOpen ||
       toggleSidebar === undefined ||
       typeof window === 'undefined' ||
-      window.innerWidth > 640
+      !isPhone()
     )
       return;
     const frame = window.requestAnimationFrame(() => {
@@ -343,17 +374,6 @@ export function FolderBrowser({
     });
     return () => window.cancelAnimationFrame(frame);
   }, [sidebarControlsId, sidebarOpen, toggleSidebar]);
-
-  useEffect(() => {
-    if (!sidebarOpen || toggleSidebar === undefined) return;
-    const handleKeyDown = (event: KeyboardEvent) => {
-      if (event.key !== 'Escape' || event.defaultPrevented || window.innerWidth > 640) return;
-      event.preventDefault();
-      toggleSidebar();
-    };
-    window.addEventListener('keydown', handleKeyDown);
-    return () => window.removeEventListener('keydown', handleKeyDown);
-  }, [sidebarOpen, toggleSidebar]);
 
   useEffect(() => {
     let visibleCount = model.getVisibleCount();
@@ -436,6 +456,8 @@ export function FolderBrowser({
         path: selected.path,
         content: { status: 'ready', previewUrl: remote },
       });
+      // The browser loads this URL itself and does not report a refusal.
+      onLoadFailed?.();
       return () => controller.abort();
     }
     if (!requiresClientBytes(renderer) && renderer.kind !== 'image' && !sourceView) {
@@ -457,11 +479,12 @@ export function FolderBrowser({
       () => {
         if (!controller.signal.aborted) {
           setLoadedFile({ path: selected.path, content: { status: 'failed' } });
+          onLoadFailed?.();
         }
       },
     );
     return () => controller.abort();
-  }, [loadFile, loadPreviewUrl, rendererOrigin, selected]);
+  }, [loadFile, loadPreviewUrl, onLoadFailed, rendererOrigin, selected]);
 
   const fileContent: ArtifactFileContent =
     loadedFile.path === selected?.path ? loadedFile.content : { status: 'loading' };
@@ -487,6 +510,7 @@ export function FolderBrowser({
         />
       ) : null}
       <ViewerSidebarSplit
+        onClose={() => closeSidebarRef.current()}
         className={
           review ? 'folder-browser-sidebar-split-review' : 'folder-browser-sidebar-split-tree'
         }
@@ -561,6 +585,7 @@ export function FolderBrowser({
                                       : undefined
                                   }
                                   onOpenPath={openLinkedPath}
+                                  onUnavailable={onLoadFailed}
                                   path={selected.path}
                                   renderer={renderer}
                                   resolution={resolution}
@@ -651,6 +676,11 @@ export function FolderBrowser({
                         activeThreadId={review.activeThreadId}
                         error={review.error}
                         loading={review.loading}
+                        loadingOlder={review.loadingOlder}
+                        nextCursor={review.nextCursor}
+                        {...(review.onLoadOlder === undefined
+                          ? {}
+                          : { onLoadOlder: review.onLoadOlder })}
                         newAnchor={selectedAnchor}
                         onCreateThread={review.onCreateThread}
                         onDeletePost={review.onDeletePost}
@@ -675,27 +705,15 @@ export function FolderBrowser({
                       className="folder-browser-sidebar-pane"
                       hidden={review.mode === 'discussion'}
                     >
-                      <FileTree
-                        aria-label="Folder contents"
-                        className="folder-browser-pierre-tree"
-                        model={model}
-                      />
+                      {fileTree}
                     </div>
                   </>
                 ) : (
-                  <FileTree
-                    aria-label="Folder contents"
-                    className="folder-browser-pierre-tree"
-                    model={model}
-                  />
+                  fileTree
                 )}
               </div>
             ) : (
-              <FileTree
-                aria-label="Folder contents"
-                className="folder-browser-pierre-tree"
-                model={model}
-              />
+              fileTree
             )}
             {treeStatus && sidebarOpen && review?.mode !== 'discussion' ? (
               // oxlint-disable-next-line jsx-a11y/prefer-tag-over-role -- Keep the existing live region and its layout without native output element behavior.

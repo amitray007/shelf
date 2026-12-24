@@ -16,6 +16,9 @@ import {
 } from 'react';
 import { createPortal } from 'react-dom';
 import { formatBytes } from './format.js';
+import { isPhone, usePhone } from './sheet/phone.js';
+import { SheetScrim } from './sheet/sheet-panel.js';
+import { useSheet } from './sheet/use-sheet.js';
 import './viewer-controls.css';
 
 type ToolbarSlot =
@@ -81,9 +84,10 @@ export function ViewerControls({
   const closeRef = useRef<HTMLButtonElement>(null);
   const panelRef = useRef<HTMLDivElement>(null);
   const id = useId();
+  const phone = usePhone();
   const sidebarCloser = useRef<(() => void) | null>(null);
   const activateSidebar = useCallback(() => {
-    if (window.innerWidth <= 640) setOpen(false);
+    if (isPhone()) setOpen(false);
   }, []);
   const value = useMemo(
     () => ({
@@ -117,6 +121,7 @@ export function ViewerControls({
     setOpen(false);
     launcherRef.current?.focus();
   };
+  useSheet(panelRef, open, close);
 
   useEffect(() => {
     if (open) closeRef.current?.focus({ preventScroll: true });
@@ -149,9 +154,11 @@ export function ViewerControls({
         <nav aria-label="Viewer sidebar" className="viewer-navigation-launchers">
           <div ref={setNavigationSlot} />
         </nav>
+        <SheetScrim onClose={close} open={open} />
         <div
           aria-labelledby={`${id}-heading`}
           className="viewer-details-window"
+          data-sheet={phone ? '' : undefined}
           hidden={!open}
           id={id}
           ref={panelRef}
@@ -317,7 +324,7 @@ export function ViewerControls({
           onClick={() => {
             if (open) close();
             else {
-              if (window.innerWidth <= 640) sidebarCloser.current?.();
+              if (isPhone()) sidebarCloser.current?.();
               setOpen(true);
             }
           }}

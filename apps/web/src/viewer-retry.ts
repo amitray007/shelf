@@ -16,6 +16,7 @@ export function consumeViewerRecovery(): boolean {
 export async function retryViewerRequest<T>(
   operation: (signal: AbortSignal | undefined) => Promise<T>,
   signal?: AbortSignal,
+  { recoverLater = true }: { readonly recoverLater?: boolean } = {},
 ): Promise<T> {
   const deadline = Date.now() + 2_500;
   let delay = 100;
@@ -28,7 +29,7 @@ export async function retryViewerRequest<T>(
       if (!isTransientViewerFailure(error)) throw error;
       const remaining = deadline - Date.now();
       if (remaining <= 0) {
-        recoveryNeeded = true;
+        recoveryNeeded ||= recoverLater;
         throw error;
       }
       const currentDelay = delay;
@@ -47,7 +48,7 @@ export async function retryViewerRequest<T>(
         signal?.addEventListener('abort', abort, { once: true });
       });
       if (Date.now() >= deadline) {
-        recoveryNeeded = true;
+        recoveryNeeded ||= recoverLater;
         throw error;
       }
       delay = Math.min(delay * 2, 800);

@@ -1,12 +1,9 @@
 import { useCallback, useEffect, useRef, useState } from 'react';
 
 import type { ViewerAuthority } from '../api.js';
+import { viewerSessionToken } from '../viewer-session.js';
 import type { PassiveRenderer } from '../rendering.js';
-import {
-  type FileShareResolution,
-  type FolderShareResolution,
-  shareRevisionAccess,
-} from '../share-types.js';
+import type { FileShareResolution, FolderShareResolution } from '../share-types.js';
 import { ArtifactLoadingState } from './boot-views.js';
 
 type HtmlRenderer = Extract<PassiveRenderer, { kind: 'html' }>;
@@ -22,6 +19,8 @@ interface RendererFrameProps {
   readonly fragment?: string | undefined;
   /** Opens a same-folder file after the rendered document asks for one through a link. */
   readonly onOpenPath?: ((path: string, fragment: string) => void) | undefined;
+  /** Reports a document that did not load. */
+  readonly onUnavailable?: (() => void) | undefined;
 }
 
 export function RendererFrame(props: RendererFrameProps) {
@@ -68,6 +67,7 @@ function RendererDocument({
   theme,
   fragment,
   onOpenPath,
+  onUnavailable,
   onRecover,
   deadline,
 }: RendererFrameProps & { readonly onRecover: () => void; readonly deadline: number }) {
@@ -101,7 +101,8 @@ function RendererDocument({
     const frame = frameRef.current;
     if (frame !== null) frame.src = 'about:blank';
     setStatus('unavailable');
-  }, [clearDeadline]);
+    onUnavailable?.();
+  }, [clearDeadline, onUnavailable]);
 
   const recoverFrame = useCallback(() => {
     if (terminatedRef.current) return;
@@ -181,16 +182,17 @@ function RendererDocument({
 
     const fields =
       authority.accessType === 'protected'
-        ? { shareId: authority.shareId, viewerToken: authority.token, nonce: nonceRef.current }
+        ? {
+            shareId: authority.shareId,
+            viewerToken: viewerSessionToken(authority),
+            nonce: nonceRef.current,
+          }
         : { publicCode: authority.publicCode, nonce: nonceRef.current };
     for (const [name, value] of Object.entries({
       ...fields,
       ...(path === undefined ? {} : { path }),
       ...(path === undefined || fragment === undefined || fragment === '' ? {} : { fragment }),
-      ...(resolution.target.mode === 'pinned' ||
-      shareRevisionAccess(resolution) === 'shared-history'
-        ? { revisionId: resolution.revision.revisionId }
-        : {}),
+      revisionId: resolution.revision.revisionId,
     })) {
       const input = document.createElement('input');
       input.type = 'hidden';

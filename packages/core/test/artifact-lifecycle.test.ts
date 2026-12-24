@@ -672,6 +672,41 @@ describe('recoverable artifact deletion', () => {
     });
   });
 
+  it('requires read access before it recovers an artifact', async () => {
+    const recoverArtifact = vi.fn();
+    const lifecycle = createArtifactLifecycleService({
+      authorizer: {
+        async authorize({ action }) {
+          if (action === 'revision.read') throw new Error('read denied');
+        },
+      },
+      artifacts: {},
+      deletions: {
+        async findArtifactForDeletion() {
+          return {
+            artifact,
+            deletedAt: '2026-08-18T12:00:00.000Z',
+            recoverableUntil: '2026-09-17T12:00:00.000Z',
+          };
+        },
+        async deleteArtifact() {
+          return { status: 'not-found' as const };
+        },
+        recoverArtifact,
+      },
+    });
+
+    await expect(
+      lifecycle.recoverArtifact({
+        installationId: artifact.installationId,
+        actorId: 'actor-publisher',
+        artifactId: artifact.artifactId,
+        idempotencyKey: 'recover-publish-only',
+      }),
+    ).rejects.toThrow('read denied');
+    expect(recoverArtifact).not.toHaveBeenCalled();
+  });
+
   it('returns the committed live recovery when post-recovery sealing fails', async () => {
     const live = {
       ...artifact,

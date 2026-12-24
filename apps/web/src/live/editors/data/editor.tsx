@@ -193,9 +193,10 @@ function Dashboard({ artifactId, source, document, provider, editable, viewKey }
           </Button>
         </div>
       )}
-      {editable && editing !== undefined && (
+      {editing !== undefined && (
         <TileForm
           key={editing.id}
+          editable={editable}
           tile={
             dataTileProblem(tiles.get(editing.id)) === undefined ? tiles.get(editing.id) : undefined
           }
@@ -271,7 +272,7 @@ function ConnectedData(props: LiveEditorProps) {
     });
   }, [artifactId, kind, permission, selector, shareId]);
 
-  if (provider === null || state?.connection !== 'connected' || sync === undefined) {
+  if (provider === null || sync === undefined) {
     return (
       <output>
         {state?.connection === 'offline'
@@ -288,7 +289,7 @@ function ConnectedData(props: LiveEditorProps) {
       document={provider.document}
       source={sync}
       provider={provider}
-      editable={state.permission === 'edit'}
+      editable={state?.connection === 'connected' && state.permission === 'edit'}
     />
   );
 }

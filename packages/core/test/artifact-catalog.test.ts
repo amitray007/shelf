@@ -242,6 +242,40 @@ describe('artifact catalog service', () => {
     ).rejects.toMatchObject({ code: 'INVALID_REQUEST' });
   });
 
+  it.each([
+    ['2026-08-18T12:00:00.123456Z', true],
+    ['2026-08-18T12:00:00.123Z', true],
+    ['2026-02-31T12:00:00.123456Z', false],
+    ['2026-08-18T12:00:00.1234Z', false],
+  ])('decodes a cursor at %s: %s', async (timestamp, valid) => {
+    const catalog = createArtifactCatalogService({
+      artifacts: repository(),
+      authorizer: { async authorize() {} },
+    });
+    const cursor = Buffer.from(
+      JSON.stringify({
+        v: 1,
+        kind: 'artifacts',
+        sort: 'updated',
+        order: 'desc',
+        timestamp,
+        artifactId: storedArtifact.artifactId,
+      }),
+    ).toString('base64url');
+    const page = catalog.listArtifacts({
+      installationId: 'installation-main',
+      workspaceId: 'workspace-main',
+      actorId: 'actor-reader',
+      limit: 20,
+      cursor,
+    });
+
+    const outcome = await page
+      .then(() => 'accepted')
+      .catch((error: { code: string }) => error.code);
+    expect(outcome).toBe(valid ? 'accepted' : 'INVALID_REQUEST');
+  });
+
   it('fails closed when a catalog adapter returns another workspace', async () => {
     const catalog = createArtifactCatalogService({
       artifacts: {

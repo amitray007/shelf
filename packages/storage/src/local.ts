@@ -38,6 +38,22 @@ async function existingDirectoryEntries(root: string): Promise<Dirent[]> {
   }
 }
 
+const DIRECTORY_SYNC_UNSUPPORTED = new Set(['EISDIR', 'EINVAL', 'ENOTSUP', 'EPERM']);
+
+/** Makes new directory entries durable where the platform can open and sync a directory. */
+async function syncDirectory(path: string): Promise<void> {
+  try {
+    const handle = await open(path, 'r');
+    try {
+      await handle.sync();
+    } finally {
+      await handle.close();
+    }
+  } catch (error) {
+    if (!DIRECTORY_SYNC_UNSUPPORTED.has((error as NodeJS.ErrnoException).code ?? '')) throw error;
+  }
+}
+
 /**
  * Single-host production content storage. The configured root must be on one durable local
  * filesystem and must not be shared by independent Shelf installations.
@@ -174,6 +190,7 @@ export class LocalContentStorage implements ContentStorage {
     }
 
     await link(stagedPath, this.#objectPath(staged.stageId));
+    await syncDirectory(this.#objectsRoot);
     await unlink(stagedPath);
     return Object.freeze({ contentId: staged.stageId, ...descriptor });
   }

@@ -34,7 +34,7 @@ import { type DataSlotSource, useSealedSlotSource } from '../data/slot-data.js';
 import { liveImageExtension } from '../doc/images.js';
 import { downloadDeck, downloadSlideExport, SlideFrame, SlidePreview } from './preview.js';
 import { DeckToolbar } from './toolbar.js';
-import { useSlideView } from './view.js';
+import { swipeStep, useSlideView } from './view.js';
 import './editor.css';
 
 interface Slide {
@@ -236,6 +236,7 @@ function Deck({
   const [presenting, setPresenting] = useState(false);
   const [exportError, setExportError] = useState(false);
   const pane = useRef<HTMLDialogElement>(null);
+  const swipe = useRef<{ x: number; y: number }>(null);
   const present = useRef<HTMLButtonElement>(null);
   const [deleteId, setDeleteId] = useState<string>();
   const cancelDelete = useRef<HTMLButtonElement>(null);
@@ -370,6 +371,25 @@ function Deck({
           aria-label="Present slides"
           ref={pane}
           onClose={stopPresentation}
+          onPointerDown={(event) => {
+            // A second finger means a pinch, and a zoomed page uses drags to pan.
+            swipe.current =
+              event.pointerType === 'touch' &&
+              event.isPrimary &&
+              (window.visualViewport?.scale ?? 1) <= 1.01
+                ? { x: event.clientX, y: event.clientY }
+                : null;
+          }}
+          onPointerCancel={() => {
+            swipe.current = null;
+          }}
+          onPointerUp={(event) => {
+            const start = swipe.current;
+            swipe.current = null;
+            if (!start || !event.isPrimary) return;
+            const step = swipeStep(event.clientX - start.x, event.clientY - start.y);
+            if (step) advance(step);
+          }}
           onKeyDown={(event) => {
             if (event.key !== 'ArrowLeft' && event.key !== 'ArrowRight') return;
             event.preventDefault();

@@ -4,6 +4,7 @@
   height: 100dvh;
   flex-direction: column;
   overflow: hidden;
+  padding-inline: env(safe-area-inset-left) env(safe-area-inset-right);
   background: var(--canvas);
 }
 

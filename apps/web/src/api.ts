@@ -12,7 +12,11 @@ import {
   isPublicShareResolution,
   type ProtectedSessionAuthority,
 } from '@shelf/contracts';
-import type { ViewerShareReference } from './capability.js';
+import {
+  protectedSessionStorage,
+  saveProtectedSessionAuthority,
+  type ViewerShareReference,
+} from './capability.js';
 import { ContentCache, type ContentCacheKey } from './content-cache.js';
 import {
   clearPersistedContent,
@@ -31,9 +35,9 @@ import {
   type FolderShareResolution,
   isFileShareResolution,
   isFolderShareResolution,
-  shareRevisionAccess,
 } from './share-types.js';
 import { retryViewerRequest } from './viewer-retry.js';
+import { dueViewerRenewal, trackViewerSession, viewerSessionToken } from './viewer-session.js';
 
 const PROTECTED_ACTION = /^\/api\/v1\/public\/shares\/(shr_[A-Za-z0-9_-]{22})\/(content|tree)$/;
 const PUBLIC_ACTION = /^\/api\/v1\/public\/links\/([A-Za-z0-9_-]{12})\/(content|tree)$/;
@@ -87,13 +91,20 @@ export type PublicSharePayload = PublicFilePayload | PublicFolderPayload | Publi
 
 export type PublicShareFailure = 'terminal' | 'transient';
 
+export interface ShelfServerError {
+  readonly code: string;
+  readonly message: string;
+}
+
 export class PublicShareUnavailableError extends Error {
   readonly failure: PublicShareFailure;
+  readonly serverError: ShelfServerError | undefined;
 
-  constructor(options: { failure?: PublicShareFailure } = {}) {
+  constructor(options: { failure?: PublicShareFailure; serverError?: ShelfServerError } = {}) {
     super('Public artifact unavailable');
     this.name = 'PublicShareUnavailableError';
     this.failure = options.failure ?? 'transient';
+    this.serverError = options.serverError;
   }
 }
 
@@ -166,15 +177,20 @@ function adoptEarlyResponse(
   });
 }
 
-function definitiveClientFailure(status: number): boolean {
-  return status >= 400 && status < 500 && ![408, 425, 429, 499].includes(status);
-}
-
 function envelopeRetryable(body: unknown): boolean | undefined {
   if (typeof body !== 'object' || body === null || !('error' in body)) return undefined;
   const error = body.error;
   if (typeof error !== 'object' || error === null || !('retryable' in error)) return undefined;
   return typeof error.retryable === 'boolean' ? error.retryable : undefined;
+}
+
+function envelopeServerError(body: unknown): ShelfServerError | undefined {
+  if (typeof body !== 'object' || body === null || !('error' in body)) return undefined;
+  const error = body.error;
+  if (typeof error !== 'object' || error === null) return undefined;
+  if (!('code' in error) || !('message' in error)) return undefined;
+  const { code, message } = error;
+  return typeof code === 'string' && typeof message === 'string' ? { code, message } : undefined;
 }
 
 async function responseJson(response: Response): Promise<unknown> {
@@ -209,14 +225,12 @@ async function responseJson(response: Response): Promise<unknown> {
     ) {
       throw new ViewerCommentRevisionMismatchError();
     }
+    const serverError = envelopeServerError(errorBody);
     throw new PublicShareUnavailableError({
-      // A server fault never erases a visitor's link, even when its envelope is not retryable.
+      // Only Shelf's own refusal erases a visitor's link, never a proxy's 4xx or a server fault.
       failure:
-        response.status >= 500 || envelopeRetryable(errorBody) === true
-          ? 'transient'
-          : envelopeRetryable(errorBody) === false || definitiveClientFailure(response.status)
-            ? 'terminal'
-            : 'transient',
+        response.status < 500 && envelopeRetryable(errorBody) === false ? 'terminal' : 'transient',
+      ...(serverError === undefined ? {} : { serverError }),
     });
   }
   try {
@@ -362,7 +376,17 @@ async function establishProtectedSessionOnce(
   ) {
     throw new PublicShareUnavailableError();
   }
+  trackViewerSession(value, (token) => renewProtectedSession(shareId, sessionId, token));
   return value;
+}
+
+async function renewProtectedSession(
+  shareId: string,
+  sessionId: string,
+  token: string,
+): Promise<void> {
+  const renewed = await establishProtectedSessionOnce(shareId, sessionId, { token });
+  saveProtectedSessionAuthority(protectedSessionStorage(), renewed);
 }
 
 export function viewerShareActionUrl(
@@ -389,10 +413,8 @@ export function viewerShareActionUrl(
     throw new PublicShareUnavailableError();
   }
   const query = new URLSearchParams();
-  if (
-    authority.accessType === 'public' &&
-    (resolution.target.mode === 'pinned' || shareRevisionAccess(resolution) === 'shared-history')
-  ) {
+  // Every read names the shown revision, so an advanced Latest link is refused, not substituted.
+  if (authority.accessType === 'public') {
     query.set('revisionId', resolution.revision.revisionId);
   }
   if (cursor !== undefined) {
@@ -400,14 +422,6 @@ export function viewerShareActionUrl(
     query.set('cursor', cursor);
   }
   return query.size === 0 ? resolution.action.path : `${resolution.action.path}?${query}`;
-}
-
-function selectedRevisionId(
-  resolution: FileShareResolution | FolderShareResolution,
-): string | undefined {
-  return resolution.target.mode === 'pinned' || shareRevisionAccess(resolution) === 'shared-history'
-    ? resolution.revision.revisionId
-    : undefined;
 }
 
 /**
@@ -422,12 +436,9 @@ export function viewerSharePreviewUrl(
   const action = viewerShareActionUrl(resolution, authority);
   const url = new URL(action, 'https://shelf.invalid');
   url.pathname += resolution.action.type === 'content' ? '/preview' : '/content/preview';
-  const revisionId = selectedRevisionId(resolution);
-  if (revisionId !== undefined) url.searchParams.set('revisionId', revisionId);
+  url.searchParams.set('revisionId', resolution.revision.revisionId);
   if (resolution.action.type === 'content') return `${url.pathname}${url.search}`;
   if (path === undefined || path.length === 0) throw new PublicShareUnavailableError();
-  if (resolution.artifact.kind === 'folder' && resolution.artifact.liveType !== undefined)
-    url.searchParams.set('revisionId', resolution.revision.revisionId);
   url.searchParams.set('path', path);
   return `${url.pathname}${url.search}`;
 }
@@ -454,13 +465,17 @@ async function resolveViewerShareOnce(
 ): Promise<FileShareResolution | FolderShareResolution> {
   if (reference.accessType !== authority.accessType)
     throw new PublicShareUnavailableError({ failure: 'terminal' });
+  const renewal = dueViewerRenewal();
+  if (renewal !== undefined) await renewal;
   const request =
     reference.accessType === 'protected'
       ? {
           url: `/api/v1/public/shares/${encodeURIComponent(reference.shareId)}/resolve`,
           init: jsonPost(
             {
-              token: (authority as { readonly token: string }).token,
+              token: viewerSessionToken(
+                authority as Extract<ViewerAuthority, { accessType: 'protected' }>,
+              ),
               ...(revisionId === undefined ? {} : { revisionId }),
             },
             signal,
@@ -472,20 +487,6 @@ async function resolveViewerShareOnce(
   if (value.accessType !== authority.accessType) throw new PublicShareUnavailableError();
   if (isFileShareResolution(value) || isFolderShareResolution(value)) return value;
   throw new PublicShareUnavailableError();
-}
-
-// Cached bytes must come from the resolved revision, including target-only Latest links.
-// The server rejects the request if Latest advanced; this does not grant historical access.
-function cachedContentActionUrl(
-  resolution: FileShareResolution | FolderShareResolution,
-  authority: ViewerAuthority,
-  cursor?: string,
-): string {
-  const action = viewerShareActionUrl(resolution, authority, cursor);
-  if (authority.accessType === 'protected') return action;
-  const url = new URL(action, 'https://shelf.invalid');
-  url.searchParams.set('revisionId', resolution.revision.revisionId);
-  return `${url.pathname}${url.search}`;
 }
 
 export function seedViewerInlineContent(
@@ -524,7 +525,7 @@ async function loadViewerFileBytesOnce(
   authority: ViewerAuthority,
   signal?: AbortSignal,
 ): Promise<ArrayBuffer> {
-  const url = cachedContentActionUrl(resolution, authority);
+  const url = viewerShareActionUrl(resolution, authority);
   const key = {
     accessScope: viewerAccessScope(authority),
     revisionId: resolution.revision.revisionId,
@@ -533,11 +534,13 @@ async function loadViewerFileBytesOnce(
   return viewerContentCache.getOrLoad(
     key,
     persistedLoader(key, async (cacheSignal) => {
+      const renewal = dueViewerRenewal();
+      if (renewal !== undefined) await renewal;
       const init =
         authority.accessType === 'protected'
           ? jsonPost(
               {
-                token: authority.token,
+                token: viewerSessionToken(authority),
                 revisionId: resolution.revision.revisionId,
               },
               cacheSignal,
@@ -557,7 +560,7 @@ async function loadViewerFolderPageOnce(
   signal?: AbortSignal,
   cursor?: string,
 ): Promise<FolderTreePage> {
-  const url = cachedContentActionUrl(resolution, authority, cursor);
+  const url = viewerShareActionUrl(resolution, authority, cursor);
   const parsePage = (bytes: ArrayBuffer): FolderTreePage => {
     const value: unknown = JSON.parse(new TextDecoder().decode(bytes));
     if (!isFolderTreePage(value) || value.revisionId !== resolution.revision.revisionId) {
@@ -574,11 +577,13 @@ async function loadViewerFolderPageOnce(
   const bytes = await viewerContentCache.getOrLoad(
     key,
     persistedLoader(key, async (cacheSignal) => {
+      const renewal = dueViewerRenewal();
+      if (renewal !== undefined) await renewal;
       const init =
         authority.accessType === 'protected'
           ? jsonPost(
               {
-                token: authority.token,
+                token: viewerSessionToken(authority),
                 revisionId: resolution.revision.revisionId,
               },
               cacheSignal,
@@ -630,7 +635,7 @@ async function loadViewerFolderEntryBytesOnce(
   path: string,
   signal?: AbortSignal,
 ): Promise<ArrayBuffer> {
-  cachedContentActionUrl(resolution, authority);
+  viewerShareActionUrl(resolution, authority);
   const key = {
     accessScope: viewerAccessScope(authority),
     revisionId: resolution.revision.revisionId,
@@ -639,6 +644,8 @@ async function loadViewerFolderEntryBytesOnce(
   return viewerContentCache.getOrLoad(
     key,
     persistedLoader(key, async (cacheSignal) => {
+      const renewal = dueViewerRenewal();
+      if (renewal !== undefined) await renewal;
       const query = new URLSearchParams({ path });
       const revisionId = resolution.revision.revisionId;
       if (authority.accessType === 'public') {
@@ -652,7 +659,7 @@ async function loadViewerFolderEntryBytesOnce(
         authority.accessType === 'protected'
           ? jsonPost(
               {
-                token: authority.token,
+                token: viewerSessionToken(authority),
                 revisionId,
               },
               cacheSignal,
@@ -672,19 +679,40 @@ function viewerCommentPrefix(authority: ViewerAuthority): string {
     : `/api/v1/public/links/${encodeURIComponent(authority.publicCode)}`;
 }
 
-function viewerCommentInit(
+async function viewerCommentInit(
   authority: ViewerAuthority,
   body: Record<string, unknown>,
   signal?: AbortSignal,
   method: 'POST' | 'PATCH' = 'POST',
-): RequestInit {
+): Promise<RequestInit> {
+  const renewal = dueViewerRenewal();
+  if (renewal !== undefined) await renewal;
   return {
     ...jsonPost(
-      authority.accessType === 'protected' ? { token: authority.token, ...body } : body,
+      authority.accessType === 'protected'
+        ? { token: viewerSessionToken(authority), ...body }
+        : body,
       signal,
     ),
     method,
   };
+}
+
+function commentFailureMessage(serverError: ShelfServerError | undefined): string {
+  if (serverError === undefined) return 'Could not reach the discussion. Try again.';
+  return serverError.code === 'SHARE_NOT_FOUND'
+    ? 'This shared link or comment is unavailable.'
+    : serverError.message;
+}
+
+/** A failed comment request says why; the file on screen stays available. */
+async function commentRequest(url: string, init: RequestInit): Promise<unknown> {
+  try {
+    return await responseJson(await anonymousFetch(url, init));
+  } catch (error) {
+    if (!(error instanceof PublicShareUnavailableError)) throw error;
+    throw new Error(commentFailureMessage(error.serverError), { cause: error });
+  }
 }
 
 function requireCommentThread(value: unknown): CommentThread {
@@ -715,19 +743,17 @@ export async function loadViewerComments(
 ): Promise<CommentThreadPage> {
   viewerShareActionUrl(context.resolution, context.authority);
   const currentRevisionId = context.resolution.revision.revisionId;
-  const value = await responseJson(
-    await anonymousFetch(
-      `${viewerCommentPrefix(context.authority)}/comments/query`,
-      viewerCommentInit(
-        context.authority,
-        {
-          ...(context.visitorToken === undefined ? {} : { visitorToken: context.visitorToken }),
-          currentRevisionId,
-          ...(context.cursor === undefined ? {} : { cursor: context.cursor }),
-          ...(context.limit === undefined ? {} : { limit: context.limit }),
-        },
-        signal,
-      ),
+  const value = await commentRequest(
+    `${viewerCommentPrefix(context.authority)}/comments/query`,
+    await viewerCommentInit(
+      context.authority,
+      {
+        ...(context.visitorToken === undefined ? {} : { visitorToken: context.visitorToken }),
+        currentRevisionId,
+        ...(context.cursor === undefined ? {} : { cursor: context.cursor }),
+        ...(context.limit === undefined ? {} : { limit: context.limit }),
+      },
+      signal,
     ),
   );
   return requireCommentPage(value);
@@ -744,20 +770,18 @@ export async function createViewerCommentThread(
   if (context.visitorToken === undefined || context.displayName === undefined) {
     throw new PublicShareUnavailableError({ failure: 'terminal' });
   }
-  const value = await responseJson(
-    await anonymousFetch(
-      `${viewerCommentPrefix(context.authority)}/comments/threads`,
-      viewerCommentInit(
-        context.authority,
-        {
-          visitorToken: context.visitorToken,
-          displayName: context.displayName,
-          revisionId: context.anchor.revisionId,
-          anchor: context.anchor,
-          body: context.body,
-        },
-        signal,
-      ),
+  const value = await commentRequest(
+    `${viewerCommentPrefix(context.authority)}/comments/threads`,
+    await viewerCommentInit(
+      context.authority,
+      {
+        visitorToken: context.visitorToken,
+        displayName: context.displayName,
+        revisionId: context.anchor.revisionId,
+        anchor: context.anchor,
+        body: context.body,
+      },
+      signal,
     ),
   );
   return requireCommentThread(value);
@@ -771,18 +795,16 @@ export async function createViewerCommentReply(
   if (context.visitorToken === undefined || context.displayName === undefined) {
     throw new PublicShareUnavailableError({ failure: 'terminal' });
   }
-  const value = await responseJson(
-    await anonymousFetch(
-      `${viewerCommentPrefix(context.authority)}/comments/threads/${encodeURIComponent(context.threadId)}/replies`,
-      viewerCommentInit(
-        context.authority,
-        {
-          visitorToken: context.visitorToken,
-          displayName: context.displayName,
-          body: context.body,
-        },
-        signal,
-      ),
+  const value = await commentRequest(
+    `${viewerCommentPrefix(context.authority)}/comments/threads/${encodeURIComponent(context.threadId)}/replies`,
+    await viewerCommentInit(
+      context.authority,
+      {
+        visitorToken: context.visitorToken,
+        displayName: context.displayName,
+        body: context.body,
+      },
+      signal,
     ),
   );
   if (!isCommentPost(value)) throw new PublicShareUnavailableError();
@@ -800,19 +822,17 @@ export async function updateViewerCommentThread(
   if (context.visitorToken === undefined || context.displayName === undefined) {
     throw new PublicShareUnavailableError({ failure: 'terminal' });
   }
-  const value = await responseJson(
-    await anonymousFetch(
-      `${viewerCommentPrefix(context.authority)}/comments/threads/${encodeURIComponent(context.threadId)}`,
-      viewerCommentInit(
-        context.authority,
-        {
-          visitorToken: context.visitorToken,
-          displayName: context.displayName,
-          status: context.status,
-        },
-        signal,
-        'PATCH',
-      ),
+  const value = await commentRequest(
+    `${viewerCommentPrefix(context.authority)}/comments/threads/${encodeURIComponent(context.threadId)}`,
+    await viewerCommentInit(
+      context.authority,
+      {
+        visitorToken: context.visitorToken,
+        displayName: context.displayName,
+        status: context.status,
+      },
+      signal,
+      'PATCH',
     ),
   );
   return requireCommentThread(value);
@@ -830,22 +850,18 @@ export async function updateViewerCommentPost(
   if (context.visitorToken === undefined) {
     throw new PublicShareUnavailableError({ failure: 'terminal' });
   }
-  const value = await responseJson(
-    await anonymousFetch(
-      `${viewerCommentPrefix(context.authority)}/comments/posts/${encodeURIComponent(context.postId)}`,
-      viewerCommentInit(
-        context.authority,
-        {
-          visitorToken: context.visitorToken,
-          ...(context.displayName === undefined ? {} : { displayName: context.displayName }),
-          action: context.action,
-          ...(context.action === 'edit' && context.body !== undefined
-            ? { body: context.body }
-            : {}),
-        },
-        signal,
-        'PATCH',
-      ),
+  const value = await commentRequest(
+    `${viewerCommentPrefix(context.authority)}/comments/posts/${encodeURIComponent(context.postId)}`,
+    await viewerCommentInit(
+      context.authority,
+      {
+        visitorToken: context.visitorToken,
+        ...(context.displayName === undefined ? {} : { displayName: context.displayName }),
+        action: context.action,
+        ...(context.action === 'edit' && context.body !== undefined ? { body: context.body } : {}),
+      },
+      signal,
+      'PATCH',
     ),
   );
   if (!isCommentPost(value)) throw new PublicShareUnavailableError();
@@ -896,6 +912,19 @@ export function resolveViewerShare(
   return retryViewerRequest(
     (requestSignal) => resolveViewerShareOnce(reference, authority, requestSignal, revisionId),
     signal,
+  );
+}
+
+/** A failed update check leaves the open page alone, so it must not ask for a reload later. */
+export function checkViewerShare(
+  reference: ViewerShareReference,
+  authority: ViewerAuthority,
+  signal?: AbortSignal,
+): Promise<FileShareResolution | FolderShareResolution> {
+  return retryViewerRequest(
+    (requestSignal) => resolveViewerShareOnce(reference, authority, requestSignal),
+    signal,
+    { recoverLater: false },
   );
 }
 

@@ -1,5 +1,6 @@
 import { randomBytes } from 'node:crypto';
 
+import type { CommitFolderPublishInput, CommitPublishInput } from '@shelf/core';
 import { sql } from 'kysely';
 import { Pool } from 'pg';
 import { describe, expect, it } from 'vitest';
@@ -77,6 +78,66 @@ async function seedArtifact(
       '2026-08-21T00:00:00.000Z'::timestamptz, '2026-08-21T00:00:00.000Z'::timestamptz
     )
   `.execute(database);
+}
+
+function publishScope(workspaceId: string) {
+  return {
+    namespace: {
+      installationId,
+      workspaceId,
+      actorId: owner,
+      operation: 'file.publish' as const,
+      key: 'publish-into-workspace',
+    },
+    fingerprint: `publish-request/v1:sha256:${'1'.repeat(64)}`,
+    result: {
+      apiVersion: 'v1' as const,
+      installationId,
+      workspaceId,
+      artifactId: 'art_DDDDDDDDDDDDDDDDDDDDDD',
+      revisionId: 'rev_DDDDDDDDDDDDDDDDDDDDDD',
+      provenance: {
+        classification: 'direct-publish' as const,
+        observed: { actorId: owner, operation: 'file.publish' as const },
+      },
+      publisherMetadata: {},
+    },
+  };
+}
+
+const content = {
+  contentId: 'cnt_workspace_deletion',
+  contentHash: `sha256:${'a'.repeat(64)}`,
+  byteCount: 11,
+};
+
+function filePublish(workspaceId: string): CommitPublishInput {
+  const scope = publishScope(workspaceId);
+  return {
+    ...scope,
+    result: {
+      ...scope.result,
+      content,
+      originalFileName: 'file.txt',
+      mediaType: 'text/plain',
+    },
+  };
+}
+
+function folderPublish(workspaceId: string): CommitFolderPublishInput {
+  const scope = publishScope(workspaceId);
+  return {
+    ...scope,
+    result: {
+      ...scope.result,
+      kind: 'folder',
+      manifest: content,
+      rootName: 'folder',
+      totalByteCount: 0,
+      fileCount: 0,
+    },
+    entries: [],
+  };
 }
 
 describePostgres('workspace deletion persistence', () => {
@@ -203,6 +264,82 @@ describePostgres('workspace deletion persistence', () => {
       await expect(
         repository.workspaceHasActiveArtifacts({ installationId, workspaceId: 'workspace-full' }),
       ).resolves.toBe(false);
+    });
+  });
+
+  it('refuses file and folder publishes into a deleted workspace', async () => {
+    await withDatabase(async (database) => {
+      const auth = new PostgresAuthRepository(database);
+      const revisions = new PostgresRevisionRepository(database);
+      const workspaceId = 'workspace-gone';
+      await auth.createOwnedWorkspace({
+        installationId,
+        actorId: owner,
+        workspaceId,
+        createdAt: new Date('2026-08-21T00:00:00.000Z'),
+      });
+      await auth.softDeleteWorkspace({
+        installationId,
+        actorId: owner,
+        workspaceId,
+        deletedAt: new Date('2026-08-21T01:00:00.000Z'),
+      });
+
+      await expect(revisions.commitPublish(filePublish(workspaceId))).rejects.toMatchObject({
+        code: 'AUTHORIZATION_DENIED',
+      });
+      await expect(revisions.commitFolderPublish(folderPublish(workspaceId))).rejects.toMatchObject(
+        { code: 'AUTHORIZATION_DENIED' },
+      );
+      await expect(auth.workspaceHasActiveArtifacts({ installationId, workspaceId })).resolves.toBe(
+        false,
+      );
+    });
+  });
+
+  it('lets only one of a concurrent publish and workspace deletion succeed', async () => {
+    await withDatabase(async (database) => {
+      const auth = new PostgresAuthRepository(database);
+      const revisions = new PostgresRevisionRepository(database);
+      const workspaceId = 'workspace-racing';
+      await auth.createOwnedWorkspace({
+        installationId,
+        actorId: owner,
+        workspaceId,
+        createdAt: new Date('2026-08-21T00:00:00.000Z'),
+      });
+
+      const [published, deleted] = await Promise.allSettled([
+        revisions.commitPublish(filePublish(workspaceId)),
+        auth.softDeleteWorkspace({
+          installationId,
+          actorId: owner,
+          workspaceId,
+          deletedAt: new Date('2026-08-21T01:00:00.000Z'),
+        }),
+      ]);
+      expect([published.status, deleted.status].toSorted()).toEqual(['fulfilled', 'rejected']);
+    });
+  });
+
+  it('re-checks for active artifacts when it deletes a workspace', async () => {
+    await withDatabase(async (database) => {
+      const auth = new PostgresAuthRepository(database);
+      await auth.createOwnedWorkspace({
+        installationId,
+        actorId: owner,
+        workspaceId: 'workspace-occupied',
+        createdAt: new Date('2026-08-21T00:00:00.000Z'),
+      });
+      await seedArtifact(database, 'art_CCCCCCCCCCCCCCCCCCCCCC', 'workspace-occupied');
+      await expect(
+        auth.softDeleteWorkspace({
+          installationId,
+          actorId: owner,
+          workspaceId: 'workspace-occupied',
+          deletedAt: new Date('2026-08-21T01:00:00.000Z'),
+        }),
+      ).rejects.toMatchObject({ name: 'WorkspaceNotEmptyError' });
     });
   });
 

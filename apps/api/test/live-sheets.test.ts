@@ -1,5 +1,8 @@
+import { readFile } from 'node:fs/promises';
 import {
+  type EngineCell,
   initializeSheet,
+  pasteSheetCells,
   insertSheetAxis,
   setSheetCells,
   sheetCellId,
@@ -13,6 +16,7 @@ import * as Y from 'yjs';
 import { evaluateSheet } from '../dist/live/sheets/evaluation.js';
 import type { LiveRepositories, LiveSettings } from '@shelf/core';
 import { createSheetSnapshotSource, readWorkingSheet } from '../src/live/sheets/content.js';
+import { importSheet } from '../dist/live/sheets/import.js';
 
 describe('sheet state', () => {
   it('uses one slot read for repeated bindings and applies the aggregate projection limit', async () => {
@@ -175,6 +179,55 @@ describe('sheet state', () => {
     }
   });
 
+  it('accepts a browser edit when replicas order the same bindings differently', () => {
+    const empty = new Y.Doc();
+    const previous = new Y.Doc();
+    const candidate = new Y.Doc();
+    try {
+      const model = initializeSheet(empty, 4, 1);
+      const column = model.columns.get(0);
+      const updates = [0, 1, 2].map((index) => {
+        const peer = new Y.Doc();
+        Y.applyUpdate(peer, Y.encodeStateAsUpdate(empty));
+        const row = model.rows.get(index);
+        sheetModel(peer).bindings.set(sheetCellId(row, column), {
+          slot: `slot-${index}`,
+          rows: [row],
+          columns: [column],
+          fields: ['value'],
+        });
+        const update = Y.encodeStateAsUpdate(peer);
+        peer.destroy();
+        return update;
+      });
+      for (const update of updates) Y.applyUpdate(previous, update);
+      for (const update of updates.toReversed()) Y.applyUpdate(candidate, update);
+      const next = sheetModel(candidate);
+      expect([...next.bindings.keys()]).not.toEqual([...sheetModel(previous).bindings.keys()]);
+      setSheetCells(
+        candidate,
+        next,
+        new Map([[sheetCellId(model.rows.get(3), column), { input: '7' }]]),
+      );
+      expect(() => validateSheetTransition(previous, candidate, true)).not.toThrow();
+
+      const id = sheetCellId(model.rows.get(0), column);
+      const binding = next.bindings.get(id);
+      next.bindings.set(id, { ...binding, slot: 'other' });
+      expect(() => validateSheetTransition(previous, candidate, true)).toThrow(
+        'Use typed sheet operations to change a bound range.',
+      );
+      next.bindings.delete(id);
+      expect(() => validateSheetTransition(previous, candidate, true)).toThrow(
+        'Use typed sheet operations to change a bound range.',
+      );
+    } finally {
+      empty.destroy();
+      previous.destroy();
+      candidate.destroy();
+    }
+  });
+
   it('merges concurrent cell edits and row insertions with independent IDs', () => {
     const left = new Y.Doc();
     const right = new Y.Doc();
@@ -222,6 +275,130 @@ describe('sheet state', () => {
       expect(
         sheetInputs(model.rows.toArray(), model.columns.toArray(), model.cells)[0]?.input,
       ).toBe(input);
+    } finally {
+      doc.destroy();
+    }
+  });
+
+  it.each(['A', '[', '"a', "'a", 'é.'])(
+    'stores long formulas made of %s without blocking',
+    (unit) => {
+      const doc = new Y.Doc();
+      try {
+        const model = initializeSheet(doc, 5, 1);
+        const input = `=${unit.repeat(32_000 / unit.length)}`;
+        const cells = model.rows.map(
+          (row) => [sheetCellId(row, model.columns.get(0)), { input }] as const,
+        );
+        const start = performance.now();
+        setSheetCells(doc, model, new Map(cells));
+        expect(performance.now() - start).toBeLessThan(1000);
+        expect(model.cells.size).toBe(5);
+      } finally {
+        doc.destroy();
+      }
+    },
+  );
+
+  it('moves only local references among names, strings and other sheets', () => {
+    const doc = new Y.Doc();
+    try {
+      const model = initializeSheet(doc, 5, 3);
+      const id = sheetCellId(model.rows.get(0), model.columns.get(2));
+      const formula = (row: number, range: string) =>
+        `=LOG10(A${row})+A2B+x.A2+Tax_A2+"A2 ""A2"""+Other!A2:A3+'My A2'!A2+Other!rate:A${row}+[A2]+[1]Sheet!A2+Sheet!A${row}+SUM(${range})+A${row}`;
+      setSheetCells(doc, model, new Map([[id, { input: formula(2, '2:3') }]]));
+      insertSheetAxis(model, 'rows', 1, [crypto.randomUUID()]);
+      expect(
+        sheetInputs(model.rows.toArray(), model.columns.toArray(), model.cells)[0]?.input,
+      ).toBe(formula(3, '3:4'));
+    } finally {
+      doc.destroy();
+    }
+  });
+
+  it('moves references in signed formulas and leaves signed numbers alone', async () => {
+    const doc = new Y.Doc();
+    const candidate = new Y.Doc();
+    try {
+      const model = initializeSheet(doc, 3, 6);
+      const cell = (row: number, column: number) =>
+        sheetCellId(model.rows.get(row), model.columns.get(column));
+      const inputs = ['=A2', '+A2', '-SUM(A2:A3)', '-5', '+3'];
+      Y.applyUpdate(candidate, Y.encodeStateAsUpdate(doc));
+      const next = sheetModel(candidate);
+      setSheetCells(
+        candidate,
+        next,
+        new Map([
+          [cell(1, 0), { input: '20' }],
+          ...inputs.map((input, index) => [cell(0, index + 1), { input }] as const),
+        ]),
+      );
+      expect(() => validateSheetTransition(doc, candidate, true)).not.toThrow();
+      expect(next.cells.get(cell(0, 4))).toEqual({ input: '-5' });
+      insertSheetAxis(next, 'rows', 1, [crypto.randomUUID()]);
+      insertSheetAxis(next, 'columns', 0, [crypto.randomUUID()]);
+      // Older releases stored signed text without references and never moved it.
+      next.cells.set(cell(2, 1), { input: '+A2' });
+      const projected = sheetInputs(
+        next.rows.toArray(),
+        next.columns.toArray(),
+        next.cells,
+        next.inserted,
+      );
+      expect(projected.map(({ input }) => input)).toEqual([
+        '=B3',
+        '+B3',
+        '-SUM(B3:B4)',
+        '-5',
+        '+3',
+        '20',
+        '+A2',
+      ]);
+      expect(await evaluateSheet({ kind: 'evaluate', inputs: projected })).toEqual([
+        '20',
+        '20',
+        '-20',
+        '-5',
+        '3',
+        '20',
+        '0',
+      ]);
+    } finally {
+      doc.destroy();
+      candidate.destroy();
+    }
+  });
+
+  it.each([
+    ['+1 (555) 123-4567', true],
+    ['+15551234567', true],
+    ['-5 apples', true],
+    ['- bullet', true],
+    ['-n/a', true],
+    ['-A1 x', true],
+    ['-12,34', true],
+    ['-', true],
+    ['-5', false],
+    ['+3', false],
+    ['-1,234.50', false],
+    ['-1-2', false],
+    ['-1234567890123456*2', false],
+    ['+A1', false],
+    ['--$A$1 * 2%', false],
+    ['-(A1 + 2)/B2', false],
+    ['-IF(A1>=2,"a, b",Sheet!B2)', false],
+    ["+'Other sheet'!A1:B2", false],
+    ['-SUM(A:A, 2:3, {1,2}) & "x"', false],
+    ['+PI()', false],
+  ])('stores the typed value %s as text: %s', (input, literal) => {
+    const doc = new Y.Doc();
+    try {
+      const model = initializeSheet(doc, 1, 1);
+      const id = sheetCellId(model.rows.get(0), model.columns.get(0));
+      setSheetCells(doc, model, new Map([[id, { input }]]));
+      expect(model.cells.get(id)?.input).toBe(literal ? `'${input}` : input);
     } finally {
       doc.destroy();
     }
@@ -307,6 +484,40 @@ describe('sheet state', () => {
     }
   });
 
+  it('grows the sheet for a paste, or refuses it and changes nothing', () => {
+    const doc = new Y.Doc();
+    const candidate = new Y.Doc();
+    try {
+      initializeSheet(doc, 2, 2);
+      Y.applyUpdate(candidate, Y.encodeStateAsUpdate(doc));
+      const model = sheetModel(candidate);
+      pasteSheetCells(candidate, model, { row: 1, column: 1 }, [['1', '=B4'], ['2'], ['3']]);
+      expect(() => validateSheetTransition(doc, candidate, true)).not.toThrow();
+      expect(
+        sheetInputs(model.rows.toArray(), model.columns.toArray(), model.cells, model.inserted),
+      ).toEqual([
+        { row: 2, column: 2, input: '1' },
+        { row: 2, column: 3, input: '=B4' },
+        { row: 3, column: 2, input: '2' },
+        { row: 4, column: 2, input: '3' },
+      ]);
+
+      const before = Y.encodeStateAsUpdate(candidate);
+      for (const records of [
+        Array.from({ length: 100_000 }, () => ['']),
+        [Array.from({ length: 512 }, () => '')],
+        Array.from({ length: 20_001 }, () => ['1']),
+      ])
+        expect(() => pasteSheetCells(candidate, model, { row: 1, column: 1 }, records)).toThrow(
+          expect.objectContaining({ code: 'LIVE_STATE_TOO_LARGE' }),
+        );
+      expect(Y.encodeStateAsUpdate(candidate)).toEqual(before);
+    } finally {
+      doc.destroy();
+      candidate.destroy();
+    }
+  });
+
   it('rejects axis deletion at the server transition boundary', () => {
     const doc = new Y.Doc();
     const candidate = new Y.Doc();
@@ -367,6 +578,88 @@ describe('sheet worker', () => {
       code: 'INVALID_REQUEST',
       message: expect.stringContaining('exceeds the sheet dimensions'),
     });
+  });
+
+  it('imports XLSX dates, times and text without changing their values', async () => {
+    const bytes = await readFile(new URL('fixtures/typed-cells.xlsx', import.meta.url));
+    const inputs = await evaluateSheet<EngineCell[]>({ kind: 'import', bytes });
+    expect(inputs.map(({ input, format }) => [input, format])).toEqual([
+      ['45296', 'dd/mm/yyyy'],
+      ['45296', 'dd.mm.yyyy'],
+      ['45296.5625', 'yyyy-mm-dd hh:mm'],
+      ['45296', 'mmm-yy'],
+      ['1.5', '[h]:mm'],
+      ["'00123", undefined],
+      ["'00124", '@'],
+      ["'12345678901234567890", undefined],
+      ["'=1+1", undefined],
+      ["'+1 (555) 123-4567", undefined],
+      ["'-n/a", undefined],
+      ["''quoted", undefined],
+      ["'1/5/2024", undefined],
+      ['plain text', undefined],
+      ['=A1+1', undefined],
+      ['="a"&"b"', undefined],
+      ['1234.5', '#,##0.00'],
+      ['-5', undefined],
+      ['TRUE', undefined],
+    ]);
+    expect(await evaluateSheet({ kind: 'evaluate', inputs })).toEqual([
+      '05/01/2024',
+      '05.01.2024',
+      '2024-01-05 13:30',
+      'Jan-24',
+      '36:00',
+      '00123',
+      '00124',
+      '12345678901234567890',
+      '=1+1',
+      '+1 (555) 123-4567',
+      '-n/a',
+      "'quoted",
+      '1/5/2024',
+      'plain text',
+      '06/01/2024',
+      'ab',
+      '1,234.50',
+      '-5',
+      'TRUE',
+    ]);
+    const exported = await evaluateSheet<Uint8Array>({ kind: 'export', inputs });
+    expect(await evaluateSheet({ kind: 'import', bytes: exported })).toEqual(
+      inputs.map((cell) => (cell.input === '=A1+1' ? { ...cell, format: 'dd/mm/yyyy' } : cell)),
+    );
+  });
+
+  it.each([
+    ['+1 (555) 123-4567', '+1 (555) 123-4567', "'"],
+    ['+15551234567', '+15551234567', "'"],
+    ['-n/a', '-n/a', "'"],
+    ['- bullet', '- bullet', "'"],
+    ['-5 apples', '-5 apples', "'"],
+    ['00123', '00123', "'"],
+    ['12345678901234567890', '12345678901234567890', "'"],
+    ['=1+1', '=1+1', "'"],
+    ['12', '12', ''],
+    ['-5', '-5', ''],
+    ['+3', '3', ''],
+    ['1.5', '1.5', ''],
+    ['0.5', '0.5', ''],
+    ['1e3', '1.00E+03', ''],
+    ['-1e3', '-1.00E+03', ''],
+    ['-$1234.50', '-$1,234.50', ''],
+    ['01/05/2024', '01/05/2024', ''],
+  ])('imports the CSV value %s as %s', async (source, value, prefix) => {
+    const doc = new Y.Doc();
+    try {
+      Y.applyUpdate(doc, await importSheet('csv', `${source}\n`));
+      const model = sheetModel(doc);
+      const inputs = sheetInputs(model.rows.toArray(), model.columns.toArray(), model.cells);
+      expect(inputs).toEqual([{ row: 1, column: 1, input: `${prefix}${source}` }]);
+      expect(await evaluateSheet({ kind: 'evaluate', inputs })).toEqual([value]);
+    } finally {
+      doc.destroy();
+    }
   });
 
   it('computes a diamond with a shared dependency, then round-trips XLSX', async () => {

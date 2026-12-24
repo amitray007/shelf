@@ -177,6 +177,13 @@ export async function registerLiveRoutes(
       const authority = await dependencies.authenticator.authenticateLive?.(request);
       if (authority === undefined) throw new AuthenticationRequiredError();
       if (!allowMember(liveTicketAuthorityKey(authority))) return rejectRateLimit(reply);
+      // An edit connection receives the whole document, so a credential must also hold revision.read.
+      if (
+        authority.kind === 'access-credential' &&
+        request.body.permission === 'edit' &&
+        (await policy.authorize({ ...request.body, permission: 'view' }, authority)) === undefined
+      )
+        throw new AuthorizationDeniedError();
       return mint(request.body, authority, request, reply);
     },
   );

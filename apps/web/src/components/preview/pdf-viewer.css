@@ -55,10 +55,12 @@
   cursor: pointer;
 }
 
-.pdf-viewer-button:hover:not(:disabled) {
-  border-color: var(--rule-strong);
-  background: var(--elevated);
-  color: var(--text);
+@media (hover: hover) and (pointer: fine) {
+  .pdf-viewer-button:hover:not(:disabled) {
+    border-color: var(--rule-strong);
+    background: var(--elevated);
+    color: var(--text);
+  }
 }
 
 .pdf-viewer-button:disabled {
@@ -201,5 +203,42 @@
 @media (prefers-reduced-motion: reduce) {
   .pdf-viewer-spinner {
     animation: none;
+  }
+}
+
+@media (max-width: 680px) {
+  .pdf-viewer-toolbar {
+    flex-wrap: wrap;
+  }
+
+  .pdf-viewer-button {
+    width: var(--touch);
+    height: var(--touch);
+    flex-basis: var(--touch);
+  }
+
+  .pdf-viewer-button:active:not(:disabled),
+  .pdf-viewer-retry:active {
+    background: var(--elevated);
+  }
+
+  .pdf-viewer-page-input input {
+    width: 56px;
+    height: var(--touch);
+  }
+
+  .pdf-viewer-retry {
+    min-height: var(--touch);
+  }
+
+  .pdf-viewer-page-shell {
+    justify-content: flex-start;
+    padding-bottom: calc(64px + max(16px, env(safe-area-inset-bottom)));
+    touch-action: pan-x pan-y;
+  }
+
+  .pdf-viewer-canvas {
+    flex: 0 0 auto;
+    margin-inline: auto;
   }
 }

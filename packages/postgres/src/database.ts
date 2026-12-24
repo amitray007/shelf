@@ -147,6 +147,8 @@ export interface CommentPostTable {
   abuse_browser: string | null;
   abuse_operating_system: string | null;
   abuse_expires_at: Date | null;
+  idempotency_key: string | null;
+  idempotency_fingerprint: string | null;
 }
 
 export interface ShareSessionReceiptTable {
@@ -290,6 +292,10 @@ export function createPostgresDatabase(options: PostgresDatabaseOptions): ShelfP
       ? {}
       : { idleTimeoutMillis: options.idleTimeoutMillis }),
     ...(options.ssl === undefined ? {} : { ssl: options.ssl }),
+  });
+  // Without a listener, losing an idle connection is an uncaught exception that kills the process.
+  pool.on('error', (error: Error & { code?: string }) => {
+    console.error('Shelf lost an idle PostgreSQL connection.', error.code ?? 'no error code');
   });
   return new Kysely<ShelfPostgresSchema>({ dialect: new PostgresDialect({ pool }) });
 }

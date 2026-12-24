@@ -82,6 +82,15 @@ export function remoteFailure(envelope: CanonicalErrorEnvelope): CliFailure {
   return new CliFailure(envelope, exitCodeForError(code, retryable));
 }
 
+/** Whether Shelf rejected the request itself, so a repeat must be a new operation. */
+export function isDefinitiveRejection(error: unknown): boolean {
+  return (
+    error instanceof CliFailure &&
+    error.exitCode === CLI_EXIT_CODES.validation &&
+    !error.envelope.error.retryable
+  );
+}
+
 export function jsonLine(value: unknown): string {
   return `${JSON.stringify(value)}\n`;
 }

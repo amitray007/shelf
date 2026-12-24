@@ -35,6 +35,7 @@ import { readViewerSessionCookie } from '../../routes/shares.js';
 import { readSlotCursor, slotCursor } from '../inspection.js';
 import { readSealedSheet } from '../sheets/content.js';
 import { liveSlotCaptureLimiter } from '../slot-captures.js';
+import { destroyStalledResponse } from '../stalled-writes.js';
 import {
   invalidSlot,
   MAX_SLOT_BYTES,
@@ -192,6 +193,7 @@ function slotDownloadLimiter() {
     if (active >= MAX_CONCURRENT_SLOT_DOWNLOADS)
       return rejectLiveRateLimit(reply, 'Too many live downloads are in progress.', 1);
     active += 1;
+    destroyStalledResponse(reply);
     try {
       await send();
       await waitForDownload(reply);
@@ -217,7 +219,7 @@ async function isProjectedSlot(
   return slots?.has(slot) ? settings : undefined;
 }
 
-async function sealedSlot(
+async function captureSealedSlot(
   repositories: LiveRepositories,
   dependencies: ShelfAppDependencies,
   artifactId: string,
@@ -249,13 +251,8 @@ async function sealedSlot(
     stale: false,
   };
   if (revalidate(reply, ['sealed', artifactId, revisionId, body, file.content.contentHash]))
-    return reply.code(304).send();
-  const rows = await dependencies.contentReader.read(file.content, { signal });
-  void reply
-    .type('application/json')
-    .send(addAbortSignal(signal, Readable.from(streamSealedRows(body, rows))));
-  await waitForDownload(reply);
-  return reply;
+    return undefined;
+  return { body, rows: await dependencies.contentReader.read(file.content, { signal }) };
 }
 
 export function registerDataSlotRoutes(
@@ -328,9 +325,22 @@ export function registerDataSlotRoutes(
       const { revisionId } = share.target;
       if (!isChartLiveType((await repository.getSettings(artifactId))?.liveType))
         throw new ShareNotFoundError();
-      return captureSlots(() =>
-        sealedSlot(repository, dependencies, artifactId, revisionId, slot, query, signal, reply),
+      const sealed = await captureSlots(() =>
+        captureSealedSlot(
+          repository,
+          dependencies,
+          artifactId,
+          revisionId,
+          slot,
+          query,
+          signal,
+          reply,
+        ),
       );
+      if (sealed === undefined) return reply.code(304).send();
+      return reply
+        .type('application/json')
+        .send(addAbortSignal(signal, Readable.from(streamSealedRows(sealed.body, sealed.rows))));
     }
     const captured = await captureSlots(() =>
       repository.withSlotRead(

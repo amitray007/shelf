@@ -10,6 +10,7 @@ import {
   boundCells,
   columnName,
   insertSheetAxis,
+  pasteSheetCells,
   projectSheetBindings,
   setSheetCells,
   sheetCellId,
@@ -23,6 +24,7 @@ import {
 import {
   type ClipboardEvent,
   type KeyboardEvent,
+  useCallback,
   useEffectEvent,
   type CSSProperties,
   useEffect,
@@ -33,6 +35,7 @@ import {
 } from 'react';
 import { createRoot } from 'react-dom/client';
 import * as Y from 'yjs';
+import { isPhone, usePhone } from '../../../components/sheet/phone.js';
 import { connectLiveYjs } from '../../connection/yjs.js';
 import type {
   LiveEditorModule,
@@ -48,6 +51,7 @@ import {
   type ScrollPosition,
   viewStateWriter,
 } from '../../view-state.js';
+import { formatClipboard, parseClipboard } from './clipboard.js';
 import './sheet.css';
 import {
   fetchLiveRead,
@@ -62,10 +66,15 @@ interface Position {
 }
 
 const origin = { row: 0, column: 0 };
-const rowHeight = 40;
 const rowHeader = 56;
 const columnWidth = 112;
 const clampWidth = (width: number) => Math.max(64, Math.min(600, width));
+interface Draft {
+  id: string;
+  input: string;
+  axes: SheetAxes;
+}
+
 const noBindingInputs: [string, SheetInput][] = [];
 interface BindingProjection {
   cells: [string, SheetInput][];
@@ -317,6 +326,8 @@ function Grid({
   provider,
   sync,
   sealedSlots,
+  initialIssue = '',
+  onPendingInput,
 }: {
   artifactId: string;
   viewKey: string;
@@ -326,6 +337,8 @@ function Grid({
   provider?: HocuspocusProvider;
   sync?: LiveSyncSource | undefined;
   sealedSlots?: ({ slotName: string } & SlotFreshnessData)[] | undefined;
+  initialIssue?: string;
+  onPendingInput?: (input: string | undefined) => void;
 }) {
   const model = document === undefined ? undefined : sheetModel(document);
   const [presence, setPresence] = useState(() =>
@@ -337,13 +350,17 @@ function Grid({
   );
   const { active, scroll: initialScroll } = selection;
   const [anchor, setAnchor] = useState(active);
-  const [draft, setDraft] = useState<{ id: string; input: string; axes: SheetAxes } | null>(null);
-  const [issue, setIssue] = useState('');
+  const [draft, setDraft] = useState<Draft | null>(null);
+  // Text entered before the connection dropped waits here until the sheet is editable again.
+  const [unsaved, setUnsaved] = useState<Draft | null>(null);
+  const [issue, setIssue] = useState(initialIssue);
   const resize = useRef<{ id: string; start: number; width: number } | null>(null);
   const [resized, setResized] = useState<{ id: string; width: number } | null>(null);
   const grid = useRef<HTMLDivElement>(null);
   const formula = useRef<HTMLInputElement>(null);
   const [view, setView] = useState({ top: 0, left: 0, height: 500, width: 900 });
+  const rowHeight = usePhone() ? 44 : 40;
+  const tappedAgain = useRef(false);
 
   useEffect(() => {
     if (!provider || !document) return;
@@ -459,26 +476,49 @@ function Grid({
       });
   }
 
-  function apply(changes: ReadonlyMap<string, SheetInput>, axes?: SheetAxes) {
-    if (!document || !model) return;
+  function attempt(change: () => void, fallback: string) {
     try {
-      setSheetCells(document, model, changes, axes);
+      change();
       setIssue('');
     } catch (error) {
-      setIssue(error instanceof Error ? error.message : 'The cells could not be updated.');
+      setIssue(error instanceof Error ? error.message : fallback);
     }
   }
 
+  function apply(changes: ReadonlyMap<string, SheetInput>, axes?: SheetAxes) {
+    if (!document || !model) return;
+    attempt(() => setSheetCells(document, model, changes, axes), 'The cells could not be updated.');
+  }
+
+  function save({ id, input, axes }: Draft) {
+    const format = model?.cells.get(id)?.format;
+    apply(new Map([[id, { input, ...(format === undefined ? {} : { format }) }]]), axes);
+  }
+
   function commit() {
-    if (draft !== null && editable && !bound.has(draft.id)) {
-      const format = model?.cells.get(draft.id)?.format;
-      apply(
-        new Map([[draft.id, { input: draft.input, ...(format === undefined ? {} : { format }) }]]),
-        draft.axes,
-      );
+    if (draft !== null) {
+      if (editable) save(draft);
+      else setUnsaved(draft);
     }
     setDraft(null);
   }
+
+  const saveUnsaved = useEffectEvent((pending: Draft) => {
+    save(pending);
+    setUnsaved(null);
+  });
+  useEffect(() => {
+    // oxlint-disable-next-line react/set-state-in-effect -- The reconnect that allows this write arrives as a prop.
+    if (editable && unsaved !== null) saveUnsaved(unsaved);
+  }, [editable, unsaved]);
+
+  const pendingInput = (draft ?? unsaved)?.input;
+  useEffect(() => onPendingInput?.(pendingInput), [onPendingInput, pendingInput]);
+  const unsavedInput = (id: string) => (unsaved?.id === id ? unsaved.input : undefined);
+  const offlineNotice =
+    !editable && pendingInput !== undefined
+      ? 'The sheet is offline. Your text will be saved when it reconnects.'
+      : '';
 
   function move(row: number, column: number, extend = false) {
     const next = {
@@ -556,46 +596,35 @@ function Grid({
   }
   function copy(event: ClipboardEvent<HTMLDivElement>) {
     if (event.target !== event.currentTarget) return;
-    const lines: string[] = [];
+    const records: string[][] = [];
     for (let row = range.top; row <= range.bottom; row++) {
       const line: string[] = [];
       for (let column = range.left; column <= range.right; column++) {
         const id = cellKey(rows, columns, { row, column });
         line.push(raw.get(id) ?? values.get(id) ?? '');
       }
-      lines.push(line.join('\t'));
+      records.push(line);
     }
-    event.clipboardData.setData('text/plain', lines.join('\n'));
+    event.clipboardData.setData('text/plain', formatClipboard(records));
     event.preventDefault();
   }
 
   function paste(event: ClipboardEvent<HTMLDivElement>) {
-    if (readonly || event.target !== event.currentTarget) return;
+    if (!editable || !document || !model || event.target !== event.currentTarget) return;
     event.preventDefault();
-    const changes = new Map<string, SheetInput>();
-    const lines = event.clipboardData
-      .getData('text/plain')
-      .replace(/\r?\n$/u, '')
-      .split(/\r?\n/u);
-    for (const [row, line] of lines.entries()) {
-      for (const [column, input] of line.split('\t').entries()) {
-        const r = active.row + row;
-        const c = active.column + column;
-        if (r < rows.length && c < columns.length)
-          changes.set(cellKey(rows, columns, { row: r, column: c }), { input });
-      }
-    }
-    apply(changes);
+    const records = parseClipboard(event.clipboardData.getData('text/plain'));
+    attempt(
+      () => pasteSheetCells(document, model, { row: range.top, column: range.left }, records),
+      'The cells could not be pasted.',
+    );
   }
 
   function add(axis: 'rows' | 'columns') {
     if (!model) return;
-    try {
-      insertSheetAxis(model, axis, model[axis].length, [crypto.randomUUID()]);
-      setIssue('');
-    } catch (error) {
-      setIssue(error instanceof Error ? error.message : 'The grid could not expand.');
-    }
+    attempt(
+      () => insertSheetAxis(model, axis, model[axis].length, [crypto.randomUUID()]),
+      'The grid could not expand.',
+    );
   }
 
   const startRow = Math.max(0, Math.floor(view.top / rowHeight) - 2);
@@ -643,10 +672,17 @@ function Grid({
         </span>
         <input
           aria-label="Formula bar"
+          enterKeyHint="done"
           ref={formula}
           aria-readonly={readonly}
           readOnly={readonly}
-          value={draft?.input ?? raw.get(activeId) ?? values.get(activeId) ?? ''}
+          value={
+            draft?.input ??
+            unsavedInput(activeId) ??
+            raw.get(activeId) ??
+            values.get(activeId) ??
+            ''
+          }
           onChange={(event) =>
             setDraft({
               id: draft?.id ?? activeId,
@@ -672,8 +708,8 @@ function Grid({
           sealed={sealedSlots !== undefined}
         />
       )}
-      {(issue || bindingError || computed.error) && (
-        <p role="alert">{issue || bindingError || computed.error}</p>
+      {(offlineNotice || issue || bindingError || computed.error) && (
+        <p role="alert">{offlineNotice || issue || bindingError || computed.error}</p>
       )}
       <div
         className="sheet-viewport"
@@ -812,6 +848,7 @@ function Grid({
                   const slot = bound.get(key);
                   const peers = presence.get(key);
                   return (
+                    // oxlint-disable-next-line jsx-a11y/click-events-have-key-events -- F2 and typing on the grid start editing.
                     <div
                       className="sheet-cell"
                       role="gridcell"
@@ -836,12 +873,19 @@ function Grid({
                       }
                       onMouseDown={(event) => {
                         event.preventDefault();
+                        tappedAgain.current = key === activeId;
                         grid.current?.focus();
                         select({ row, column }, event.shiftKey);
                       }}
                       onDoubleClick={() => formula.current?.focus()}
+                      // On a phone, a tap on the selected cell starts editing it.
+                      onClick={() => {
+                        if (tappedAgain.current && !readonly && isPhone()) formula.current?.focus();
+                      }}
                     >
-                      <span className="sheet-value">{values.get(key) ?? raw.get(key) ?? ''}</span>
+                      <span className="sheet-value">
+                        {unsavedInput(key) ?? values.get(key) ?? raw.get(key) ?? ''}
+                      </span>
                       {peers && (
                         <div className="sheet-cursors" aria-hidden="true">
                           {peers.map((cursor) => (
@@ -868,6 +912,8 @@ function ConnectedGrid({
     editable: boolean;
     viewKey: string;
     sync: LiveSyncSource | undefined;
+    initialIssue: string;
+    onPendingInput: (input: string | undefined) => void;
   }) {
   const { document } = provider;
   const [projection, setProjection] = useState(() => projectGrid(sheetModel(document)));
@@ -996,26 +1042,38 @@ function SealedSheet({
 }
 
 function SheetEditor(props: LiveEditorProps) {
-  const [session, setSession] = useState<{ provider: HocuspocusProvider; generation: number }>();
+  const [session, setSession] = useState<{
+    provider: HocuspocusProvider;
+    generation: number;
+    lostInput?: string | undefined;
+  }>();
+  const pendingInput = useRef<string>(undefined);
+  const [holdsInput, setHoldsInput] = useState(false);
+  const trackPendingInput = useCallback((input: string | undefined) => {
+    pendingInput.current = input;
+    setHoldsInput(input !== undefined);
+  }, []);
   const [state, setState] = useState<LiveSyncState>();
   const sync = props.sync;
   const shouldEdit = props.permission === 'edit';
-  const report = useEffectEvent((next: LiveSyncState) => {
-    setState(next);
-    props.onSync?.(next);
-  });
+  const report = useEffectEvent((next: LiveSyncState) => props.onSync?.(next));
+  useEffect(() => {
+    if (state) report({ ...state, pendingInput: holdsInput });
+  }, [holdsInput, state]);
   useEffect(() => {
     if (!sync) return;
     return connectLiveYjs({
       source: sync,
       artifactId: props.artifactId,
       edit: shouldEdit,
-      onState: (next) => report(next),
+      onState: setState,
       onDocument(provider, restored) {
-        setSession((prior) => ({
-          provider,
-          generation: (prior?.generation ?? 0) + Number(restored || prior?.provider !== provider),
-        }));
+        const lostInput = pendingInput.current;
+        setSession((prior) =>
+          restored || prior?.provider !== provider
+            ? { provider, generation: (prior?.generation ?? 0) + 1, lostInput }
+            : prior,
+        );
       },
     });
   }, [props.artifactId, shouldEdit, sync]);
@@ -1032,6 +1090,12 @@ function SheetEditor(props: LiveEditorProps) {
       artifactId={props.artifactId}
       provider={session.provider}
       sync={sync}
+      initialIssue={
+        session.lostInput === undefined
+          ? ''
+          : `The sheet was replaced before this text was saved: ${session.lostInput}`
+      }
+      onPendingInput={trackPendingInput}
       editable={state?.permission === 'edit' && state.connection === 'connected'}
     />
   );

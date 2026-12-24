@@ -356,8 +356,9 @@ export async function registerArtifactRoutes(
         target: { mode: 'latest' },
         expiresIn: '7d',
         purpose: 'artifact-recovery',
+        // updatedAt is the recovery time: retries replay one lease, a later recovery gets its own.
         idempotencyKey: `recovery-lease-${createHash('sha256')
-          .update(headers['idempotency-key'])
+          .update(`${headers['idempotency-key']}\u0000${artifact.updatedAt}`)
           .digest('hex')}`,
         requestId: request.id,
         signal,

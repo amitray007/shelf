@@ -9,6 +9,7 @@ import { Table } from '@cloudflare/kumo/components/table';
 import { CaretDownIcon } from '@phosphor-icons/react/CaretDown';
 import { CaretUpIcon } from '@phosphor-icons/react/CaretUp';
 import { CaretUpDownIcon } from '@phosphor-icons/react/CaretUpDown';
+import { ChatCircleIcon } from '@phosphor-icons/react/ChatCircle';
 import { DotsThreeIcon } from '@phosphor-icons/react/DotsThree';
 import { EyeIcon } from '@phosphor-icons/react/Eye';
 import { ShareNetworkIcon } from '@phosphor-icons/react/ShareNetwork';
@@ -40,6 +41,7 @@ import {
 } from 'react-router';
 import { ReviewAvatarImage, ReviewParticipantAvatar } from '../components/review/comment-card.js';
 import { isReviewThreadRead } from '../components/review/persistence.js';
+import { usePhone } from '../components/sheet/phone.js';
 import {
   DashboardApiError,
   loadArtifact,
@@ -232,6 +234,7 @@ export function ArtifactsPage() {
   const searchQuery = searchParams.get('search')?.trim() ?? '';
   const [searchInput, setSearchInput] = useState(searchQuery);
   const revalidator = useRevalidator();
+  const phone = usePhone();
   const [creating, setCreating] = useState(false);
   const [shareArtifact, setShareArtifact] = useState<Artifact>();
   const [deletingArtifact, setDeletingArtifact] = useState<Artifact>();
@@ -241,9 +244,6 @@ export function ArtifactsPage() {
     result: ArtifactDeletionResult;
     recoveryKey: string;
   }>();
-  const [recoveredArtifacts, setRecoveredArtifacts] = useState<ReadonlyMap<string, Artifact>>(
-    new Map(),
-  );
   const [recovering, setRecovering] = useState(false);
   const [recoveryError, setRecoveryError] = useState<string>();
   useEffect(() => {
@@ -293,14 +293,8 @@ export function ArtifactsPage() {
       sourceName,
     ].some((value) => value?.toLocaleLowerCase().includes(normalizedSearch) === true);
   };
-  const loadedArtifactIds = new Set(page.items.map((artifact) => artifact.artifactId));
-  const visibleArtifacts = [
-    ...[...recoveredArtifacts.values()].filter(
-      (artifact) => !loadedArtifactIds.has(artifact.artifactId) && matchesSearch(artifact),
-    ),
-    ...page.items.filter(matchesSearch),
-  ]
-    .filter((artifact) => !hiddenArtifactIds.has(artifact.artifactId))
+  const visibleArtifacts = page.items
+    .filter((artifact) => matchesSearch(artifact) && !hiddenArtifactIds.has(artifact.artifactId))
     .sort((left, right) => {
       const leftTimestamp = sort === 'created' ? left.createdAt : left.updatedAt;
       const rightTimestamp = sort === 'created' ? right.createdAt : right.updatedAt;
@@ -308,8 +302,7 @@ export function ArtifactsPage() {
         (order === 'asc' ? 1 : -1) * leftTimestamp.localeCompare(rightTimestamp) ||
         left.artifactId.localeCompare(right.artifactId)
       );
-    })
-    .slice(0, 10);
+    });
   const visibleArtifactKey = visibleArtifacts.map((artifact) => artifact.artifactId).join('\u0000');
   const visibleArtifactIds = useMemo(
     () => (visibleArtifactKey.length === 0 ? [] : visibleArtifactKey.split('\u0000')),
@@ -358,11 +351,10 @@ export function ArtifactsPage() {
   const nextPath = nextPagePath();
   const currentPath = `${location.pathname}${location.search}`;
   const previousPath = cursorTrail.at(-1);
-  const showRecoveredArtifact = (artifact: Artifact) => {
-    setRecoveredArtifacts((current) => new Map(current).set(artifact.artifactId, artifact));
+  const showRecoveredArtifact = (artifactId: string) => {
     setHiddenArtifactIds((current) => {
       const next = new Set(current);
-      next.delete(artifact.artifactId);
+      next.delete(artifactId);
       return next;
     });
     setRecentDeletion(undefined);
@@ -373,15 +365,13 @@ export function ArtifactsPage() {
     setRecovering(true);
     setRecoveryError(undefined);
     try {
-      const recovered = await recoverArtifact(
-        recentDeletion.artifact.artifactId,
-        recentDeletion.recoveryKey,
-      );
-      showRecoveredArtifact(recovered.artifact);
+      await recoverArtifact(recentDeletion.artifact.artifactId, recentDeletion.recoveryKey);
+      showRecoveredArtifact(recentDeletion.artifact.artifactId);
     } catch (caught) {
       if (caught instanceof DashboardApiError && caught.code === 'ARTIFACT_NOT_FOUND') {
         try {
-          showRecoveredArtifact(await loadArtifact(recentDeletion.artifact.artifactId));
+          await loadArtifact(recentDeletion.artifact.artifactId);
+          showRecoveredArtifact(recentDeletion.artifact.artifactId);
           return;
         } catch {
           // Preserve the original recovery failure when the artifact is still unavailable.
@@ -472,6 +462,8 @@ export function ArtifactsPage() {
             <div className="artifact-search-form">
               <Input
                 aria-label="Search artifacts"
+                enterKeyHint="search"
+                inputMode="search"
                 onChange={(event) => setSearchInput(event.currentTarget.value)}
                 placeholder="Title, description, or filename"
                 value={searchInput}
@@ -591,6 +583,18 @@ export function ArtifactsPage() {
                       <Table.Cell className="artifact-comments-cell">
                         {(() => {
                           const summary = commentSummaries.get(artifact.artifactId);
+                          if (phone) {
+                            return summary === undefined || summary.openThreadCount === 0 ? null : (
+                              <Link
+                                aria-label={`Open discussions for ${displayTitle}: ${summary.openThreadCount}`}
+                                className="artifact-discussion-link"
+                                to={`${artifactPath}?discussion=1`}
+                              >
+                                <ChatCircleIcon aria-hidden="true" size={16} />
+                                {summary.openThreadCount}
+                              </Link>
+                            );
+                          }
                           if (summary === undefined || summary.participantCount === 0) {
                             return (
                               <span className="artifact-comments-empty" title="No comments">
@@ -668,35 +672,39 @@ export function ArtifactsPage() {
                       </Table.Cell>
                       <Table.Cell className="artifact-actions-cell">
                         <div className="artifact-row-actions">
-                          {artifact.kind === 'live' ? (
-                            <LinkButton
-                              aria-label={`Open live editor for ${displayTitle}`}
-                              href={liveArtifactPath(workspaceId, artifact.artifactId)}
-                              icon={PencilSimpleIcon}
-                              shape="square"
-                              size="sm"
-                              variant="ghost"
-                            />
-                          ) : (
-                            <LinkButton
-                              aria-label={`Preview artifact ${displayTitle}`}
-                              href={`/preview/${encodeURIComponent(artifact.artifactId)}`}
-                              icon={EyeIcon}
-                              rel="noopener noreferrer"
-                              shape="square"
-                              size="sm"
-                              target="_blank"
-                              variant="ghost"
-                            />
+                          {phone ? null : (
+                            <>
+                              {artifact.kind === 'live' ? (
+                                <LinkButton
+                                  aria-label={`Open live editor for ${displayTitle}`}
+                                  href={liveArtifactPath(workspaceId, artifact.artifactId)}
+                                  icon={PencilSimpleIcon}
+                                  shape="square"
+                                  size="sm"
+                                  variant="ghost"
+                                />
+                              ) : (
+                                <LinkButton
+                                  aria-label={`Preview artifact ${displayTitle}`}
+                                  href={`/preview/${encodeURIComponent(artifact.artifactId)}`}
+                                  icon={EyeIcon}
+                                  rel="noopener noreferrer"
+                                  shape="square"
+                                  size="sm"
+                                  target="_blank"
+                                  variant="ghost"
+                                />
+                              )}
+                              <Button
+                                aria-label={`Share artifact ${displayTitle}`}
+                                icon={ShareNetworkIcon}
+                                onClick={() => setShareArtifact(artifact)}
+                                shape="square"
+                                size="sm"
+                                variant="ghost"
+                              />
+                            </>
                           )}
-                          <Button
-                            aria-label={`Share artifact ${displayTitle}`}
-                            icon={ShareNetworkIcon}
-                            onClick={() => setShareArtifact(artifact)}
-                            shape="square"
-                            size="sm"
-                            variant="ghost"
-                          />
                           <DropdownMenu>
                             <DropdownMenu.Trigger
                               render={
@@ -710,6 +718,38 @@ export function ArtifactsPage() {
                               }
                             />
                             <DropdownMenu.Content align="end">
+                              {phone ? (
+                                <>
+                                  {artifact.kind === 'live' ? (
+                                    <DropdownMenu.Item
+                                      icon={PencilSimpleIcon}
+                                      onClick={() =>
+                                        void navigate(
+                                          liveArtifactPath(workspaceId, artifact.artifactId),
+                                        )
+                                      }
+                                    >
+                                      Open live editor
+                                    </DropdownMenu.Item>
+                                  ) : (
+                                    <DropdownMenu.LinkItem
+                                      href={`/preview/${encodeURIComponent(artifact.artifactId)}`}
+                                      icon={EyeIcon}
+                                      rel="noopener noreferrer"
+                                      target="_blank"
+                                    >
+                                      Preview
+                                    </DropdownMenu.LinkItem>
+                                  )}
+                                  <DropdownMenu.Item
+                                    icon={ShareNetworkIcon}
+                                    onClick={() => setShareArtifact(artifact)}
+                                  >
+                                    Share
+                                  </DropdownMenu.Item>
+                                  <DropdownMenu.Separator />
+                                </>
+                              ) : null}
                               <DropdownMenu.Item
                                 icon={TrashIcon}
                                 onClick={() => setDeletingArtifact(artifact)}

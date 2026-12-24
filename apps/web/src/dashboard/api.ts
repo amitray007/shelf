@@ -60,13 +60,6 @@ import {
   type WorkspaceDeleteResult,
 } from '@shelf/contracts';
 
-export class DashboardAuthenticationError extends Error {
-  constructor() {
-    super('Dashboard authentication is required.');
-    this.name = 'DashboardAuthenticationError';
-  }
-}
-
 export class DashboardApiError extends Error {
   readonly code: string;
 
@@ -74,6 +67,16 @@ export class DashboardApiError extends Error {
     super(message);
     this.name = 'DashboardApiError';
     this.code = code;
+  }
+}
+
+export class DashboardAuthenticationError extends DashboardApiError {
+  constructor() {
+    super(
+      'AUTHENTICATION_REQUIRED',
+      'Your session has ended. Sign in again in another tab, then try again here.',
+    );
+    this.name = 'DashboardAuthenticationError';
   }
 }
 
@@ -102,8 +105,22 @@ async function dashboardFetch(input: RequestInfo | URL, init: RequestInit = {}):
   }
 }
 
+const sessionExpiredListeners = new Set<() => void>();
+
+/** Reports every request the server rejects because the session ended. Returns the unsubscribe. */
+export function onDashboardSessionExpired(listener: () => void): () => void {
+  sessionExpiredListeners.add(listener);
+  return () => sessionExpiredListeners.delete(listener);
+}
+
+function assertSessionActive(response: Response): void {
+  if (response.status !== 401) return;
+  for (const listener of sessionExpiredListeners) listener();
+  throw new DashboardAuthenticationError();
+}
+
 async function responseValue(response: Response): Promise<unknown> {
-  if (response.status === 401) throw new DashboardAuthenticationError();
+  assertSessionActive(response);
   let value: unknown;
   try {
     value = await response.json();
@@ -578,7 +595,7 @@ export async function loadFolderEntryBytes(
     `/api/v1/revisions/${encodeURIComponent(revisionId)}/tree/content?${query}`,
     requestOptions(signal === undefined ? undefined : { signal }),
   );
-  if (response.status === 401) throw new DashboardAuthenticationError();
+  assertSessionActive(response);
   if (!response.ok) {
     throw new DashboardApiError('CONTENT_UNAVAILABLE', 'The folder file is unavailable.');
   }
@@ -607,7 +624,7 @@ export async function loadRevisionBytes(
     `/api/v1/revisions/${encodeURIComponent(revisionId)}/content`,
     requestOptions(signal === undefined ? undefined : { signal }),
   );
-  if (response.status === 401) throw new DashboardAuthenticationError();
+  assertSessionActive(response);
   if (!response.ok) {
     throw new DashboardApiError('CONTENT_UNAVAILABLE', 'The revision content is unavailable.');
   }

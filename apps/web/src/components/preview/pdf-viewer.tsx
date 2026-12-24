@@ -8,6 +8,7 @@ import { WarningCircleIcon } from '@phosphor-icons/react/WarningCircle';
 import type { CSSProperties, KeyboardEvent } from 'react';
 import { useCallback, useEffect, useRef, useState } from 'react';
 import { ViewerToolbarContent } from '../viewer-controls.js';
+import { anchoredScroll, type PinchPoint, pinchScale, usePinch } from './pinch.js';
 import './pdf-viewer.css';
 
 /**
@@ -388,6 +389,44 @@ export function PdfViewer({
     setFitWidth(true);
     persistZoom(undefined);
   };
+
+  const pinched = useRef<{ zoom: number; width: number; height: number; applied: number } | null>(
+    null,
+  );
+  const resizeCanvas = (nextZoom: number, midpoint?: PinchPoint) => {
+    const canvas = canvasRef.current;
+    const shell = pageShellRef.current;
+    const from = pinched.current;
+    if (canvas === null || shell === null || from === null) return;
+    const ratio = nextZoom / from.applied;
+    const frame = shell.getBoundingClientRect();
+    canvas.style.width = `${(from.width * nextZoom) / from.zoom}px`;
+    canvas.style.height = `${(from.height * nextZoom) / from.zoom}px`;
+    if (midpoint !== undefined) {
+      shell.scrollLeft = anchoredScroll(shell.scrollLeft, midpoint.x - frame.left, ratio);
+      shell.scrollTop = anchoredScroll(shell.scrollTop, midpoint.y - frame.top, ratio);
+    }
+    from.applied = nextZoom;
+  };
+  usePinch(pageShellRef, {
+    start: () => {
+      const bounds = canvasRef.current?.getBoundingClientRect();
+      const from = fitWidth ? renderedZoom : zoom;
+      pinched.current =
+        bounds === undefined || pageCount === 0
+          ? null
+          : { zoom: from, width: bounds.width, height: bounds.height, applied: from };
+      return from;
+    },
+    move: (startZoom, ratio, midpoint) => {
+      resizeCanvas(pinchScale(startZoom, 1, ratio, MIN_ZOOM, MAX_ZOOM), midpoint);
+    },
+    end: () => {
+      const from = pinched.current;
+      pinched.current = null;
+      if (from !== null && from.applied !== from.zoom) setManualZoom(from.applied);
+    },
+  });
 
   const onKeyDown = (event: KeyboardEvent<HTMLDivElement>) => {
     if (event.target !== event.currentTarget) return;

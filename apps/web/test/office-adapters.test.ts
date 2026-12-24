@@ -10,7 +10,10 @@ import {
   WORKBOOK_ADAPTER_INTEGRATION,
   type WorkbookParserModule,
 } from '../src/components/preview/office-adapters.js';
-import { loadWorkbookPreviewAdapter } from '../src/components/preview/office-parser-bindings.js';
+import {
+  createReadExcelFileParser,
+  loadWorkbookPreviewAdapter,
+} from '../src/components/preview/office-parser-bindings.js';
 import { WorkbookSheetGrid } from '../src/components/preview/workbook-preview.js';
 
 const TINY_XLSX_BASE64 =
@@ -434,5 +437,26 @@ describe('office adapter factories', () => {
     const sheet = result.sheets[0];
     expect(sheet).toMatchObject({ columnCount: 2, name: 'Summary', rowCount: 2 });
     expect(sheet?.cells.map((cell) => cell.value)).toEqual(['Revenue', '42', '42', 'Safe & inert']);
+  });
+
+  it('prints a date without a time as a plain date', async () => {
+    const parser = createReadExcelFileParser({
+      default: async () => [
+        {
+          data: [[new Date('2024-01-05T00:00:00.000Z'), new Date('2024-01-05T13:30:00.000Z')]],
+          sheet: 'Dates',
+        },
+      ],
+    });
+    const { sheets } = await parser.read(new ArrayBuffer(0), {
+      externalLinks: 'ignore',
+      format: 'xlsx',
+      formulas: 'inert',
+      macros: 'ignore',
+    });
+    expect(sheets[0]?.cells.map((cell) => cell.displayText)).toEqual([
+      '2024-01-05',
+      '2024-01-05T13:30:00.000Z',
+    ]);
   });
 });

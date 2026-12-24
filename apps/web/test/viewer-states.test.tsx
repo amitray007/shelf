@@ -35,6 +35,7 @@ import {
   reviewPanelStorageKey,
   reviewSurfaceVisible,
 } from '../src/components/review/use-review.js';
+import { sourceExcerpt } from '../src/components/source-excerpt.js';
 import {
   UnavailableView,
   ViewerRail,
@@ -228,6 +229,7 @@ describe('viewer content states', () => {
     const html = renderToStaticMarkup(
       <ViewerSidebarSplit
         content={<main>Preview</main>}
+        onClose={() => undefined}
         sidebarOpen
         sidebar={<aside>Sidebar</aside>}
       />,
@@ -240,7 +242,7 @@ describe('viewer content states', () => {
 
   it('resolves public sidebar defaults and explicit state per share revision', () => {
     const storage = reviewTestStorage();
-    vi.stubGlobal('window', { localStorage: storage, innerWidth: 1280 });
+    vi.stubGlobal('window', { localStorage: storage });
     const folderResolution = {
       ...FOLDER_RESOLUTION,
       shareId: `shr_${'f'.repeat(22)}`,
@@ -254,11 +256,12 @@ describe('viewer content states', () => {
     expect(readViewerSidebarOpen(FILE_RESOLUTION)).toBe(false);
     expect(readViewerSidebarOpen(folderResolution)).toBe(true);
 
-    vi.stubGlobal('window', { localStorage: storage, innerWidth: 390 });
+    // On a phone the panel is a sheet over the artifact, so a visit never starts with it open.
+    vi.stubGlobal('window', { localStorage: storage, matchMedia: () => ({ matches: true }) });
     expect(readViewerSidebarOpen(folderResolution)).toBe(false);
     storage.setItem(reviewPanelStorageKey(folderResolution), 'open');
-    expect(readViewerSidebarOpen(folderResolution)).toBe(true);
-    vi.stubGlobal('window', { localStorage: storage, innerWidth: 1280 });
+    expect(readViewerSidebarOpen(folderResolution)).toBe(false);
+    vi.stubGlobal('window', { localStorage: storage });
 
     storage.setItem(reviewPanelStorageKey(FILE_RESOLUTION), 'open');
     storage.setItem(reviewPanelStorageKey(folderResolution), 'closed');
@@ -966,6 +969,29 @@ describe('viewer content states', () => {
     expect(html).toContain('Opening artifact…');
     expect(html).toContain('artifact-loading-state');
     expect(html).not.toContain('file-loading-skeleton');
+  });
+
+  it('shows only the start of a large source with a notice and the download action', () => {
+    const source = Array.from({ length: 6_000 }, (_, index) => `line ${index + 1}`).join('\n');
+    const excerpt = sourceExcerpt(source);
+    expect(excerpt).toMatchObject({ lineCount: 5_000, truncated: true });
+    expect(excerpt.text.endsWith('\nline 5000')).toBe(true);
+    const html = renderToStaticMarkup(
+      <SourceView download={<button type="button">Download</button>} source={source} />,
+    );
+    expect(html).toContain('Showing the first 5,000 lines');
+    expect(html).toContain('>Download</button>');
+  });
+
+  it('cuts a source by characters at a line boundary and keeps small sources whole', () => {
+    const line = 'x'.repeat(99_999);
+    expect(sourceExcerpt(`${line}\n`.repeat(8))).toEqual({
+      lineCount: 5,
+      text: Array.from({ length: 5 }, () => line).join('\n'),
+      truncated: true,
+    });
+    expect(sourceExcerpt('x'.repeat(600_000)).text).toHaveLength(500_000);
+    expect(sourceExcerpt('a\r\nb\n')).toEqual({ lineCount: 3, text: 'a\r\nb\n', truncated: false });
   });
 
   it('exposes practical source controls without comment affordances outside review', () => {

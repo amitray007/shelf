@@ -67,10 +67,9 @@ describe('artifact index presentation', () => {
 
     expect(source).toContain('width: 128px;');
     expect(source).toContain('width: 0;');
-    expect(source).toContain('width: 144px;');
-    expect(source).toContain('width: 142px;');
+    expect(source).toContain('grid-template-columns: minmax(0, 1fr) auto auto;');
+    expect(source).toContain('min-height: var(--touch);');
     expect(source).toContain('min-width: 0;');
-    expect(source).toMatch(/(["'])comments actions\1;/u);
     expect(source).toContain('.artifact-comments-popover');
     expect(source).toContain('.artifact-table th.artifact-updated-cell');
     expect(source).toContain('text-overflow: clip;');

@@ -64,7 +64,7 @@ export function TrashPage() {
         `dashboard-trash-recover-${crypto.randomUUID()}`,
       );
       setRemoved((current) => new Set(current).add(artifactId));
-      setRecoveryLink(result.recoveryShare.url);
+      setRecoveryLink(new URL(result.recoveryShare.url, window.location.origin).href);
       void revalidator.revalidate();
     } catch (caught) {
       setError(caught instanceof DashboardApiError ? caught.message : 'Artifact recovery failed.');
@@ -119,6 +119,8 @@ export function TrashPage() {
         <div className="artifact-search-form">
           <Input
             aria-label="Search Trash"
+            enterKeyHint="search"
+            inputMode="search"
             onChange={(event) => setSearch(event.currentTarget.value)}
             placeholder="Artifact ID, title, description, or filename"
             value={search}
@@ -136,7 +138,7 @@ export function TrashPage() {
         </section>
       ) : (
         <div className="artifact-table-wrap">
-          <Table aria-label="Trash" className="artifact-table" layout="fixed">
+          <Table aria-label="Trash" className="artifact-table trash-table" layout="fixed">
             <Table.Header variant="compact">
               <Table.Row>
                 <Table.Head>Artifact</Table.Head>

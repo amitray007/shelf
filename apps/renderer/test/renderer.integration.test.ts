@@ -255,6 +255,26 @@ describe('isolated HTML renderer', () => {
     );
   });
 
+  it('accepts the longest viewer token with a long non-Latin folder path', async () => {
+    let received: unknown;
+    const app = await createRendererApp({
+      appOrigin,
+      resolver: {
+        async resolveHtml(request) {
+          received = request;
+          return { status: 'unavailable' };
+        },
+      },
+    });
+    apps.push(app);
+    const longToken = 't'.repeat(4_096);
+    const path = `${`${'\u6587'.repeat(80)}/`.repeat(4)}index.html`;
+
+    await postRender(app, { path, viewerToken: longToken });
+
+    expect(received).toMatchObject({ path, viewerToken: longToken });
+  });
+
   it('passes an exact portable folder path through the opaque form boundary', async () => {
     const resolveHtml = vi.fn(async () => ({
       status: 'available' as const,
@@ -424,7 +444,7 @@ describe('isolated HTML renderer', () => {
         'content-type': 'application/x-www-form-urlencoded',
         origin: 'null',
       },
-      payload: `nonce=${'n'.repeat(22)}&padding=${'x'.repeat(3_000)}`,
+      payload: `nonce=${'n'.repeat(22)}&padding=${'x'.repeat(13_000)}`,
     });
 
     expect(response.statusCode).toBe(404);
@@ -803,6 +823,39 @@ describe('folder sessions', () => {
     );
     const script = await get(app, `${sessionPath}js/app.js`, {});
     expect(script.headers['content-type']).toBe('text/javascript');
+  });
+
+  it('does not let browsers cache a temporary folder file failure', async () => {
+    const app = await createRendererApp({
+      appOrigin,
+      resolver: {
+        async resolveHtml() {
+          return {
+            status: 'folder',
+            authority: { type: 'public', publicCode: 'AbCdEf0123_-' },
+            revisionId: 'rev_AAAAAAAAAAAAAAAAAAAAAA',
+            path: 'index.html',
+          };
+        },
+        async readFolderFile() {
+          return {
+            kind: 'file',
+            mediaType: 'text/css',
+            byteCount: 6,
+            async read() {
+              throw new Error('storage unavailable');
+            },
+          };
+        },
+      },
+    });
+    apps.push(app);
+    const { sessionPath } = await openSession(app, 'index.html', 'AbCdEf0123_-');
+
+    const response = await get(app, `${sessionPath}site.css`);
+
+    expect(response.statusCode).toBe(503);
+    expect(response.headers['cache-control']).toBe('no-store, no-transform');
   });
 
   it('streams a slow file past the handler deadline', async () => {

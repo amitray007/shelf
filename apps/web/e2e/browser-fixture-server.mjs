@@ -89,6 +89,14 @@ const markdownFixture = [
   '```',
 ].join('\n');
 
+const shareNotFound = {
+  error: {
+    code: 'SHARE_NOT_FOUND',
+    message: 'The requested share was not found.',
+    retryable: false,
+    requestId: 'fixture',
+  },
+};
 const fixtureRoot = resolve(fileURLToPath(new URL('../dist/', import.meta.url)));
 const e2eAssetRoot = resolve(fileURLToPath(new URL('assets/', import.meta.url)));
 const richFixturesByShareId = new Map(
@@ -808,7 +816,7 @@ async function api(request, response, url) {
       (value.secret === shareSecret && Object.keys(value).length === 2) ||
       (value.token === viewerToken && Object.keys(value).length === 2);
     if (!knownShare || !validSession || !validAuthority) {
-      json(response, 404, {});
+      json(response, 404, shareNotFound);
       return;
     }
     const result = {
@@ -843,7 +851,7 @@ async function api(request, response, url) {
       (!selectedPrevious && Object.keys(value).length !== 1) ||
       (selectedPrevious && Object.keys(value).length !== 2)
     ) {
-      json(response, 404, {});
+      json(response, 404, shareNotFound);
       return;
     }
     if (selectedPrevious) {
@@ -886,7 +894,7 @@ async function api(request, response, url) {
       value.token !== viewerToken ||
       ![folderResolution.revision.revisionId, previousFolderRevisionId].includes(selectedRevisionId)
     ) {
-      json(response, 404, {});
+      json(response, 404, shareNotFound);
       return;
     }
     if (path.endsWith('/tree/content')) {
@@ -919,7 +927,7 @@ async function api(request, response, url) {
       (!selectedPrevious && Object.keys(value).length !== 1) ||
       (selectedPrevious && Object.keys(value).length !== 2)
     ) {
-      json(response, 404, {});
+      json(response, 404, shareNotFound);
       return;
     }
     if (selectedPrevious) {
@@ -966,7 +974,7 @@ async function api(request, response, url) {
       (!selectedPrevious && !selectedLatest && Object.keys(value).length !== 1) ||
       ((selectedPrevious || selectedLatest) && Object.keys(value).length !== 2)
     ) {
-      json(response, 404, {});
+      json(response, 404, shareNotFound);
       return;
     }
     const isMarkdown = path.includes(markdownShareId);
@@ -989,7 +997,7 @@ async function api(request, response, url) {
     const value = JSON.parse(await body(request));
     const fixture = richFixturesByShareId.get(protectedResolutionMatch[1]);
     if (fixture === undefined || value.token !== viewerToken || Object.keys(value).length !== 1) {
-      json(response, 404, {});
+      json(response, 404, shareNotFound);
       return;
     }
     json(response, 200, fixture.resolution);
@@ -1007,7 +1015,7 @@ async function api(request, response, url) {
       (value.revisionId !== undefined &&
         value.revisionId !== fixture.resolution.revision.revisionId)
     ) {
-      json(response, 404, {});
+      json(response, 404, shareNotFound);
       return;
     }
     await sendRichContent(request, response, fixture);
@@ -1018,7 +1026,7 @@ async function api(request, response, url) {
   if (request.method === 'GET' && protectedPreviewMatch !== null) {
     const fixture = richFixturesByShareId.get(protectedPreviewMatch[1]);
     if (fixture === undefined || !hasViewerCookie(request, protectedPreviewMatch[1])) {
-      json(response, 404, {});
+      json(response, 404, shareNotFound);
       return;
     }
     previewRequests.push({ shareId: fixture.shareId, url: request.url });
@@ -1031,7 +1039,7 @@ async function api(request, response, url) {
   if (request.method === 'GET' && publicResolutionMatch !== null) {
     const fixture = richFixturesByPublicCode.get(publicResolutionMatch[1]);
     if (fixture === undefined) {
-      json(response, 404, {});
+      json(response, 404, shareNotFound);
       return;
     }
     json(response, 200, fixture.resolution);
@@ -1041,7 +1049,7 @@ async function api(request, response, url) {
   if (request.method === 'GET' && publicContentMatch !== null) {
     const fixture = richFixturesByPublicCode.get(publicContentMatch[1]);
     if (fixture === undefined) {
-      json(response, 404, {});
+      json(response, 404, shareNotFound);
       return;
     }
     await sendRichContent(request, response, fixture);
@@ -1052,7 +1060,7 @@ async function api(request, response, url) {
   if (request.method === 'GET' && publicPreviewMatch !== null) {
     const fixture = richFixturesByPublicCode.get(publicPreviewMatch[1]);
     if (fixture === undefined) {
-      json(response, 404, {});
+      json(response, 404, shareNotFound);
       return;
     }
     previewRequests.push({ shareId: fixture.shareId, url: request.url });
@@ -1067,7 +1075,7 @@ async function api(request, response, url) {
   if (request.method === 'POST' && viewerCommentsMatch) {
     const value = JSON.parse(await body(request));
     if (path.includes('/shares/') && value.token !== viewerToken) {
-      json(response, 404, {});
+      json(response, 404, shareNotFound);
       return;
     }
     const discussionResolution = [folderResolution, markdownResolution].find((resolution) =>
@@ -1096,7 +1104,26 @@ async function api(request, response, url) {
   });
 }
 
+const failedChunks = new Set();
+
+// The cookie `shelf-browser-fail-chunk=<name>.<once or always>.<run>` breaks one built chunk.
+// The failure comes from the server because request interception changes how WebKit caches it.
+function failsChunk(request, pathname) {
+  const cookie = /shelf-browser-fail-chunk=([^;]+)/u.exec(request.headers.cookie ?? '')?.[1];
+  if (cookie === undefined) return false;
+  const [name, times] = cookie.split('.');
+  if (!pathname.startsWith(`/assets/${name}-`) || !pathname.endsWith('.js')) return false;
+  if (times === 'once' && failedChunks.has(cookie)) return false;
+  failedChunks.add(cookie);
+  return true;
+}
+
 async function staticFile(request, response, url) {
+  if (failsChunk(request, url.pathname)) {
+    response.writeHead(503, { 'cache-control': 'no-store' });
+    response.end();
+    return;
+  }
   let decodedPath;
   try {
     decodedPath = decodeURIComponent(url.pathname);

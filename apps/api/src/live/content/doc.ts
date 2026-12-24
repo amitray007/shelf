@@ -1,11 +1,10 @@
 import { ArtifactNotFoundError, type LiveStateRepository } from '@shelf/core';
-import { liveDocExtensions, MarkdownManager } from '@shelf/core/live/doc';
+import { liveMarkdown } from '@shelf/core/live/doc';
 import { replayYjsState } from '@shelf/core/live/yjs';
 import * as Y from 'yjs';
 import { readRichText } from './rich-text.js';
 
 export { docSchema } from './rich-text.js';
-const markdown = new MarkdownManager({ extensions: liveDocExtensions() });
 
 export function readDoc(document: Y.Doc) {
   return readRichText(document, 'doc');
@@ -31,5 +30,5 @@ export function readDocContent(document: Y.Doc, format: 'json' | 'markdown') {
   const json: Record<string, unknown> = readDoc(document).toJSON();
   return format === 'json'
     ? { format, content: json }
-    : { format, content: markdown.serialize(json) };
+    : { format, content: liveMarkdown().serialize(json) };
 }

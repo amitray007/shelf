@@ -398,6 +398,7 @@ export function WorkbookPreview({
   const [loading, setLoading] = useState(true);
   const [errorMessage, setErrorMessage] = useState<string | undefined>();
   const [reloadToken, setReloadToken] = useState(0);
+  const { byteCount, fileName, format, mediaType } = metadata;
 
   useEffect(() => {
     let disposed = false;
@@ -421,7 +422,13 @@ export function WorkbookPreview({
     const adapterPromise =
       adapter === undefined ? loadWorkbookPreviewAdapter() : Promise.resolve(adapter);
     void adapterPromise
-      .then((resolvedAdapter) => resolvedAdapter.load(src, metadata, { signal: controller.signal }))
+      .then((resolvedAdapter) =>
+        resolvedAdapter.load(
+          src,
+          { byteCount, fileName, format, mediaType },
+          { signal: controller.signal },
+        ),
+      )
       .then((nextModel) => {
         if (disposed) return undefined;
         const bounded = boundWorkbookModel(nextModel, limits);
@@ -456,7 +463,7 @@ export function WorkbookPreview({
       controller.abort();
     };
     // oxlint-disable-next-line react/exhaustive-effect-dependencies -- The retry token explicitly restarts the preview request.
-  }, [adapter, initialSheet, limits, metadata, reloadToken, src]);
+  }, [adapter, byteCount, fileName, format, initialSheet, limits, mediaType, reloadToken, src]);
 
   const sheet = model?.sheets[selectedSheet];
   const previewClassName = ['workbook-preview', className].filter(Boolean).join(' ');

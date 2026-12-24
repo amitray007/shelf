@@ -24,7 +24,7 @@ export const WorkspaceCreateResultSchema = Type.Object(
     workspaceId: WorkspaceIdSchema,
     actions: Type.Array(DashboardCredentialActionSchema, {
       minItems: 2,
-      maxItems: 2,
+      maxItems: 4,
       uniqueItems: true,
     }),
   },

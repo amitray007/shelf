@@ -22,15 +22,15 @@ import {
   selectRenderer,
   usesPreviewUrl,
 } from './rendering.js';
+import { FOLDER_LANDING_FILES } from './folder-landing.js';
 import { consumeShareBoot, prepareShareOpen } from './share-boot.js';
 import type { FileShareResolution, FolderShareResolution } from './share-types.js';
 import { isFileShareResolution, isFolderShareResolution } from './share-types.js';
 import { consumeViewerRecovery } from './viewer-retry.js';
 
-// Mirrors the folder browser's landing choice. A miss only costs one small extra request.
-const FOLDER_LANDING_FILES = ['index.html', 'index.htm', 'README.md', 'readme.md'];
 const MAX_SPECULATIVE_FOLDER_FILE_BYTES = 1024 * 1024;
 
+// Mirrors the folder browser's landing choice. A miss only costs one small extra request.
 export function folderLandingFile(entries: readonly FolderEntry[]): string | undefined {
   for (const path of FOLDER_LANDING_FILES) {
     const entry = entries.find((item) => item.kind === 'file' && item.path === path);
