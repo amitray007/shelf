@@ -1,3 +1,5 @@
+import { warmModule } from './module-recovery.js';
+
 export type PassiveRenderer =
   | { readonly kind: 'text' }
   | { readonly kind: 'json' }
@@ -291,27 +293,28 @@ export function prefetchRendererModules(revision: {
   // Prefetch is best effort. The mounted lazy module retries and sends failures
   // through the route's existing error boundary.
   if (revision.kind === 'live') return;
-  const warm = (load: Promise<unknown>) => void load.catch(() => undefined);
   if (revision.kind === 'folder') {
-    warm(import('./components/folder-browser.js'));
+    warmModule(import('./components/folder-browser.js'));
     return;
   }
   const renderer = selectRenderer(revision.mediaType, undefined, revision.originalFileName);
-  if (renderer.kind === 'markdown') warm(import('./components/markdown-view.js'));
-  if (renderer.kind === 'image') warm(import('./components/preview/image-preview.js'));
-  if (renderer.kind === 'table') warm(import('./components/preview/delimited-table-preview.js'));
-  if (renderer.kind === 'json') warm(import('./components/preview/structured-data-preview.js'));
-  if (renderer.kind === 'pdf') warm(import('./components/preview/pdf-preview.js'));
+  if (renderer.kind === 'markdown') warmModule(import('./components/markdown-view.js'));
+  if (renderer.kind === 'image') warmModule(import('./components/preview/image-preview.js'));
+  if (renderer.kind === 'table')
+    warmModule(import('./components/preview/delimited-table-preview.js'));
+  if (renderer.kind === 'json')
+    warmModule(import('./components/preview/structured-data-preview.js'));
+  if (renderer.kind === 'pdf') warmModule(import('./components/preview/pdf-preview.js'));
   if (renderer.kind === 'audio' || renderer.kind === 'video') {
-    warm(import('./components/preview/media-preview.js'));
+    warmModule(import('./components/preview/media-preview.js'));
   }
   if (renderer.kind === 'docx') {
-    warm(import('./components/preview/office-document-preview.js'));
-    warm(import('./components/preview/office-parser-bindings.js'));
+    warmModule(import('./components/preview/office-document-preview.js'));
+    warmModule(import('./components/preview/office-parser-bindings.js'));
   }
   if (renderer.kind === 'workbook') {
-    warm(import('./components/preview/workbook-preview.js'));
-    warm(import('./components/preview/office-parser-bindings.js'));
+    warmModule(import('./components/preview/workbook-preview.js'));
+    warmModule(import('./components/preview/office-parser-bindings.js'));
   }
 }
 

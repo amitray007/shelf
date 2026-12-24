@@ -1104,7 +1104,26 @@ async function api(request, response, url) {
   });
 }
 
+const failedChunks = new Set();
+
+// The cookie `shelf-browser-fail-chunk=<name>.<once or always>.<run>` breaks one built chunk.
+// The failure comes from the server because request interception changes how WebKit caches it.
+function failsChunk(request, pathname) {
+  const cookie = /shelf-browser-fail-chunk=([^;]+)/u.exec(request.headers.cookie ?? '')?.[1];
+  if (cookie === undefined) return false;
+  const [name, times] = cookie.split('.');
+  if (!pathname.startsWith(`/assets/${name}-`) || !pathname.endsWith('.js')) return false;
+  if (times === 'once' && failedChunks.has(cookie)) return false;
+  failedChunks.add(cookie);
+  return true;
+}
+
 async function staticFile(request, response, url) {
+  if (failsChunk(request, url.pathname)) {
+    response.writeHead(503, { 'cache-control': 'no-store' });
+    response.end();
+    return;
+  }
   let decodedPath;
   try {
     decodedPath = decodeURIComponent(url.pathname);
