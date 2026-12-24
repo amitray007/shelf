@@ -302,6 +302,35 @@ suite('live artifact HTTP routes with PostgreSQL', () => {
     expect(await set({ rowCap: 30 })).toMatchObject({ rowCap: 30, retainVersions: 500 });
   });
 
+  it('appends valid rows after the schema becomes stricter than the stored rows', async () => {
+    const artifactId = await create({ slots: [{ slotName: 'revenue', ...declaration }] });
+    const url = `${createPath}/${artifactId}/slots/revenue`;
+    const push = (idempotencyKey: string, count: number) =>
+      app.inject({
+        method: 'POST',
+        url: `${url}/versions`,
+        headers: headers('feeder'),
+        payload: { idempotencyKey, rows: [{ count }] },
+      });
+    expect((await push('first', 1)).statusCode).toBe(200);
+    const stricter = await app.inject({
+      method: 'PUT',
+      url,
+      headers: headers('editor'),
+      payload: {
+        ...declaration,
+        schema: { ...declaration.schema, properties: { count: { type: 'integer', minimum: 10 } } },
+      },
+    });
+    expect(stricter.statusCode).toBe(200);
+    const invalid = await push('invalid', 2);
+    expect(invalid.statusCode).toBe(400);
+    expect(invalid.json()).toMatchObject({ error: { details: [{ field: 'rows/0/count' }] } });
+    expect((await push('second', 12)).statusCode).toBe(200);
+    const read = await app.inject({ method: 'GET', url, headers: headers('viewer') });
+    expect(read.json()).toMatchObject({ version: 2, rows: [{ count: 1 }, { count: 12 }] });
+  });
+
   it('serves the committed timestamp and revalidates freshness as time and data change', async () => {
     const artifactId = await create({
       slots: [{ slotName: 'revenue', ...declaration, staleAfter: 60 }],

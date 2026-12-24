@@ -293,7 +293,7 @@ export async function pushLiveSlot(
     signal.throwIfAborted();
     const combined = previous === undefined ? rows : [...parseSlotRows(previous.rows), ...rows];
     enforceRowCap(combined.length);
-    validateSlotRows(slot.schema, combined);
+    validateSlotRows(slot.schema, rows);
     const payload = await storeSlotPayload(contentStore, combined, signal);
     let mayHaveCommitted = false;
     try {
