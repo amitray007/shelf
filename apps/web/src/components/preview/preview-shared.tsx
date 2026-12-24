@@ -1,4 +1,5 @@
-import { type KeyboardEvent, type ReactNode, useId, useRef } from 'react';
+import { type KeyboardEvent, type ReactNode, useId, useMemo, useRef } from 'react';
+import { SourceExcerptNotice, sourceExcerpt } from '../source-excerpt.js';
 
 import './structured-data-preview.css';
 
@@ -96,11 +97,13 @@ export function SourcePane({
   readonly source: string;
   readonly label?: string;
 }) {
+  const excerpt = useMemo(() => sourceExcerpt(source), [source]);
   return (
     <section aria-label={label} className="preview-source-shell">
+      <SourceExcerptNotice excerpt={excerpt} />
       {/* oxlint-disable-next-line jsx-a11y/no-noninteractive-tabindex -- Keyboard users need to focus and scroll this preview region. */}
       <pre className="preview-source" tabIndex={0}>
-        {source}
+        {excerpt.text}
       </pre>
     </section>
   );

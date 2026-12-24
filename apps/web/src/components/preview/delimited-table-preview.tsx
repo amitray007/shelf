@@ -466,8 +466,8 @@ export function DelimitedTablePreview({
           )}
           {parsed.truncated || hasMoreVisibleRows ? (
             <p className="delimited-table-caption">
-              Showing the first {visibleRows.length.toLocaleString()} matching rows. Source mode
-              contains the complete file.
+              Showing the first {visibleRows.length.toLocaleString()} matching rows. Download the
+              file to see all of it.
             </p>
           ) : null}
         </PreviewPanel>

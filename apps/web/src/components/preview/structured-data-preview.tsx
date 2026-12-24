@@ -666,8 +666,8 @@ export function StructuredDataPreview({
               )}
               {tree?.state.truncated ? (
                 <p className="structured-tree-truncated">
-                  Preview stopped after {Math.max(1, maxNodes).toLocaleString()} nodes. Source mode
-                  contains the complete file.
+                  Preview stopped after {Math.max(1, maxNodes).toLocaleString()} nodes. Download the
+                  file to see all of it.
                 </p>
               ) : null}
             </div>

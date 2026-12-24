@@ -24,6 +24,7 @@ import { lazyModule } from './lazy-module.js';
 import type { HtmlPreviewTheme } from './renderer-frame.js';
 import { ReviewComposer } from './review/discussion-panel.js';
 import { InlineSourceThread, type InlineSourceThreadData } from './review/inline-source-thread.js';
+import { SourceExcerptNotice, sourceExcerpt } from './source-excerpt.js';
 import { useViewerControls, ViewerToolbarContent } from './viewer-controls.js';
 
 type SourceLineAnnotationMetadata =
@@ -317,9 +318,13 @@ function PierreCode({
   readonly focusRequestId?: number | undefined;
   readonly wrap: boolean;
 }) {
+  const highlightLimit =
+    settings?.maxTokenizeLength ?? DEFAULT_SOURCE_VIEW_SETTINGS.maxTokenizeLength;
+  // Pierre compares its own limit with the line count, so the character limit applies here.
+  const highlighted = source.length <= highlightLimit;
   const file = useMemo<FileContents>(
-    () => ({ name: fileName, contents: source }),
-    [fileName, source],
+    () => ({ name: fileName, contents: source, ...(highlighted ? {} : { lang: 'text' as const }) }),
+    [fileName, highlighted, source],
   );
   const options = useMemo<FileOptions<SourceLineAnnotationMetadata>>(
     () => ({
@@ -430,18 +435,22 @@ function PierreCode({
 }
 
 export function CodeView({
+  download,
   fileName = 'source.txt',
   label,
   source,
 }: {
+  readonly download?: React.ReactNode | undefined;
   readonly fileName?: string | undefined;
   readonly label: string;
   readonly source: string;
 }) {
+  const excerpt = useMemo(() => sourceExcerpt(source), [source]);
   return (
     // oxlint-disable-next-line jsx-a11y/no-noninteractive-tabindex -- Keyboard users need to focus and scroll this preview region.
     <section aria-label={label} className="artifact-surface artifact-code" tabIndex={0}>
-      <PierreCode fileName={fileName} lineNumbers={false} source={source} wrap={false} />
+      <SourceExcerptNotice download={download} excerpt={excerpt} />
+      <PierreCode fileName={fileName} lineNumbers={false} source={excerpt.text} wrap={false} />
     </section>
   );
 }
@@ -449,6 +458,7 @@ export function CodeView({
 export function SourceView({
   // oxlint-disable-next-line react/no-object-type-as-default-prop -- Keep the current per-render fallback and its identity.
   annotations = [],
+  download,
   fileName = 'source.txt',
   focusLine,
   focusRequestId,
@@ -456,6 +466,7 @@ export function SourceView({
   source,
 }: {
   readonly annotations?: readonly SourceLineAnnotation[];
+  readonly download?: React.ReactNode | undefined;
   readonly fileName?: string | undefined;
   readonly focusLine?: number | undefined;
   readonly focusRequestId?: number | undefined;
@@ -473,7 +484,9 @@ export function SourceView({
   const inlineDraftOpen = selectedLines !== null;
   const settingsRef = useRef<HTMLDivElement>(null);
   const sourceContentRef = useRef<HTMLElement>(null);
-  const lineCount = useMemo(() => Math.max(1, source.split(/\r?\n/u).length), [source]);
+  const excerpt = useMemo(() => sourceExcerpt(source), [source]);
+  const { lineCount } = excerpt;
+  const requestedFocusLine = focusLine ?? review?.focusLine;
 
   useEffect(() => {
     const sourceContent = sourceContentRef.current;
@@ -627,12 +640,13 @@ export function SourceView({
         },
       });
     }
-    return visibleAnnotations;
+    return visibleAnnotations.filter((annotation) => annotation.lineNumber <= lineCount);
   }, [
     annotations,
     expandedLineNumber,
     commentsVisible,
     canCreateThread,
+    lineCount,
     selectedLines,
     settings.annotations,
     sourceThreadGroups,
@@ -860,6 +874,7 @@ export function SourceView({
           </div>
         </div>
       </ViewerToolbarContent>
+      <SourceExcerptNotice download={download} excerpt={excerpt} />
       {/* oxlint-disable-next-line jsx-a11y/no-noninteractive-element-interactions -- The region handles focus or keyboard events for its existing controls. */}
       <section
         aria-label="Source code"
@@ -899,8 +914,12 @@ export function SourceView({
           saving={review?.saving}
           selectedLines={selectedLines}
           settings={settings}
-          source={source}
-          focusLine={focusLine ?? review?.focusLine}
+          source={excerpt.text}
+          focusLine={
+            requestedFocusLine !== undefined && requestedFocusLine > lineCount
+              ? undefined
+              : requestedFocusLine
+          }
           focusRequestId={focusRequestId ?? review?.focusRequestId}
           wrap={settings.wrap}
         />
@@ -1098,6 +1117,7 @@ export function FileView({
             activeMode === 'source' ? (
               <SourceView
                 {...(annotations === undefined ? {} : { annotations })}
+                download={toolbar?.download}
                 fileName={fileName}
                 focusLine={requestedFocusLine}
                 focusRequestId={requestedFocusRequestId}
@@ -1112,6 +1132,7 @@ export function FileView({
             preview ?? (
               <SourceView
                 {...(annotations === undefined ? {} : { annotations })}
+                download={toolbar?.download}
                 fileName={fileName}
                 focusLine={requestedFocusLine}
                 focusRequestId={requestedFocusRequestId}
