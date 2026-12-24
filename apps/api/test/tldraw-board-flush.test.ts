@@ -83,6 +83,7 @@ function setup(state: Uint8Array) {
     );
     return {
       socket,
+      sendText: (text: string) => handlers.get('message')?.(Buffer.from(text), false),
       sendRecord(clientClock: number, record: ReturnType<typeof page>) {
         handlers.get('message')?.(
           Buffer.from(
@@ -161,6 +162,52 @@ it.each([2, 3])('keeps %i alternating editors connected during a drawing burst',
         ([{ state }]) => snapshots.decodeBoardSnapshot(state).documentClock,
       ),
     ).toEqual([1, 2, 3, 4, 5, 6, 7, 8, 9, 10]);
+  } finally {
+    fixture.room.close();
+  }
+});
+
+it('closes only the socket that sends a message it cannot process', () => {
+  const fixture = setup(snapshots.emptyBoardSnapshot());
+  const sender = fixture.attach('sender');
+  const other = fixture.attach('other');
+  try {
+    const depth = 60_000;
+    sender.sendText(`{"type":"ping","value":${'['.repeat(depth)}${']'.repeat(depth)}}`);
+    expect(sender.socket.terminate).toHaveBeenCalled();
+    expect(other.socket.terminate).not.toHaveBeenCalled();
+    expect(fixture.room.closed).toBe(false);
+  } finally {
+    fixture.room.close();
+  }
+});
+
+it('closes a socket that asks for the board twice', () => {
+  const fixture = setup(snapshots.emptyBoardSnapshot());
+  const { socket, sendText } = fixture.attach('viewer');
+  try {
+    socket.send.mockClear();
+    sendText('{"type":"connect"}');
+    expect(socket.terminate).toHaveBeenCalledOnce();
+    expect(socket.send).not.toHaveBeenCalled();
+  } finally {
+    fixture.room.close();
+  }
+});
+
+it('saves an edit near the board limit and rejects a larger one for good', async () => {
+  vi.useFakeTimers();
+  const fixture = setup(snapshots.emptyBoardSnapshot());
+  const { socket, sendRecord, sendText } = fixture.attach('editor');
+  try {
+    const record = page('large');
+    sendRecord(1, { ...record, meta: { text: 'x'.repeat(9 * 1024 * 1024) } });
+    await vi.advanceTimersByTimeAsync(200);
+    expect(socket.terminate).not.toHaveBeenCalled();
+    expect(fixture.commitSnapshot).toHaveBeenCalledOnce();
+
+    sendText(`{"value":"${'x'.repeat(12 * 1024 * 1024)}"}`);
+    expect(socket.close).toHaveBeenCalledWith(4099, 'LIVE_STATE_TOO_LARGE');
   } finally {
     fixture.room.close();
   }

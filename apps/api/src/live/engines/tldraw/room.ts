@@ -24,6 +24,7 @@ import type { LiveAgentPacing } from '../../../server-config.js';
 import type { LiveFirstMessage } from '../../engines.js';
 import { agentBatchSize, waitForAgentCursor } from '../agent-pacing.js';
 import { createFrameBudget } from '../frame-budget.js';
+import { boundedTransport } from '../transport.js';
 import type { BoardAgentCursor } from './agent-presence.js';
 import {
   boardAgentSteps,
@@ -52,6 +53,8 @@ const PAUSE_MS = 1_000;
 const FAIL_MS = 5_000;
 const IDLE_MS = 60_000;
 const MAX_PENDING_SNAPSHOTS = 8;
+// One edit can carry the whole 10 MiB board state, plus its message envelope.
+const MAX_EDIT_BYTES = 12 * 1024 * 1024;
 
 export interface ApplyBoardOperationsInput {
   artifactId: string;
@@ -154,13 +157,7 @@ export class BoardRoom {
     clearTimeout(this.#idleTimer);
     this.#idleTimer = undefined;
     const sessionId = randomUUID();
-    const transport = {
-      get readyState() {
-        return socket.readyState;
-      },
-      send: socket.send.bind(socket),
-      close: socket.close.bind(socket),
-    };
+    const transport = boundedTransport(socket);
     this.#peers.set(sessionId, { socket, peer });
     this.#room.handleSocketConnect({
       sessionId,
@@ -170,10 +167,19 @@ export class BoardRoom {
       objectAccess: peer.writable ? 'write' : 'read',
     });
     const assembler = new JsonChunkAssembler();
-    const budget = createFrameBudget();
+    const budget = createFrameBudget(peer.writable ? MAX_EDIT_BYTES : undefined);
+    let connectReceived = false;
     let pendingBytes = 0;
     let pendingFrames = 0;
-    const receive = (data: LiveFirstMessage['data'], binary: boolean) => {
+    const closeOnError = (work: () => void) => {
+      try {
+        work();
+      } catch (error) {
+        socket.terminate();
+        this.#dependencies.onError(error);
+      }
+    };
+    const handleFrame = (data: LiveFirstMessage['data'], binary: boolean) => {
       if (binary || signal.aborted || this.#closed || socket.readyState !== socket.OPEN) {
         socket.terminate();
         return;
@@ -183,6 +189,11 @@ export class BoardRoom {
         : Array.isArray(data)
           ? Buffer.concat(data)
           : Buffer.from(data);
+      if (peer.writable && pendingBytes + bytes.byteLength > MAX_EDIT_BYTES) {
+        // A plain disconnect makes the editor resend the same edit without end.
+        this.#room.closeSession(sessionId, 'LIVE_STATE_TOO_LARGE');
+        return;
+      }
       if (!budget.accept(bytes.byteLength)) {
         socket.terminate();
         return;
@@ -212,6 +223,12 @@ export class BoardRoom {
         const forward = () =>
           this.#room.handleSocketMessage(sessionId, JSON.stringify(message), transport);
         if (message.type === 'connect') {
+          // tldraw opens a new socket to reconnect. Each connect can send the whole board.
+          if (connectReceived) {
+            socket.terminate();
+            return;
+          }
+          connectReceived = true;
           delete message.ticket;
           if (message.roomId !== this.#roomId) {
             if (typeof message.roomId === 'string' && message.resyncOnRoomChange === true) {
@@ -261,12 +278,14 @@ export class BoardRoom {
             (push.diff !== undefined && this.#pending.length >= MAX_PENDING_SNAPSHOTS))
         ) {
           // Keep push acknowledgements in order and retain the frame budget until dispatch.
-          this.#waitingPushes.push(dispatch);
+          this.#waitingPushes.push(() => closeOnError(dispatch));
           return;
         }
       }
       dispatch();
     };
+    const receive = (data: LiveFirstMessage['data'], binary: boolean) =>
+      closeOnError(() => handleFrame(data, binary));
     const disconnect = () => {
       signal.removeEventListener('abort', disconnect);
       socket.off('message', receive);

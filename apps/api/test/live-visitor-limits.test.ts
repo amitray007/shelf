@@ -5,7 +5,7 @@ import { createFrameBudget } from '../src/live/engines/frame-budget.js';
 import { validateSlotRows, validateSlotSettings } from '../src/live/slots.js';
 
 it('caps the queued bytes and releases capacity when frames finish', () => {
-  const budget = createFrameBudget(() => 0);
+  const budget = createFrameBudget(undefined, () => 0);
   expect(budget.accept(1_100_000)).toBe(true);
   expect(budget.accept(1_000_000)).toBe(false);
   budget.release(1_100_000);

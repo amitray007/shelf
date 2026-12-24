@@ -2,7 +2,7 @@ import { MessageType } from '@hocuspocus/server';
 import { LIVE_YJS_SAVE_ID_TRAILER, type LiveTicketProof } from '@shelf/contracts';
 import * as decoding from 'lib0/decoding';
 import * as encoding from 'lib0/encoding';
-import { messageYjsSyncStep2, messageYjsUpdate } from 'y-protocols/sync';
+import { messageYjsSyncStep1, messageYjsSyncStep2, messageYjsUpdate } from 'y-protocols/sync';
 
 import type { LiveFirstMessage } from '../../engines.js';
 
@@ -37,6 +37,20 @@ export function decodeYjsTicket(frame: LiveFirstMessage): LiveTicketProof | unde
   } catch {
     return undefined;
   }
+}
+
+export const YJS_PING = Uint8Array.of(MessageType.Ping);
+
+export function isYjsPong(bytes: Uint8Array): boolean {
+  return bytes.byteLength === 1 && bytes[0] === MessageType.Pong;
+}
+
+export function isYjsSyncRequest(bytes: Uint8Array): boolean {
+  const { decoder, type } = readFrame(bytes);
+  return (
+    (type === MessageType.Sync || type === MessageType.SyncReply) &&
+    decoding.readVarUint(decoder) === messageYjsSyncStep1
+  );
 }
 
 export const EMPTY_YJS_UPDATE = Uint8Array.of(0, 0);

@@ -823,6 +823,17 @@ describePostgres('Yjs gateway with committed PostgreSQL state', () => {
     await vi.waitFor(() => expect(normal.messages).toContain('saved: 1'));
   });
 
+  it('answers keepalives and closes a peer that requests a second full sync', async () => {
+    const artifactId = await artifact();
+    const server = await open();
+    const client = await connect(server, { artifactId });
+    client.socket().send(Uint8Array.of(MessageType.Pong));
+    expect(await sendRawWrite(client, messageYjsUpdate, EMPTY_YJS_UPDATE)).toBe(1);
+    expect(client.closeCodes).toHaveLength(0);
+    client.provider.forceSync();
+    await vi.waitFor(() => expect(client.closeCodes).toHaveLength(1));
+  });
+
   it('charges awareness frames to the same connection budget', async () => {
     const artifactId = await artifact();
     const server = await open();
