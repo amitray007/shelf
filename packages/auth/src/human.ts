@@ -78,6 +78,10 @@ export function createHumanAuth(options: CreateHumanAuthOptions): HumanAuth {
     connectionString: options.connectionString,
     options: '-c search_path=auth',
   });
+  // Without a listener, losing an idle connection is an uncaught exception that kills the process.
+  pool.on('error', (error: Error & { code?: string }) => {
+    console.error('Shelf lost an idle authentication connection.', error.code ?? 'no error code');
+  });
   const shared = {
     database: pool,
     baseURL: options.baseUrl,
