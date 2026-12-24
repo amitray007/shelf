@@ -248,6 +248,9 @@ export async function executePublishWorkflow(
       }
     } catch (error) {
       if (!(error instanceof CliFailure)) throw error;
+      // This share cannot succeed on a repeat, so the next identical publish is a new operation.
+      // A cleanup failure must not hide the completed publish.
+      if (!error.envelope.error.retryable) await journal.complete().catch(() => undefined);
       throw new CliPartialFailure(
         {
           apiVersion: 'v1',

@@ -754,6 +754,54 @@ describe('profile-backed shelf publish', () => {
     expect(afterDeliveryFetch.mock.calls[0]?.[0].toString()).not.toContain('/shares');
   });
 
+  it('publishes again after the share step was rejected for good', async () => {
+    const { config, file } = await fixture();
+    const data = join(config, '..', 'data');
+    const env = {
+      SHELF_CONFIG_DIR: config,
+      SHELF_DATA_DIR: data,
+      SHELF_PERSONAL_TOKEN: 'personal-secret',
+    };
+    const context = ['--url', 'https://shelf.example', '--workspace', 'personal'];
+    await runCli(
+      ['node', 'shelf', 'profiles', 'set', 'default', ...context].concat(
+        '--credential-env',
+        'SHELF_PERSONAL_TOKEN',
+      ),
+      { env, stdout() {}, stderr() {} },
+    );
+    const rejection = {
+      error: {
+        code: 'INVALID_REQUEST',
+        message: 'The share policy is invalid.',
+        retryable: false,
+        requestId: 'request-share',
+      },
+    };
+    const next = { ...publishResult, revisionId: 'rev_ZZZZZZZZZZZZZZZZZZZZZZ' };
+    const fetch = vi
+      .fn<typeof globalThis.fetch>()
+      .mockResolvedValueOnce(Response.json(publishResult, { status: 201 }))
+      .mockResolvedValueOnce(Response.json(rejection, { status: 400 }))
+      .mockResolvedValueOnce(Response.json(next, { status: 201 }))
+      .mockResolvedValueOnce(Response.json(shareResult, { status: 201 }));
+    const args = ['node', 'shelf', 'publish', file, '--share', '--expires-in', '24hr'];
+    let stdout = '';
+    let stderr = '';
+    const runtime = {
+      env,
+      fetch,
+      stdout: (chunk: string) => (stdout += chunk),
+      stderr: (chunk: string) => (stderr += chunk),
+    };
+
+    expect(await runCli([...args, '--user-bypass'], runtime)).toBe(5);
+    expect(JSON.parse(stderr)).toMatchObject({ status: 'partial', publish: publishResult });
+    expect(await readdir(join(data, 'operations'))).toEqual([]);
+    expect(await runCli([...args, '--user-bypass'], runtime)).toBe(0);
+    expect(JSON.parse(stdout)).toHaveProperty('publish.revisionId', next.revisionId);
+  });
+
   it('never replays an old publish after the source file changes', async () => {
     const { config, file } = await fixture();
     const env = {
