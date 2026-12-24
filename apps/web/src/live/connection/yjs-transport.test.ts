@@ -12,6 +12,10 @@ import { expect, it, vi } from 'vitest';
 
 import { connectLiveYjs, decodeOutgoingFrame, type YjsConnectionOptions } from './yjs.js';
 
+it('sends a keepalive reply, which has no document address', () => {
+  expect(decodeOutgoingFrame(Uint8Array.of(MessageType.Pong))).toBe('other');
+});
+
 it('counts an edit queued during reconnect only once when the socket flushes it', async () => {
   const sockets: TestSocket[] = [];
   class TestSocket extends EventTarget {

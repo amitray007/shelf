@@ -126,6 +126,8 @@ function withSaveId(bytes: Uint8Array, saveId: number): Uint8Array {
 }
 
 export function decodeOutgoingFrame(bytes: Uint8Array) {
+  // A keepalive reply has no document address.
+  if (bytes.length === 1 && bytes[0] === MessageType.Pong) return 'other';
   try {
     const decoder = createDecoder(bytes);
     readVarString(decoder);
