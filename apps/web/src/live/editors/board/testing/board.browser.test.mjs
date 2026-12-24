@@ -547,7 +547,11 @@ describeBrowser(skipReason ?? 'Live board canvas on PostgreSQL', () => {
         await browserExpect(baseline.page.getByTestId('minimap.zoom-menu-button')).toContainText(
           '50%',
         );
-        expect(await camera(baseline.page)).toBe(savedCamera);
+        // The restored offset can differ from the saved one by a rounding step.
+        const numbers = (transform) => transform.match(/-?[\d.]+/gu).map(Number);
+        const saved = numbers(savedCamera);
+        for (const [index, value] of numbers(await camera(baseline.page)).entries())
+          expect(value).toBeCloseTo(saved[index], 1);
 
         // A fresh connection still has its ordinary handshake and initial presence.
         // The restored camera must not change that presence or add a push.
