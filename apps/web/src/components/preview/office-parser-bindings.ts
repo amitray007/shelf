@@ -30,7 +30,9 @@ export const OFFICE_PARSER_LIMITS = {
 function displayText(value: unknown): string {
   if (value === undefined || value === null) return '';
   if (value instanceof Date) {
-    return Number.isNaN(value.getTime()) ? '' : value.toISOString();
+    if (Number.isNaN(value.getTime())) return '';
+    const text = value.toISOString();
+    return text.endsWith('T00:00:00.000Z') ? text.slice(0, -14) : text;
   }
   return String(value);
 }
