@@ -22,12 +22,23 @@ describe('structured data preview', () => {
   });
 
   it.each([
-    ['data.json', '{"id":9007199254740993,"low":-12345678901234567890,"text":"9007199254740993","n":1.5}'],
-    ['data.yaml', 'id: 9007199254740993\nlow: -12345678901234567890\ntext: "9007199254740993"\nn: 1.5\n'],
+    [
+      'data.json',
+      '{"id":9007199254740993,"low":-12345678901234567890,"text":"9007199254740993","n":1.5}',
+    ],
+    [
+      'data.yaml',
+      'id: 9007199254740993\nlow: -12345678901234567890\ntext: "9007199254740993"\nn: 1.5\n',
+    ],
   ])('keeps every digit of a large integer in %s', (fileName, source) => {
     expect(parseStructuredSource(source, { fileName })).toMatchObject({
       ok: true,
-      value: { id: 9007199254740993n, low: -12345678901234567890n, n: 1.5, text: '9007199254740993' },
+      value: {
+        id: 9007199254740993n,
+        low: -12345678901234567890n,
+        n: 1.5,
+        text: '9007199254740993',
+      },
     });
     const markup = renderToStaticMarkup(
       <StructuredDataPreview fileName={fileName} source={source} />,
