@@ -282,6 +282,59 @@ describe('shelf live', () => {
     expect(bodies[1]).toEqual(bodies[0]);
     expect(bodies[2]?.idempotencyKey).not.toEqual(bodies[0]?.idempotencyKey);
   });
+
+  it.each([
+    ['push', 'proxy error page', 6],
+    ['push', 'reply cut off mid-read', 6],
+    ['push', 'malformed success', 1],
+    ['edit', 'proxy error page', 6],
+    ['edit', 'reply cut off mid-read', 6],
+    ['edit', 'malformed success', 1],
+  ] as const)('keeps the %s key after a %s', async (command, reply, exitCode) => {
+    const directory = await temporaryDir();
+    const path = join(directory, 'input.json');
+    await writeFile(
+      path,
+      JSON.stringify(
+        command === 'push' ? [{ count: 3 }] : [{ op: 'deleteBlock', blockId: 'intro' }],
+      ),
+    );
+    const replies = {
+      'proxy error page': () => new Response('<h1>Bad Gateway</h1>', { status: 502 }),
+      'reply cut off mid-read': () =>
+        new Response(
+          new ReadableStream({
+            pull(controller) {
+              controller.error(new Error('socket closed'));
+            },
+          }),
+        ),
+      'malformed success': () => new Response('{"apiVersion":'),
+    };
+    const rejection = {
+      error: {
+        code: 'INVALID_REQUEST',
+        message: 'Rejected.',
+        retryable: false,
+        requestId: 'request-1',
+      },
+    };
+    const keys: string[] = [];
+    const fetch = vi.fn<typeof globalThis.fetch>().mockImplementation(async (_url, request) => {
+      keys.push(JSON.parse(String(request?.body)).idempotencyKey);
+      return keys.length === 1 ? replies[reply]() : Response.json(rejection, { status: 400 });
+    });
+    const args =
+      command === 'push'
+        ? ['push', '--artifact', artifactId, '--slot', 'revenue', '--file', path]
+        : ['edit', '--artifact', artifactId, '--ops', path];
+
+    expect(await run(fetch, args, directory)).toMatchObject({ code: exitCode, stdout: '' });
+    expect((await run(fetch, args, directory)).code).toBe(5);
+    expect((await run(fetch, args, directory)).code).toBe(5);
+    expect(keys[1]).toBe(keys[0]);
+    expect(keys[2]).not.toBe(keys[0]);
+  });
 });
 
 describe('live imports and exports', () => {

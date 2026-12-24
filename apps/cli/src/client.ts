@@ -354,6 +354,13 @@ function installationOrigin(raw: string, allowInsecureLoopback: boolean): URL {
   );
 }
 
+/** A proxy can answer 5xx after Shelf commits, so only a retry can learn the outcome. */
+function invalidReply(response: Response, message: string): CliFailure {
+  return response.status >= 500
+    ? failure('SERVICE_UNAVAILABLE', 'Shelf is temporarily unavailable.', { retryable: true })
+    : failure('INTERNAL_ERROR', message);
+}
+
 async function responseJson(response: Response, maxBytes = MAX_RESPONSE_BYTES): Promise<unknown> {
   try {
     const declaredLength = response.headers.get('content-length');
@@ -371,7 +378,11 @@ async function responseJson(response: Response, maxBytes = MAX_RESPONSE_BYTES): 
     let text = '';
     try {
       while (true) {
-        const item = await reader.read();
+        const item = await reader.read().catch(() => {
+          throw failure('SERVICE_UNAVAILABLE', 'The connection to Shelf was interrupted.', {
+            retryable: true,
+          });
+        });
         if (item.done) break;
         totalBytes += item.value.byteLength;
         if (totalBytes > maxBytes) {
@@ -385,8 +396,9 @@ async function responseJson(response: Response, maxBytes = MAX_RESPONSE_BYTES): 
       reader.releaseLock();
     }
     return JSON.parse(text);
-  } catch {
-    throw failure('INTERNAL_ERROR', 'Shelf returned an invalid JSON response.');
+  } catch (error) {
+    if (error instanceof CliFailure) throw error;
+    throw invalidReply(response, 'Shelf returned an invalid JSON response.');
   }
 }
 
@@ -472,7 +484,7 @@ async function requestApiJson<T>(
       }
       throw remoteFailure(payload);
     }
-    throw failure('INTERNAL_ERROR', 'Shelf returned an invalid error response.');
+    throw invalidReply(response, 'Shelf returned an invalid error response.');
   }
   throw failure('INTERNAL_ERROR', 'Shelf returned too many redirects.');
 }
@@ -867,7 +879,7 @@ async function requestContentStream(
     if (response.status !== 200) {
       const payload = await responseJson(response);
       if (isErrorEnvelope(payload)) throw remoteFailure(payload);
-      throw failure('INTERNAL_ERROR', 'Shelf returned an invalid error response.');
+      throw invalidReply(response, 'Shelf returned an invalid error response.');
     }
     const declaredLength = response.headers.get('content-length');
     const byteCount = declaredLength === null ? null : Number(declaredLength);
@@ -1449,7 +1461,7 @@ export async function publishFolder(
       return payload;
     }
     if (isErrorEnvelope(payload)) throw remoteFailure(payload);
-    throw failure('INTERNAL_ERROR', 'Shelf returned an invalid error response.');
+    throw invalidReply(response, 'Shelf returned an invalid error response.');
   }
   throw failure('INTERNAL_ERROR', 'Shelf returned too many redirects.');
 }
@@ -1529,7 +1541,7 @@ export async function publishFile(
       return payload;
     }
     if (isErrorEnvelope(payload)) throw remoteFailure(payload);
-    throw failure('INTERNAL_ERROR', 'Shelf returned an invalid error response.');
+    throw invalidReply(response, 'Shelf returned an invalid error response.');
   }
   throw failure('INTERNAL_ERROR', 'Shelf returned too many redirects.');
 }

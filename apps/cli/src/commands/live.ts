@@ -53,7 +53,7 @@ import {
   resolveWorkspaceContext,
 } from '../context.js';
 import { openPublishOperation } from '../operation-journal.js';
-import { CliFailure, failure, usageFailure } from '../output.js';
+import { failure, isDefinitiveRejection, usageFailure } from '../output.js';
 import type { CliRuntime } from '../runtime.js';
 
 interface ArtifactOptions extends RemoteContextOptions {
@@ -495,8 +495,7 @@ export function registerLiveCommands(
             journal?.complete,
           );
         } catch (error) {
-          if (error instanceof CliFailure && !error.envelope.error.retryable)
-            await journal?.complete();
+          if (isDefinitiveRejection(error)) await journal?.complete();
           throw error;
         }
       },
@@ -710,8 +709,7 @@ export function registerLiveCommands(
           journal?.complete,
         );
       } catch (error) {
-        if (error instanceof CliFailure && !error.envelope.error.retryable)
-          await journal?.complete();
+        if (isDefinitiveRejection(error)) await journal?.complete();
         throw error;
       }
     });
