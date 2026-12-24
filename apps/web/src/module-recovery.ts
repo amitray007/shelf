@@ -1,3 +1,5 @@
+import { holdsUnsavedText } from './unsaved-text.js';
+
 // Browsers remember a failed import(), so only a page reload can fetch that module again.
 const RELOAD_INTERVAL_MS = 60_000;
 
@@ -44,20 +46,10 @@ export function installModuleRecovery(page: Window): void {
 }
 
 function canReload(page: Window): boolean {
-  return page.navigator.onLine && !hasTypedText(page) && !asksToStay(page) && claimReload(page);
+  return page.navigator.onLine && !holdsUnsavedText(page) && !asksToStay(page) && claimReload(page);
 }
 
 // Live editors guard their own unsaved work through beforeunload.
-function hasTypedText(page: Window): boolean {
-  const fields = page.document.querySelectorAll<HTMLElement>(
-    'textarea:not([readonly]):not(:disabled), [contenteditable]:not([contenteditable="false"])',
-  );
-  return [...fields].some((field) => {
-    const text = 'value' in field ? String(field.value) : field.textContent;
-    return field.closest('.live-viewer') === null && (text ?? '').trim() !== '';
-  });
-}
-
 function asksToStay(page: Window): boolean {
   const leave = new Event('beforeunload', { cancelable: true });
   page.dispatchEvent(leave);

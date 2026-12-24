@@ -60,13 +60,6 @@ import {
   type WorkspaceDeleteResult,
 } from '@shelf/contracts';
 
-export class DashboardAuthenticationError extends Error {
-  constructor() {
-    super('Dashboard authentication is required.');
-    this.name = 'DashboardAuthenticationError';
-  }
-}
-
 export class DashboardApiError extends Error {
   readonly code: string;
 
@@ -74,6 +67,16 @@ export class DashboardApiError extends Error {
     super(message);
     this.name = 'DashboardApiError';
     this.code = code;
+  }
+}
+
+export class DashboardAuthenticationError extends DashboardApiError {
+  constructor() {
+    super(
+      'AUTHENTICATION_REQUIRED',
+      'Your session has ended. Sign in again in another tab, then try again here.',
+    );
+    this.name = 'DashboardAuthenticationError';
   }
 }
 

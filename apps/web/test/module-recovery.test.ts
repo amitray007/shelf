@@ -2,7 +2,12 @@ import { describe, expect, it, vi } from 'vitest';
 
 import { installModuleRecovery, isModuleLoadFailure, warmModule } from '../src/module-recovery.js';
 
-function createPage({ online = true, storage = true, fields = [] as object[] } = {}) {
+function createPage({
+  online = true,
+  storage = true,
+  draft = false,
+  fields = [] as object[],
+} = {}) {
   const items = new Map<string, string>();
   const reload = vi.fn();
   const fetch = vi.fn(async () => new Response());
@@ -10,7 +15,7 @@ function createPage({ online = true, storage = true, fields = [] as object[] } =
     fetch,
     navigator: { onLine: online },
     location: { pathname: '/s/link', reload },
-    document: { querySelectorAll: () => fields },
+    document: { querySelector: () => (draft ? {} : null), querySelectorAll: () => fields },
     setTimeout: (run: () => void) => setTimeout(run, 0),
   });
   Object.defineProperty(page, 'sessionStorage', {
@@ -57,6 +62,7 @@ describe('failed module downloads', () => {
     ['the browser is offline', { online: false }],
     ['storage is unavailable', { storage: false }],
     ['a field holds typed text', { fields: [field('draft')] }],
+    ['a component keeps a draft that is off screen', { draft: true }],
   ])('do not reload when %s', async (_name, options) => {
     const { page, reload } = createPage(options);
     await fail(page);

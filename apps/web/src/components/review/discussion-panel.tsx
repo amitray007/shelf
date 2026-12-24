@@ -6,6 +6,7 @@ import { CaretRightIcon } from '@phosphor-icons/react/CaretRight';
 import { DotsThreeIcon } from '@phosphor-icons/react/DotsThree';
 import type { CommentAnchor, CommentThread } from '@shelf/contracts';
 import { useDeferredValue, useEffect, useMemo, useRef, useState } from 'react';
+import { UNSAVED_TEXT_ATTRIBUTE } from '../../unsaved-text.js';
 import { isPhone } from '../sheet/phone.js';
 import {
   ReviewAvatar,
@@ -683,6 +684,9 @@ export function DiscussionPanel({
     <aside
       aria-label="Discussion"
       className={panelClassName}
+      {...([...drafts.values()].some((draft) => draft.trim() !== '')
+        ? { [UNSAVED_TEXT_ATTRIBUTE]: '' }
+        : {})}
       {...(collapsible ? {} : { id: sidebarControlsId })}
     >
       {collapsible ? (
