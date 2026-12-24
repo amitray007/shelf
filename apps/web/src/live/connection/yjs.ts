@@ -11,6 +11,7 @@ import { createEncoder, toUint8Array, writeUint8Array, writeVarUint } from 'lib0
 import { Doc } from 'yjs';
 
 import type { LiveSyncSource, LiveSyncState, LiveParticipant } from '../editor-module.js';
+import { dueViewerRenewal } from '../../viewer-session.js';
 import { createLiveSaveTracker } from './save-progress.js';
 
 const EPOCH_CHANGED = 4001;
@@ -50,6 +51,8 @@ export async function mintYjsTicket(
     path = `/api/v1/public/shares/by-selector/${encodeURIComponent(source.selector)}/live/tickets`;
   }
   const editable = source.kind === 'member' && edit;
+  // A share ticket is authorized by the preview cookie, which renewal replaces.
+  if (source.kind === 'protected') await dueViewerRenewal();
   const response = await fetch(path, {
     method: 'POST',
     credentials: 'same-origin',

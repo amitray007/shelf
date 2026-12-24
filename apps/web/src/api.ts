@@ -12,7 +12,11 @@ import {
   isPublicShareResolution,
   type ProtectedSessionAuthority,
 } from '@shelf/contracts';
-import type { ViewerShareReference } from './capability.js';
+import {
+  protectedSessionStorage,
+  saveProtectedSessionAuthority,
+  type ViewerShareReference,
+} from './capability.js';
 import { ContentCache, type ContentCacheKey } from './content-cache.js';
 import {
   clearPersistedContent,
@@ -34,6 +38,7 @@ import {
   shareRevisionAccess,
 } from './share-types.js';
 import { retryViewerRequest } from './viewer-retry.js';
+import { dueViewerRenewal, trackViewerSession, viewerSessionToken } from './viewer-session.js';
 
 const PROTECTED_ACTION = /^\/api\/v1\/public\/shares\/(shr_[A-Za-z0-9_-]{22})\/(content|tree)$/;
 const PUBLIC_ACTION = /^\/api\/v1\/public\/links\/([A-Za-z0-9_-]{12})\/(content|tree)$/;
@@ -372,7 +377,17 @@ async function establishProtectedSessionOnce(
   ) {
     throw new PublicShareUnavailableError();
   }
+  trackViewerSession(value, (token) => renewProtectedSession(shareId, sessionId, token));
   return value;
+}
+
+async function renewProtectedSession(
+  shareId: string,
+  sessionId: string,
+  token: string,
+): Promise<void> {
+  const renewed = await establishProtectedSessionOnce(shareId, sessionId, { token });
+  saveProtectedSessionAuthority(protectedSessionStorage(), renewed);
 }
 
 export function viewerShareActionUrl(
@@ -464,13 +479,17 @@ async function resolveViewerShareOnce(
 ): Promise<FileShareResolution | FolderShareResolution> {
   if (reference.accessType !== authority.accessType)
     throw new PublicShareUnavailableError({ failure: 'terminal' });
+  const renewal = dueViewerRenewal();
+  if (renewal !== undefined) await renewal;
   const request =
     reference.accessType === 'protected'
       ? {
           url: `/api/v1/public/shares/${encodeURIComponent(reference.shareId)}/resolve`,
           init: jsonPost(
             {
-              token: (authority as { readonly token: string }).token,
+              token: viewerSessionToken(
+                authority as Extract<ViewerAuthority, { accessType: 'protected' }>,
+              ),
               ...(revisionId === undefined ? {} : { revisionId }),
             },
             signal,
@@ -543,11 +562,13 @@ async function loadViewerFileBytesOnce(
   return viewerContentCache.getOrLoad(
     key,
     persistedLoader(key, async (cacheSignal) => {
+      const renewal = dueViewerRenewal();
+      if (renewal !== undefined) await renewal;
       const init =
         authority.accessType === 'protected'
           ? jsonPost(
               {
-                token: authority.token,
+                token: viewerSessionToken(authority),
                 revisionId: resolution.revision.revisionId,
               },
               cacheSignal,
@@ -584,11 +605,13 @@ async function loadViewerFolderPageOnce(
   const bytes = await viewerContentCache.getOrLoad(
     key,
     persistedLoader(key, async (cacheSignal) => {
+      const renewal = dueViewerRenewal();
+      if (renewal !== undefined) await renewal;
       const init =
         authority.accessType === 'protected'
           ? jsonPost(
               {
-                token: authority.token,
+                token: viewerSessionToken(authority),
                 revisionId: resolution.revision.revisionId,
               },
               cacheSignal,
@@ -649,6 +672,8 @@ async function loadViewerFolderEntryBytesOnce(
   return viewerContentCache.getOrLoad(
     key,
     persistedLoader(key, async (cacheSignal) => {
+      const renewal = dueViewerRenewal();
+      if (renewal !== undefined) await renewal;
       const query = new URLSearchParams({ path });
       const revisionId = resolution.revision.revisionId;
       if (authority.accessType === 'public') {
@@ -662,7 +687,7 @@ async function loadViewerFolderEntryBytesOnce(
         authority.accessType === 'protected'
           ? jsonPost(
               {
-                token: authority.token,
+                token: viewerSessionToken(authority),
                 revisionId,
               },
               cacheSignal,
@@ -682,15 +707,19 @@ function viewerCommentPrefix(authority: ViewerAuthority): string {
     : `/api/v1/public/links/${encodeURIComponent(authority.publicCode)}`;
 }
 
-function viewerCommentInit(
+async function viewerCommentInit(
   authority: ViewerAuthority,
   body: Record<string, unknown>,
   signal?: AbortSignal,
   method: 'POST' | 'PATCH' = 'POST',
-): RequestInit {
+): Promise<RequestInit> {
+  const renewal = dueViewerRenewal();
+  if (renewal !== undefined) await renewal;
   return {
     ...jsonPost(
-      authority.accessType === 'protected' ? { token: authority.token, ...body } : body,
+      authority.accessType === 'protected'
+        ? { token: viewerSessionToken(authority), ...body }
+        : body,
       signal,
     ),
     method,
@@ -744,7 +773,7 @@ export async function loadViewerComments(
   const currentRevisionId = context.resolution.revision.revisionId;
   const value = await commentRequest(
     `${viewerCommentPrefix(context.authority)}/comments/query`,
-    viewerCommentInit(
+    await viewerCommentInit(
       context.authority,
       {
         ...(context.visitorToken === undefined ? {} : { visitorToken: context.visitorToken }),
@@ -771,7 +800,7 @@ export async function createViewerCommentThread(
   }
   const value = await commentRequest(
     `${viewerCommentPrefix(context.authority)}/comments/threads`,
-    viewerCommentInit(
+    await viewerCommentInit(
       context.authority,
       {
         visitorToken: context.visitorToken,
@@ -796,7 +825,7 @@ export async function createViewerCommentReply(
   }
   const value = await commentRequest(
     `${viewerCommentPrefix(context.authority)}/comments/threads/${encodeURIComponent(context.threadId)}/replies`,
-    viewerCommentInit(
+    await viewerCommentInit(
       context.authority,
       {
         visitorToken: context.visitorToken,
@@ -823,7 +852,7 @@ export async function updateViewerCommentThread(
   }
   const value = await commentRequest(
     `${viewerCommentPrefix(context.authority)}/comments/threads/${encodeURIComponent(context.threadId)}`,
-    viewerCommentInit(
+    await viewerCommentInit(
       context.authority,
       {
         visitorToken: context.visitorToken,
@@ -851,7 +880,7 @@ export async function updateViewerCommentPost(
   }
   const value = await commentRequest(
     `${viewerCommentPrefix(context.authority)}/comments/posts/${encodeURIComponent(context.postId)}`,
-    viewerCommentInit(
+    await viewerCommentInit(
       context.authority,
       {
         visitorToken: context.visitorToken,
