@@ -3,7 +3,13 @@ import { randomUUID } from 'node:crypto';
 import { readFile, writeFile } from 'node:fs/promises';
 import { fileURLToPath } from 'node:url';
 import { promisify } from 'node:util';
-import { expect, test, type APIRequestContext, type Page } from '@playwright/test';
+import {
+  expect,
+  test,
+  type APIRequestContext,
+  type Page,
+  type WebSocketRoute,
+} from '@playwright/test';
 
 const artifact = 'art_0000000000000000000000';
 const path = `/app/w/workspace/artifacts/${artifact}/live/sheet`;
@@ -365,3 +371,61 @@ test('remembers the selected cell and sheet scroll on reload', async ({ page, re
     )
     .toEqual(initial);
 });
+
+for (const restored of [false, true]) {
+  test(`typed text ${restored ? 'is reported when a restore replaces the sheet' : 'is saved after a reconnect'}`, async ({
+    page,
+    request,
+  }) => {
+    expect((await request.post('/test/restore')).ok()).toBe(true);
+    const connected = Promise.withResolvers<WebSocketRoute>();
+    const resumed = Promise.withResolvers<undefined>();
+    let connections = 0;
+    await page.routeWebSocket('**/api/v1/live/connect', async (socket) => {
+      connections++;
+      if (connections > 1) await resumed.promise;
+      socket.connectToServer();
+      connected.resolve(socket);
+    });
+    await page.setExtraHTTPHeaders({ 'x-fixture-actor': 'Mira' });
+    await page.goto(path);
+    const grid = page.getByRole('grid');
+    await expect(grid).toHaveAttribute('aria-readonly', 'false');
+    const cell = (row: number, column: number) =>
+      grid
+        .getByRole('row')
+        .nth(row)
+        .getByRole('gridcell')
+        .nth(column - 1);
+    await cell(1, 1).click();
+    await page.keyboard.type('Draft');
+    await (await connected.promise).close({ code: 1012, reason: 'Test restart' });
+    const alert = page.getByRole('alert');
+    try {
+      await expect(alert).toHaveText(
+        'The sheet is offline. Your text will be saved when it reconnects.',
+      );
+      await expect(page.getByRole('textbox', { name: 'Formula bar' })).toHaveValue('Draft');
+      await cell(3, 2).click();
+      await expect(cell(1, 1)).toHaveText('Draft');
+      if (restored) expect((await request.post('/test/restore')).ok()).toBe(true);
+    } finally {
+      resumed.resolve(undefined);
+    }
+    await expect(grid).toHaveAttribute('aria-readonly', 'false', { timeout: 20_000 });
+    if (restored) {
+      await expect(alert).toHaveText('The sheet was replaced before this text was saved: Draft');
+      await expect(cell(1, 1)).toHaveText('');
+      await enter(page, 1, 1, 'Next');
+      await expect(alert).toHaveCount(0);
+    } else {
+      await expect(alert).toHaveCount(0);
+      await expect
+        .poll(async () => {
+          const content = await request.get(`${live}/content`, { headers: agent });
+          return (await content.json()).content.cells;
+        })
+        .toEqual([{ row: 1, column: 1, input: 'Draft', value: 'Draft' }]);
+    }
+  });
+}
