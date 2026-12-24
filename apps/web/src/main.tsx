@@ -5,6 +5,7 @@ import { createRoot } from 'react-dom/client';
 import {
   createBrowserRouter,
   Navigate,
+  type RouteObject,
   RouterProvider,
   useLocation,
   useRouteError,
@@ -15,7 +16,7 @@ import {
   IncompleteShareLinkError,
   shareReferenceFromViewerPath,
 } from './capability.js';
-import { LoadingView } from './components/boot-views.js';
+import { LoadingView, UnavailableView } from './components/boot-views.js';
 import { trackKeyboardInset } from './components/sheet/keyboard-inset.js';
 import { installOverlaySheets } from './components/sheet/overlay-sheets.js';
 import { installSheetHistory } from './components/sheet/sheet-history.js';
@@ -23,10 +24,12 @@ import './components/viewer-controls.css';
 import './components/viewer-loading.css';
 import './styles.css';
 import './components/sheet/sheet.css';
+import { installModuleRecovery, isModuleLoadFailure } from './module-recovery.js';
 import { prunePersistedContent } from './persistent-content.js';
 import { startShareBoot } from './share-boot.js';
 import { ViewerRecoveryView } from './viewer-recovery-view.js';
 import { consumeViewerRecovery } from './viewer-retry.js';
+import { onViewerSessionRefused } from './viewer-session.js';
 
 function captureCurrentCapability(): string | null {
   const reference = shareReferenceFromViewerPath(window.location.pathname);
@@ -39,6 +42,7 @@ function captureCurrentCapability(): string | null {
   });
 }
 
+installModuleRecovery(window);
 captureCurrentCapability();
 const shareBootUrl = new URL(window.location.href);
 const shareRoute = shareReferenceFromViewerPath(shareBootUrl.pathname) !== null;
@@ -66,7 +70,12 @@ function ViewerErrorBoundary() {
   );
 }
 
-const router = createBrowserRouter([
+// Catches a route whose own error boundary did not download with it.
+function RouteLoadBoundary() {
+  return <UnavailableView loadFailed={isModuleLoadFailure(useRouteError())} />;
+}
+
+const pageRoutes: RouteObject[] = [
   {
     path: '/s/:shareRef',
     loader: async (args) =>
@@ -205,10 +214,14 @@ const router = createBrowserRouter([
     ],
   },
   { path: '*', element: <Navigate replace to="/app" /> },
-]);
+];
+
+const router = createBrowserRouter([{ ErrorBoundary: RouteLoadBoundary, children: pageRoutes }]);
 
 sheetHistory.moved();
 router.subscribe(() => sheetHistory.moved());
+// The route loader meets the same refusal and shows that access ended.
+onViewerSessionRefused(() => void router.revalidate());
 
 window.addEventListener('hashchange', (event) => {
   // A closing sheet puts the page's own address back, which is no visit to another link.

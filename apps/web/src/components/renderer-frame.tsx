@@ -1,6 +1,7 @@
 import { useCallback, useEffect, useRef, useState } from 'react';
 
 import type { ViewerAuthority } from '../api.js';
+import { viewerSessionToken } from '../viewer-session.js';
 import type { PassiveRenderer } from '../rendering.js';
 import type { FileShareResolution, FolderShareResolution } from '../share-types.js';
 import { ArtifactLoadingState } from './boot-views.js';
@@ -181,7 +182,11 @@ function RendererDocument({
 
     const fields =
       authority.accessType === 'protected'
-        ? { shareId: authority.shareId, viewerToken: authority.token, nonce: nonceRef.current }
+        ? {
+            shareId: authority.shareId,
+            viewerToken: viewerSessionToken(authority),
+            nonce: nonceRef.current,
+          }
         : { publicCode: authority.publicCode, nonce: nonceRef.current };
     for (const [name, value] of Object.entries({
       ...fields,

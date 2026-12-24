@@ -45,6 +45,7 @@ import {
   shareRevisionAccess,
 } from './share-types.js';
 import { recoverViewerOperation } from './viewer-recovery.js';
+import { viewerSessionToken } from './viewer-session.js';
 
 export function updateViewerThreadUrl(currentUrl: string, threadId: string): string {
   const url = new URL(currentUrl, 'https://shelf.invalid');
@@ -183,7 +184,7 @@ function submitViewerDownload(
     form.append(input);
   };
   if (authority.accessType === 'protected') {
-    addField('token', authority.token);
+    addField('token', viewerSessionToken(authority));
     addField('revisionId', resolution.revision.revisionId);
   } else {
     // A GET form replaces its action's query with its own fields.
