@@ -653,6 +653,29 @@ export class MemoryRevisionRepository
     };
   }
 
+  async findManagedRevisionNumbers(request: {
+    installationId: string;
+    workspaceId: string;
+    revisionIds: readonly string[];
+  }) {
+    return request.revisionIds.flatMap((revisionId) => {
+      const stored = this.#revisions.get(revisionId) ?? this.#folderRevisions.get(revisionId);
+      if (
+        stored?.installationId !== request.installationId ||
+        stored.workspaceId !== request.workspaceId
+      ) {
+        return [];
+      }
+      const { artifactId } = stored;
+      const descriptor = this.#artifactRevisions
+        .get(artifactId)
+        ?.find((candidate) => candidate.revisionId === revisionId);
+      return descriptor === undefined
+        ? []
+        : [{ artifactId, revisionId, revisionNumber: descriptor.revisionNumber }];
+    });
+  }
+
   findArtifactDeletionState(artifactId: string) {
     const artifact = this.#artifacts.get(artifactId);
     if (artifact === undefined) return undefined;

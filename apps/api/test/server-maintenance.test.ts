@@ -121,6 +121,71 @@ describe('artifact retention maintenance', () => {
     expect(cancel).toHaveBeenCalledOnce();
   });
 
+  it('drains the content queue in batches past files that fail', async () => {
+    let queue = Array.from({ length: 25 }, (_item, index) => ({
+      content_id: `cnt_${index}`,
+      artifact_id: 'art_deleted',
+    }));
+    const without = (contentId: string) => queue.filter((item) => item.content_id !== contentId);
+    const listQueuedContentPurges = vi.fn(async (limit: number) => queue.slice(0, limit));
+    const schedule = vi.fn(() => 1) as never;
+    const scheduler = createArtifactRetentionCleanupScheduler(
+      {
+        revisionRepository: {
+          trashDueArtifacts: vi.fn().mockResolvedValue(0),
+          purgeExpiredArtifacts: vi.fn().mockResolvedValue(0),
+          listQueuedContentPurges,
+          async completeContentPurge(contentId: string) {
+            queue = without(contentId);
+          },
+          async failContentPurge(contentId: string) {
+            queue = [...without(contentId), { content_id: contentId, artifact_id: 'art_deleted' }];
+          },
+        },
+        contentStore: {
+          async deleteSealed(contentId: string) {
+            if (['cnt_0', 'cnt_1'].includes(contentId)) throw new Error('storage refused');
+          },
+        },
+      } as never,
+      { error: vi.fn() } as never,
+      { batchSize: 1, setInterval: schedule, clearInterval: vi.fn() as never },
+    );
+
+    scheduler.start();
+    await vi.waitFor(() => expect(listQueuedContentPurges).toHaveBeenCalledTimes(6));
+    await scheduler.stop();
+    expect(queue.map((item) => item.content_id)).toEqual(['cnt_0', 'cnt_1']);
+  });
+
+  it('stops between files when the server shuts down', async () => {
+    const gate = deferred<undefined>();
+    const deleteSealed = vi.fn(() => gate.promise);
+    const scheduler = createArtifactRetentionCleanupScheduler(
+      {
+        revisionRepository: {
+          trashDueArtifacts: vi.fn().mockResolvedValue(0),
+          purgeExpiredArtifacts: vi.fn().mockResolvedValue(0),
+          listQueuedContentPurges: vi.fn().mockResolvedValue([
+            { content_id: 'cnt_first', artifact_id: 'art_deleted' },
+            { content_id: 'cnt_second', artifact_id: 'art_deleted' },
+          ]),
+          completeContentPurge: vi.fn().mockResolvedValue(undefined),
+        },
+        contentStore: { deleteSealed },
+      } as never,
+      { error: vi.fn() } as never,
+      { setInterval: vi.fn(() => 1) as never, clearInterval: vi.fn() as never },
+    );
+
+    scheduler.start();
+    await vi.waitFor(() => expect(deleteSealed).toHaveBeenCalledOnce());
+    const stopped = scheduler.stop();
+    gate.resolve(undefined);
+    await stopped;
+    expect(deleteSealed).toHaveBeenCalledOnce();
+  });
+
   it('keeps failed content deletion queued for a later retry', async () => {
     const failure = new Error('storage unavailable');
     const failContentPurge = vi.fn().mockResolvedValue(undefined);

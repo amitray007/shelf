@@ -1,13 +1,25 @@
+import { isWorkspaceCreateResult } from '@shelf/contracts';
 import { describe, expect, it, vi } from 'vitest';
 
 import {
   createWorkspaceAdministrationService,
   InvalidWorkspaceIdError,
+  OWNER_WORKSPACE_ACTIONS,
   OwnerGrantDeniedError,
   WorkspaceNotFoundError,
 } from '../src/workspaces.js';
 
 describe('workspace administration', () => {
+  it('returns owner actions that the workspace contract accepts', () => {
+    expect(
+      isWorkspaceCreateResult({
+        apiVersion: 'v1',
+        workspaceId: 'workspace-work',
+        actions: [...OWNER_WORKSPACE_ACTIONS],
+      }),
+    ).toBe(true);
+  });
+
   it('creates a workspace after validating the identifier', async () => {
     const repository = {
       createOwnedWorkspace: vi.fn(async (input: { workspaceId: string }) => ({

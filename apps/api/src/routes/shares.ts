@@ -572,21 +572,7 @@ export async function registerShareRoutes(
       const deletion = await dependencies.artifactDeletionRepository.findArtifactForDeletion(
         params.artifactId,
       );
-      if (
-        deletion?.deletedAt !== null &&
-        deletion?.artifact.installationId === identity.installationId &&
-        deletion.artifact.workspaceId === params.workspaceId
-      ) {
-        await artifacts.recoverArtifact({
-          installationId: identity.installationId,
-          actorId: identity.actorId,
-          artifactId: params.artifactId,
-          idempotencyKey: `share-recovery-${createHash('sha256')
-            .update(headers['idempotency-key'])
-            .digest('hex')}`,
-          signal: requestCancellationSignal(request, reply),
-        });
-      }
+      const signal = requestCancellationSignal(request, reply);
       const result = await lifecycle.createShare({
         installationId: identity.installationId,
         workspaceId: params.workspaceId,
@@ -607,7 +593,24 @@ export async function registerShareRoutes(
           : {}),
         idempotencyKey: headers['idempotency-key'],
         requestId: request.id,
-        signal: requestCancellationSignal(request, reply),
+        signal,
+        ...(deletion === undefined || deletion.deletedAt === null
+          ? {}
+          : {
+              trashed: {
+                artifact: deletion.artifact,
+                recover: () =>
+                  artifacts.recoverArtifact({
+                    installationId: identity.installationId,
+                    actorId: identity.actorId,
+                    artifactId: params.artifactId,
+                    idempotencyKey: `share-recovery-${createHash('sha256')
+                      .update(headers['idempotency-key'])
+                      .digest('hex')}`,
+                    signal,
+                  }),
+              },
+            }),
       });
       return reply.status(201).send(result);
     },

@@ -147,6 +147,8 @@ export interface CommentPostTable {
   abuse_browser: string | null;
   abuse_operating_system: string | null;
   abuse_expires_at: Date | null;
+  idempotency_key: string | null;
+  idempotency_fingerprint: string | null;
 }
 
 export interface ShareSessionReceiptTable {

@@ -1,6 +1,7 @@
 import { randomBytes } from 'node:crypto';
 
 import {
+  CommentIdempotencyKeyUsedError,
   CommentSharePostLimitError,
   CommentThreadPostLimitError,
   commentParticipantId,
@@ -591,11 +592,102 @@ describePostgres('PostgresCommentRepository', () => {
           .where('share_id', '=', shareId)
           .executeTakeFirstOrThrow(),
       ).toEqual({ comment_post_count: 100 });
+      for (const index of [105, 106]) {
+        const post = {
+          ...capPost(index),
+          author: {
+            kind: 'actor' as const,
+            participantId: commentParticipantId('actor', ids.main.actor),
+            actorId: ids.main.actor,
+          },
+          visitorKey: null,
+          actorId: ids.main.actor,
+        };
+        await expect(
+          index === 105
+            ? repository.createThread({ ...capThread(index, shareId), post })
+            : repository.createReply({ ...scope, threadId: 'thread-share-cap-105', post }),
+        ).resolves.toBeDefined();
+      }
+      expect(
+        await database
+          .selectFrom('shelf_shares')
+          .select('comment_post_count')
+          .where('share_id', '=', shareId)
+          .executeTakeFirstOrThrow(),
+      ).toEqual({ comment_post_count: 100 });
       const otherShare = 'shr_FFFFFFFFFFFFFFFFFFFFFF';
       await createCommentShare(database, otherShare);
       await expect(other.createThread(capThread(104, otherShare))).resolves.toMatchObject({
         shareId: otherShare,
       });
+    } finally {
+      await otherDatabase.destroy();
+      await database.destroy();
+    }
+  });
+
+  it('writes and charges one post for concurrent creates with the same author key', async () => {
+    const database = createPostgresDatabase({ connectionString });
+    const otherDatabase = createPostgresDatabase({ connectionString });
+    const repository = new PostgresCommentRepository(database);
+    const other = new PostgresCommentRepository(otherDatabase);
+    const shareId = 'shr_JJJJJJJJJJJJJJJJJJJJJJ';
+    const scope = { installationId: ids.main.installation, workspaceId: ids.main.workspace };
+    const idempotency = { key: 'retry-key', fingerprint: 'thread-request' };
+    const replyIdempotency = { key: 'reply-key', fingerprint: 'reply-request' };
+    const expectOneWinner = (results: Array<PromiseSettledResult<unknown>>) => {
+      expect(results.filter((result) => result.status === 'fulfilled')).toHaveLength(1);
+      expect(results.filter((result) => result.status === 'rejected')).toEqual([
+        expect.objectContaining({ reason: expect.any(CommentIdempotencyKeyUsedError) }),
+      ]);
+    };
+    const postCount = () =>
+      database
+        .selectFrom('shelf_shares')
+        .select('comment_post_count')
+        .where('share_id', '=', shareId)
+        .executeTakeFirstOrThrow();
+    try {
+      await createCommentShare(database, shareId);
+      expectOneWinner(
+        await Promise.allSettled([
+          repository.createThread({ ...capThread(400, shareId), idempotency }),
+          other.createThread({ ...capThread(401, shareId), idempotency }),
+        ]),
+      );
+      const found = await repository.findIdempotentPost({
+        ...scope,
+        author: capPost(400),
+        key: idempotency.key,
+      });
+      expect(found).toMatchObject({ fingerprint: idempotency.fingerprint });
+      const threadId = found?.post.threadId as string;
+      expectOneWinner(
+        await Promise.allSettled([
+          repository.createReply({
+            ...scope,
+            threadId,
+            post: capPost(402),
+            idempotency: replyIdempotency,
+          }),
+          other.createReply({
+            ...scope,
+            threadId,
+            post: capPost(403),
+            idempotency: replyIdempotency,
+          }),
+        ]),
+      );
+      expect(await postCount()).toEqual({ comment_post_count: 2 });
+
+      await repository.createReply({
+        ...scope,
+        threadId,
+        post: capPost(404, 'Grace', 'visitor-other-author'),
+        idempotency: replyIdempotency,
+      });
+      expect(await postCount()).toEqual({ comment_post_count: 3 });
     } finally {
       await otherDatabase.destroy();
       await database.destroy();

@@ -7,6 +7,7 @@ import type { FastifyInstance } from 'fastify';
 import { afterEach, describe, expect, it } from 'vitest';
 
 import { type CreateShelfAppOptions, createShelfApp } from '../src/app.js';
+import { liveRevocationsFor } from '../src/live/revocations.js';
 import {
   createHmacShareCapabilityCodec,
   createHmacViewerSessionTokenCodec,
@@ -248,6 +249,43 @@ describe('share HTTP boundary', () => {
     expect(stillRevoked.statusCode).toBe(404);
   });
 
+  it('recovers again with a used key once the artifact is back in Trash', async () => {
+    const app = await fixture();
+    const published = await publishFile(app, 'again', 'publish-recovery-again');
+    const artifactId = published.json().artifactId as string;
+    const remove = () =>
+      app.inject({
+        method: 'DELETE',
+        url: `/api/v1/artifacts/${artifactId}`,
+        headers: { authorization: 'Bearer test' },
+      });
+    const recover = () =>
+      app.inject({
+        method: 'POST',
+        url: `/api/v1/artifacts/${artifactId}/recovery`,
+        headers: { authorization: 'Bearer test', 'idempotency-key': 'recover-again' },
+      });
+
+    await remove();
+    const first = await recover();
+    await remove();
+    const second = await recover();
+    const retried = await recover();
+    const visible = await app.inject({
+      method: 'GET',
+      url: `/api/v1/artifacts/${artifactId}`,
+      headers: { authorization: 'Bearer test' },
+    });
+    const lease = second.json().recoveryShare;
+    const session = await establishSession(app, lease.shareId, lease.url.split('#')[1]);
+
+    expect(second.statusCode, second.body).toBe(200);
+    expect(lease.shareId).not.toBe(first.json().recoveryShare.shareId);
+    expect(visible.statusCode).toBe(200);
+    expect(session.statusCode, session.body).toBe(200);
+    expect(retried.json().recoveryShare).toMatchObject({ shareId: lease.shareId, replayed: true });
+  });
+
   it('rejects recovery idempotency reuse for a different artifact', async () => {
     const app = await fixture();
     const first = await publishFile(app, 'first', 'publish-recovery-first');
@@ -349,6 +387,81 @@ describe('share HTTP boundary', () => {
     expect(publicMiss.statusCode).toBe(404);
     expect(publicMiss.json()).toMatchObject({ error: { code: 'SHARE_NOT_FOUND' } });
     publicHeaders(publicMiss);
+  });
+
+  it('lists, resolves, and revokes a pinned link after its artifact is deleted', async () => {
+    const app = await fixture();
+    const revocations: unknown[] = [];
+    liveRevocationsFor(app).subscribe((event) => revocations.push(event));
+    const published = await publishFile(app, 'pinned', 'publish-pinned-delete');
+    const { artifactId, revisionId } = published.json();
+    const created = await createShare(app, artifactId, 'share-pinned-delete', {
+      mode: 'pinned',
+      revisionId,
+    });
+    const { shareId } = created.json();
+    const headers = { authorization: 'Bearer test' };
+    await app.inject({ method: 'DELETE', url: `/api/v1/artifacts/${artifactId}`, headers });
+
+    const listed = await app.inject({
+      url: '/api/v1/workspaces/workspace-main/shares',
+      headers,
+    });
+    expect(listed.statusCode, listed.body).toBe(200);
+    const summary = {
+      shareId,
+      status: 'revoked',
+      target: { mode: 'pinned', revisionId, revisionNumber: 1 },
+    };
+    expect(listed.json().items).toContainEqual(expect.objectContaining(summary));
+    const resolved = await app.inject({
+      url: `/api/v1/workspaces/workspace-main/shares/resolve?shareId=${shareId}`,
+      headers,
+    });
+    expect(resolved.json()).toMatchObject(summary);
+    const revoked = await app.inject({
+      method: 'DELETE',
+      url: `/api/v1/workspaces/workspace-main/shares/${shareId}`,
+      headers,
+    });
+    expect(revoked.statusCode, revoked.body).toBe(200);
+    expect(revocations).toContainEqual({ kind: 'share', id: shareId });
+    const secret = new URL(created.json().url, 'https://shelf.test').hash.slice(1);
+    expect((await establishSession(app, shareId, secret)).statusCode).toBe(404);
+  });
+
+  it('takes an artifact out of Trash only when a share request creates a link', async () => {
+    const app = await fixture();
+    const published = await publishFile(app, 'trashed', 'publish-trashed-share');
+    const artifactId = published.json().artifactId as string;
+    const headers = { authorization: 'Bearer test' };
+    const status = async () =>
+      (await app.inject({ url: `/api/v1/artifacts/${artifactId}`, headers })).statusCode;
+    const original = await createShare(app, artifactId, 'share-before-delete');
+    await app.inject({ method: 'DELETE', url: `/api/v1/artifacts/${artifactId}`, headers });
+
+    const expired = await createShare(
+      app,
+      artifactId,
+      'share-expired',
+      latestTarget(),
+      '2020-01-01T00:00:00.000Z',
+    );
+    expect(expired.statusCode).toBe(400);
+    expect(await status()).toBe(404);
+
+    const replayed = await createShare(app, artifactId, 'share-before-delete');
+    expect(replayed.json()).toMatchObject({
+      shareId: original.json().shareId,
+      status: 'revoked',
+      replayed: true,
+    });
+    expect(await status()).toBe(404);
+
+    const created = await createShare(app, artifactId, 'share-after-delete');
+    expect(created.statusCode, created.body).toBe(201);
+    expect(created.json()).toMatchObject({ status: 'active', replayed: false });
+    expect(await status()).toBe(200);
   });
 
   it('linearizes concurrent share creation retries into one canonical capability', async () => {

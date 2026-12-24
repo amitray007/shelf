@@ -11,6 +11,7 @@ import type {
   StoredArtifactRevision,
   StoredShare,
   StoredShareRevision,
+  StoredShareRevisionNumber,
 } from '@shelf/core';
 import { ArtifactNotFoundError } from '@shelf/core';
 import { sql, type Transaction } from 'kysely';
@@ -467,6 +468,26 @@ export class PostgresShareRepository implements ShareRepository {
 
   findRevisionForShare(revisionId: string): Promise<StoredShareRevision | undefined> {
     return findRevision(this.#database, revisionId);
+  }
+
+  async findManagedRevisionNumbers(request: {
+    installationId: string;
+    workspaceId: string;
+    revisionIds: readonly string[];
+  }): Promise<StoredShareRevisionNumber[]> {
+    if (request.revisionIds.length === 0) return [];
+    const rows = await this.#database
+      .selectFrom('shelf_revisions')
+      .select(['artifact_id', 'revision_id', 'revision_number'])
+      .where('installation_id', '=', request.installationId)
+      .where('workspace_id', '=', request.workspaceId)
+      .where('revision_id', 'in', [...request.revisionIds])
+      .execute();
+    return rows.map((row) => ({
+      artifactId: row.artifact_id,
+      revisionId: row.revision_id,
+      revisionNumber: safeInteger(row.revision_number, { positive: true }),
+    }));
   }
 
   findCreateIdempotency(

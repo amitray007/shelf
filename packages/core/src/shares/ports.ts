@@ -91,9 +91,21 @@ export type SetShareCommentPolicyOutcome =
   | { status: 'updated'; result: StoredShare }
   | { status: 'not-found' };
 
+export interface StoredShareRevisionNumber {
+  artifactId: string;
+  revisionId: string;
+  revisionNumber: number;
+}
+
 export interface ShareRepository {
   findArtifactForShare(artifactId: string): Promise<StoredArtifact | undefined>;
   findRevisionForShare(revisionId: string): Promise<StoredShareRevision | undefined>;
+  /** Management only: includes revisions of trashed artifacts, which visitors must never reach. */
+  findManagedRevisionNumbers(request: {
+    installationId: string;
+    workspaceId: string;
+    revisionIds: readonly string[];
+  }): Promise<StoredShareRevisionNumber[]>;
   findCreateIdempotency(
     namespace: ShareCreateIdempotencyNamespace,
   ): Promise<ShareCreateIdempotencyRecord | undefined>;
