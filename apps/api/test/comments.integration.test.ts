@@ -338,6 +338,16 @@ describe('comment HTTP boundary', () => {
       const repeated = await createReply();
       expect(repeated.statusCode, repeated.body).toBe(201);
       expect(repeated.json().postId).toBe(reply.json().postId);
+      const moderate = (moderation: 'hide' | 'unhide') =>
+        app.inject({
+          method: 'PATCH',
+          url: `${memberUrl.replace(/\/threads$/u, '')}/posts/${reply.json().postId}`,
+          headers: { authorization: 'Bearer test' },
+          payload: { moderation },
+        });
+      expect((await moderate('hide')).statusCode).toBe(200);
+      expect((await createReply()).statusCode).toBe(author === 'visitor' ? 404 : 201);
+      expect((await moderate('unhide')).statusCode).toBe(200);
       const policy = await app.inject({
         method: 'PATCH',
         url: `/api/v1/workspaces/workspace-main/shares/${shared.shareId}/comment-policy`,

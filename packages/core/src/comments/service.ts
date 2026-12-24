@@ -651,6 +651,9 @@ export function createCommentService(dependencies: {
       const replay = () => findReplay(request, idempotency);
       const existing = await replay();
       if (existing !== undefined) {
+        if (request.authority.kind === 'visitor' && existing.hiddenAt !== null) {
+          throw new CommentNotFoundError();
+        }
         return outputPost(
           existing,
           request.authority,
