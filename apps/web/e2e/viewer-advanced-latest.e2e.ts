@@ -119,6 +119,14 @@ test('a download of a replaced revision offers the newer version instead', async
   expect(link.downloads).toEqual([]);
 });
 
+test('a download that cannot start says so', async ({ page }) => {
+  const link = await openLink(page);
+  await page.route(`**${linkPath}/resolve`, (route) => route.abort('failed'));
+  await clickDownload(page);
+  await expect(notification(page)).toContainText('The download could not start.');
+  expect(link.downloads).toEqual([]);
+});
+
 test('an HTML preview that stays unavailable offers the newer version', async ({ page }) => {
   await page.route(`${rendererOrigin}/render`, (route) =>
     route.fulfill({ contentType: 'text/html', body: '<!doctype html>' }),

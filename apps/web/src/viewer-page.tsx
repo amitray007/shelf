@@ -45,6 +45,7 @@ import {
   shareRevisionAccess,
 } from './share-types.js';
 import { recoverViewerOperation } from './viewer-recovery.js';
+import { isTransientViewerFailure } from './viewer-retry.js';
 import { viewerSessionToken } from './viewer-session.js';
 
 export function updateViewerThreadUrl(currentUrl: string, threadId: string): string {
@@ -397,23 +398,29 @@ function RevisionViewerPage({ payload }: { payload: PublicSharePayload }) {
     [payload.resolution, readLatestRevision],
   );
   const checkAfterFailedLoad = useCallback(() => void checkForUpdates(), [checkForUpdates]);
+  const downloadStarting = useRef(false);
+  const [downloadFailed, setDownloadFailed] = useState(false);
   const download = useCallback(
     async (action: () => string) => {
+      if (downloadStarting.current) return;
+      downloadStarting.current = true;
+      setDownloadFailed(false);
       const { resolution } = payload;
       try {
         // A target-only Latest link refuses a replaced revision with a bare error page.
-        if (
+        const replaced =
           resolution.target.mode === 'latest' &&
           shareRevisionAccess(resolution) === 'target-only' &&
-          (await readLatestRevision()).revisionId !== resolution.revision.revisionId
-        )
-          return;
-        submitViewerDownload(action(), payload.authority, resolution);
-      } catch {
-        // The viewer keeps its current state when the download cannot start.
+          (await readLatestRevision()).revisionId !== resolution.revision.revisionId;
+        if (!replaced) submitViewerDownload(action(), payload.authority, resolution);
+      } catch (error) {
+        // The route loader meets the same refusal and shows that access ended.
+        if (isTransientViewerFailure(error)) setDownloadFailed(true);
+        else void revalidate();
       }
+      downloadStarting.current = false;
     },
-    [payload, readLatestRevision],
+    [payload, readLatestRevision, revalidate],
   );
   useEffect(() => {
     // oxlint-disable-next-line react/set-state-in-effect -- Reset the update status before polling for the new payload.
@@ -570,6 +577,14 @@ function RevisionViewerPage({ payload }: { payload: PublicSharePayload }) {
           refreshing={revisionLoading}
           onRefresh={() => selectRevision(null)}
         />
+      ) : downloadFailed ? (
+        <div className="viewer-update-notification">
+          {/* oxlint-disable-next-line jsx-a11y/prefer-tag-over-role -- Matches the update notice. */}
+          <p role="status">The download could not start. Check your connection and try again.</p>
+          <button onClick={() => setDownloadFailed(false)} type="button">
+            Dismiss
+          </button>
+        </div>
       ) : null}
       {payload.kind !== 'folder' && discussionEnabled ? (
         <ViewerSidebarLauncher
