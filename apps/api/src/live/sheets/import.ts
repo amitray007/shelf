@@ -1,6 +1,7 @@
 import { LIVE_LIMITS, LIVE_XLSX_IMPORT_BYTES } from '@shelf/contracts';
 import {
   assertSheetCap,
+  csvSheetInput,
   initializeSheet,
   setSheetCells,
   sheetCellId,
@@ -35,7 +36,7 @@ function csvInputs(source: string): EngineCell[] {
       cells.push({
         row,
         column,
-        input: value.startsWith('=') || value.startsWith("'") ? `'${value}` : value,
+        input: csvSheetInput(value),
       });
     }
     offset = field.lastIndex;

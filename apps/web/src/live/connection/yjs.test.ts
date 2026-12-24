@@ -73,6 +73,7 @@ const mocks = vi.hoisted(() => {
     attach = vi.fn();
     detach = vi.fn();
     onClose = vi.fn();
+    flushPendingUpdates = vi.fn();
     destroy = vi.fn();
   }
 
@@ -255,7 +256,11 @@ describe('connectLiveYjs', () => {
     sockets[0]?.close(1012);
     await vi.advanceTimersByTimeAsync(499);
     expect(onState).toHaveBeenLastCalledWith(
-      expect.objectContaining({ connection: 'offline', lostEdits: true }),
+      expect.objectContaining({
+        connection: 'offline',
+        lostEdits: true,
+        save: { editedThrough: 1, persistedThrough: null },
+      }),
     );
     await vi.advanceTimersByTimeAsync(1);
     sockets[1]?.send(frame(MessageType.Sync, 1, [1, 2]));
@@ -279,7 +284,18 @@ describe('connectLiveYjs', () => {
     providers[1]?.emit('synced');
     await vi.advanceTimersByTimeAsync(0);
     expect(onDocument).toHaveBeenLastCalledWith(providers[1], true, true);
-    expect(onState).toHaveBeenLastCalledWith(expect.objectContaining({ lostEdits: false }));
+    const discarded = {
+      lostEdits: false,
+      editNotice: expect.stringContaining('were not saved'),
+      save: expect.objectContaining({ editedThrough: null }),
+    };
+    expect(onState).toHaveBeenLastCalledWith(expect.objectContaining(discarded));
+    // The acknowledged reply to a sync holds no new edit.
+    sockets[2]?.send(frame(MessageType.Sync, 1, [1, 2]));
+    providers[1]?.emit('stateless', 'saved: 9');
+    providers[1]?.emit('awarenessUpdate');
+    await vi.advanceTimersByTimeAsync(60_000);
+    expect(onState).toHaveBeenLastCalledWith(expect.objectContaining(discarded));
     expect(original?.destroy).toHaveBeenCalled();
     stop();
   });

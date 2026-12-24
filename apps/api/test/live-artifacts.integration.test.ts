@@ -279,6 +279,65 @@ suite('live artifact HTTP routes with PostgreSQL', () => {
     }
   });
 
+  it('keeps the slot limits that a new declaration omits', async () => {
+    const { schema, mode } = declaration;
+    const artifactId = await create({ slots: [{ slotName: 'declared', schema, mode }] });
+    const reader = new Pool({ connectionString: target.toString() });
+    const { rows } = await reader.query(
+      'select row_cap, retain_versions from shelf_live_slots where artifact_id = $1',
+      [artifactId],
+    );
+    await reader.end();
+    expect(rows).toEqual([{ row_cap: 10_000, retain_versions: 50 }]);
+    const url = `${createPath}/${artifactId}/slots/limits`;
+    const set = async (limits: { rowCap?: number; retainVersions?: number }) => {
+      const response = await app.inject({
+        method: 'PUT',
+        url,
+        headers: headers('editor'),
+        payload: { schema, mode, ...limits },
+      });
+      expect(response.statusCode).toBe(200);
+      return response.json<{ slot: Record<string, unknown> }>().slot;
+    };
+    expect(await set({})).toMatchObject({ rowCap: 10_000, retainVersions: 50 });
+    expect(await set({ rowCap: 20, retainVersions: 500 })).toMatchObject({
+      rowCap: 20,
+      retainVersions: 500,
+    });
+    expect(await set({})).toMatchObject({ rowCap: 20, retainVersions: 500 });
+    expect(await set({ rowCap: 30 })).toMatchObject({ rowCap: 30, retainVersions: 500 });
+  });
+
+  it('appends valid rows after the schema becomes stricter than the stored rows', async () => {
+    const artifactId = await create({ slots: [{ slotName: 'revenue', ...declaration }] });
+    const url = `${createPath}/${artifactId}/slots/revenue`;
+    const push = (idempotencyKey: string, count: number) =>
+      app.inject({
+        method: 'POST',
+        url: `${url}/versions`,
+        headers: headers('feeder'),
+        payload: { idempotencyKey, rows: [{ count }] },
+      });
+    expect((await push('first', 1)).statusCode).toBe(200);
+    const stricter = await app.inject({
+      method: 'PUT',
+      url,
+      headers: headers('editor'),
+      payload: {
+        ...declaration,
+        schema: { ...declaration.schema, properties: { count: { type: 'integer', minimum: 10 } } },
+      },
+    });
+    expect(stricter.statusCode).toBe(200);
+    const invalid = await push('invalid', 2);
+    expect(invalid.statusCode).toBe(400);
+    expect(invalid.json()).toMatchObject({ error: { details: [{ field: 'rows/0/count' }] } });
+    expect((await push('second', 12)).statusCode).toBe(200);
+    const read = await app.inject({ method: 'GET', url, headers: headers('viewer') });
+    expect(read.json()).toMatchObject({ version: 2, rows: [{ count: 1 }, { count: 12 }] });
+  });
+
   it('serves the committed timestamp and revalidates freshness as time and data change', async () => {
     const artifactId = await create({
       slots: [{ slotName: 'revenue', ...declaration, staleAfter: 60 }],

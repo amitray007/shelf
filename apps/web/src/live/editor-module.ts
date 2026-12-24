@@ -29,6 +29,8 @@ export interface LiveSyncState {
     readonly persistedThrough: number | null;
   };
   readonly lostEdits: boolean;
+  /** The editor holds typed input that it has not written to the document. */
+  readonly pendingInput?: boolean;
   readonly editNotice?: string | undefined;
 }
 

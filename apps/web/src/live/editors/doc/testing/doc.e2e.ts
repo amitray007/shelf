@@ -98,6 +98,62 @@ test('recovers from an oversized paste and shows why it was discarded', async ({
   await content(editor).toBe('Saved before paste again');
 });
 
+test('asks before leaving with unsaved edits and leaves freely once they are saved', async ({
+  page,
+  request,
+}) => {
+  await request.post('/test/restore', { data: { text: 'Saved text' } });
+  await page.setExtraHTTPHeaders({ 'x-fixture-actor': 'Mira' });
+  let dropEdits = false;
+  await page.routeWebSocket('**/api/v1/live/connect', (socket) => {
+    const server = socket.connectToServer();
+    socket.onMessage((message) => {
+      if (
+        dropEdits &&
+        typeof message !== 'string' &&
+        decodeOutgoingFrame(new Uint8Array(message)) === 'edit'
+      )
+        return;
+      server.send(message);
+    });
+  });
+  await page.goto(memberPath);
+  const editor = page.getByRole('textbox', { name: 'Document' });
+  await expect(editor).toHaveAttribute('contenteditable', 'true');
+  dropEdits = true;
+  await editor.press('End');
+  await page.keyboard.insertText(' tail');
+  const status = page.getByRole('status', { name: 'Connection and save status' });
+  await expect(status).toHaveText('Saving…');
+
+  const closing = page.waitForEvent('dialog');
+  await page.close({ runBeforeUnload: true });
+  const unload = await closing;
+  expect(unload.type()).toBe('beforeunload');
+  await unload.dismiss();
+
+  const livePage = new RegExp(memberPath, 'u');
+  const leave = page.getByRole('link', { name: 'Artifacts' }).first();
+  const asked = page.waitForEvent('dialog');
+  await leave.click({ noWaitAfter: true });
+  const question = await asked;
+  expect(question.type()).toBe('confirm');
+  await question.dismiss();
+  await expect(page).toHaveURL(livePage);
+
+  dropEdits = false;
+  await request.post('/test/disconnect');
+  await expect(status).toHaveText('Saved');
+  let questions = 0;
+  page.on('dialog', (dialog) => {
+    questions += 1;
+    void dialog.accept();
+  });
+  await leave.click();
+  await expect(page).not.toHaveURL(livePage);
+  expect(questions).toBe(0);
+});
+
 test('syncs two editors and a read-only visitor through committed edits and restore', async ({
   browser,
   request,

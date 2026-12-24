@@ -636,8 +636,11 @@ export function registerLiveCommands(
     .requiredOption('--slot <name>', 'slot name')
     .requiredOption('--schema <file>', 'JSON Schema for one row')
     .requiredOption('--mode <mode>', 'replace or append')
-    .option('--row-cap <count>', 'maximum rows in one slot version')
-    .option('--retain-versions <count>', 'number of versions to keep')
+    .option('--row-cap <count>', 'maximum rows in one slot version. Omit to keep the current value')
+    .option(
+      '--retain-versions <count>',
+      'number of versions to keep. Omit to keep the current value',
+    )
     .option(
       '--stale-after <duration>',
       'stale threshold in seconds or units such as 5m, 2hr, 7d. Use never to clear',

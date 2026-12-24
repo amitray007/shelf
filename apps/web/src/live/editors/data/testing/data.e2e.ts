@@ -4,7 +4,7 @@ import { tmpdir } from 'node:os';
 import { join, resolve } from 'node:path';
 import { promisify } from 'node:util';
 import { setTimeout as delay } from 'node:timers/promises';
-import { expect, type Page, test } from '@playwright/test';
+import { expect, type Page, test, type WebSocketRoute } from '@playwright/test';
 import axe from 'axe-core';
 
 const exec = promisify(execFile);
@@ -357,6 +357,11 @@ test('push redraws Latest, sealed pin survives eviction, invalid push keeps the 
       data: { email: 'owner@example.test', password: 'data-browser-fixture-password' },
     });
     expect(signedIn.ok(), await signedIn.text()).toBe(true);
+    const ownerSockets: WebSocketRoute[] = [];
+    await page.routeWebSocket('**/api/v1/live/connect', (socket) => {
+      socket.connectToServer();
+      ownerSockets.push(socket);
+    });
     const owner = await page.goto(`/app/w/workspace-main/artifacts/${artifactId}/live`);
     expect(owner?.headers()['content-security-policy']).not.toContain('unsafe-eval');
     await expect(page.getByText('No tiles yet')).toBeVisible();
@@ -392,6 +397,29 @@ test('push redraws Latest, sealed pin survives eviction, invalid push keeps the 
     await addKpi(page, 'Data points', 'count');
     const metric = (tab: Page) => tab.getByRole('region', { name: 'Latest revenue' });
     await expect(metric(page).locator('.data-kpi')).toHaveText('43');
+
+    await page.getByRole('heading', { name: 'Data points' }).hover();
+    await page.getByRole('button', { name: 'Edit Data points' }).click();
+    const draftTitle = page.getByLabel('Tile title');
+    await draftTitle.fill('Months counted');
+    const reconnect = Promise.withResolvers<boolean>();
+    await page.route('**/api/v1/live/tickets', async (route) => {
+      await reconnect.promise;
+      await route.continue();
+    });
+    const connection = page.getByRole('status', { name: 'Connection and save status' });
+    await ownerSockets.at(-1)?.close({ code: 1012 });
+    await expect(connection).toHaveText('Offline');
+    await expect(metric(page).locator('.data-kpi')).toHaveText('43');
+    await expect(page.getByRole('button', { name: 'Add tile' })).toHaveCount(0);
+    await page.getByRole('button', { name: 'Save tile' }).click();
+    await expect(page.getByText('Reconnect to save this tile.')).toBeVisible();
+    reconnect.resolve(true);
+    await expect(connection).not.toHaveText('Offline');
+    await expect(draftTitle).toHaveValue('Months counted');
+    await page.getByRole('button', { name: 'Save tile' }).click();
+    await expect(page.getByRole('heading', { name: 'Months counted' })).toBeVisible();
+
     const dashboard = JSON.parse((await cli('read', ['--format', 'json'])).stdout).content;
     expect(Object.values(dashboard.layout)).toEqual(
       expect.arrayContaining([position, { x: 6, y: 0, w: 3, h: 4 }, { x: 9, y: 0, w: 3, h: 4 }]),

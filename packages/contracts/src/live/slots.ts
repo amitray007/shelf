@@ -31,11 +31,14 @@ const declaration = {
     Type.Integer({
       minimum: 1,
       maximum: LIVE_LIMITS.maxSlotRowCap,
-      default: LIVE_LIMITS.defaultSlotRowCap,
+      description: `Maximum rows in one version. Omit to keep the current limit, or ${LIVE_LIMITS.defaultSlotRowCap} for a new slot.`,
     }),
   ),
   retainVersions: Type.Optional(
-    Type.Integer({ minimum: 1, default: LIVE_LIMITS.defaultSlotRetainVersions }),
+    Type.Integer({
+      minimum: 1,
+      description: `Versions to keep. Omit to keep the current limit, or ${LIVE_LIMITS.defaultSlotRetainVersions} for a new slot.`,
+    }),
   ),
   staleAfter: Type.Optional(LiveSlotStaleAfterSchema),
 };

@@ -5,13 +5,16 @@ import {
   type LiveSlotRow,
 } from '@shelf/contracts';
 import type * as Y from 'yjs';
+import { typedSheetInput } from './inputs.js';
 import {
   bindFormula,
   formulaProjection,
+  mayBeFormula,
   type FormulaReferences,
   type SheetAxes,
 } from './references.js';
 
+export { csvSheetInput } from './inputs.js';
 export { bindFormula, columnName, type SheetAxes } from './references.js';
 
 export const sheetCellLimit = 20_000;
@@ -223,10 +226,42 @@ export function setSheetCells(
     for (const [id, value] of changes) {
       if (value.input === '') model.cells.delete(id);
       else {
-        const references = bindFormula(value.input, axes);
-        model.cells.set(id, references ? { ...value, references } : value);
+        const input = typedSheetInput(value.input);
+        const references = bindFormula(input, axes);
+        model.cells.set(id, { ...value, input, ...(references ? { references } : {}) });
       }
     }
+  });
+}
+
+/** Writes records from a start cell and adds the rows and columns they need, or changes nothing. */
+export function pasteSheetCells(
+  doc: Y.Doc,
+  model: SheetModel,
+  start: { row: number; column: number },
+  records: readonly (readonly string[])[],
+) {
+  const { rows, columns } = sheetAxes(model);
+  let width = 0;
+  for (const record of records) width = Math.max(width, record.length);
+  const newRows = Math.max(0, start.row + records.length - rows.length);
+  const newColumns = Math.max(0, start.column + width - columns.length);
+  validateAxisInsertion(model, 'rows', rows.length, newRows);
+  validateAxisInsertion(model, 'columns', columns.length, newColumns);
+  const rowIds = Array.from({ length: newRows }, () => crypto.randomUUID());
+  const columnIds = Array.from({ length: newColumns }, () => crypto.randomUUID());
+  const axes = { rows: [...rows, ...rowIds], columns: [...columns, ...columnIds] };
+  const changes = new Map<string, SheetInput>();
+  for (const [r, record] of records.entries())
+    for (const [c, input] of record.entries()) {
+      const row = axes.rows[start.row + r];
+      const column = axes.columns[start.column + c];
+      if (row && column) changes.set(sheetCellId(row, column), { input });
+    }
+  doc.transact(() => {
+    setSheetCells(doc, model, changes, axes);
+    insertSheetAxis(model, 'rows', rows.length, rowIds);
+    insertSheetAxis(model, 'columns', columns.length, columnIds);
   });
 }
 
@@ -309,6 +344,14 @@ function bindingSlots(
   return slots;
 }
 
+function sameBindings(previous: SheetModel['bindings'], next: SheetModel['bindings']) {
+  // Concurrent replicas can iterate the same map entries in different orders.
+  return (
+    previous.size === next.size &&
+    [...previous].every(([id, binding]) => JSON.stringify(binding) === JSON.stringify(next.get(id)))
+  );
+}
+
 export function validateSheetTransition(previous: Y.Doc, candidate: Y.Doc, rawUpdate: boolean) {
   const old = sheetModel(previous);
   const next = sheetModel(candidate);
@@ -334,7 +377,7 @@ export function validateSheetTransition(previous: Y.Doc, candidate: Y.Doc, rawUp
   for (const [id, marker] of next.inserted)
     if (marker !== true || (!axes.rows.has(id) && !axes.columns.has(id)))
       invalid('The sheet contains an invalid insertion marker.');
-  if (rawUpdate && JSON.stringify(old.bindings.toJSON()) !== JSON.stringify(next.bindings.toJSON()))
+  if (rawUpdate && !sameBindings(old.bindings, next.bindings))
     invalid('Use typed sheet operations to change a bound range.');
   const slots = bindingSlots(next, axes);
   assertSheetSlotBudget(
@@ -381,7 +424,7 @@ function validReferences(
   axes: { rows: Set<string>; columns: Set<string> },
 ) {
   const refs = value.references;
-  if (!refs || !value.input.startsWith('=') || Object.keys(refs).length !== 4) return false;
+  if (!refs || !mayBeFormula(value.input) || Object.keys(refs).length !== 4) return false;
   return (
     validAxisReferences(refs.rows, refs.rowCount, axes.rows, value.input.length) &&
     validAxisReferences(refs.columns, refs.columnCount, axes.columns, value.input.length)

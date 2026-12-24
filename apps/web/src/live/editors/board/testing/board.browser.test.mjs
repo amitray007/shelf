@@ -495,6 +495,12 @@ describeBrowser(skipReason ?? 'Live board canvas on PostgreSQL', () => {
         await browserExpect.poll(() => errors).toContain(injectedFailure);
         await browserExpect.poll(() => shapeIds(first)).toEqual(originalShapes);
 
+        await browserExpect(saveStatus(second)).toHaveText('Offline');
+        await browserExpect(second.getByText('Read-only', { exact: true }).first()).toBeVisible();
+        const offlineShapes = await shapeIds(second);
+        await draw(second, 390, 470);
+        expect(await shapeIds(second)).toEqual(offlineShapes);
+
         for (let index = 0; index < 4 && firstPushes.documentClock < lostClock; index += 1) {
           await draw(first, 720 + index * 30, 220 + index * 45);
           await browserExpect(saveStatus(first)).toHaveText('Saved');
@@ -541,7 +547,11 @@ describeBrowser(skipReason ?? 'Live board canvas on PostgreSQL', () => {
         await browserExpect(baseline.page.getByTestId('minimap.zoom-menu-button')).toContainText(
           '50%',
         );
-        expect(await camera(baseline.page)).toBe(savedCamera);
+        // The restored offset can differ from the saved one by a rounding step.
+        const numbers = (transform) => transform.match(/-?[\d.]+/gu).map(Number);
+        const saved = numbers(savedCamera);
+        for (const [index, value] of numbers(await camera(baseline.page)).entries())
+          expect(value).toBeCloseTo(saved[index], 1);
 
         // A fresh connection still has its ordinary handshake and initial presence.
         // The restored camera must not change that presence or add a push.
