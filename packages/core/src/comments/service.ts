@@ -10,6 +10,7 @@ import type {
 } from '@shelf/contracts';
 
 import { boundaryFailure, ShelfCoreError } from '../errors.js';
+import { IdempotencyConflictError } from '../publishing/publish.js';
 import { shareLifecycleStatus } from '../shares/lifecycle.js';
 import type { ShareRepository, StoredShare, StoredShareRevision } from '../shares/ports.js';
 import {
@@ -21,13 +22,14 @@ import {
 import type {
   CommentAbuseMetadata,
   CommentAuthority,
+  CommentIdempotency,
   CommentRepository,
   CreateCommentReplyInput,
   CreateCommentThreadInput,
   StoredCommentPost,
   StoredCommentThread,
 } from './ports.js';
-import { CommentResolvedThreadEditError } from './ports.js';
+import { CommentIdempotencyKeyUsedError, CommentResolvedThreadEditError } from './ports.js';
 
 export const THREAD_COMMENT_POST_LIMIT = 100;
 
@@ -275,6 +277,37 @@ function outputPost(
   };
 }
 
+function authorKeys(
+  authority: CommentAuthority,
+): Pick<StoredCommentPost, 'visitorKey' | 'actorId'> {
+  return authority.kind === 'visitor'
+    ? { visitorKey: authority.visitorKey, actorId: null }
+    : { visitorKey: null, actorId: authority.actorId };
+}
+
+function commentIdempotency(
+  key: string | undefined,
+  authority: CommentAuthority,
+  request: readonly unknown[],
+): CommentIdempotency | undefined {
+  if (key === undefined) return undefined;
+  const canonical = JSON.stringify([...request, authority.displayName?.trim() ?? null]);
+  const digest = createHash('sha256').update(canonical).digest('hex');
+  return { key, fingerprint: `comment-create-request/v1:sha256:${digest}` };
+}
+
+function canonicalAnchor(anchor: CommentAnchor): unknown[] {
+  return [
+    anchor.revisionId,
+    anchor.kind,
+    anchor.path ?? null,
+    anchor.startLine ?? null,
+    anchor.endLine ?? null,
+    anchor.quotedText ?? null,
+    anchor.contentHash ?? null,
+  ];
+}
+
 function postForAuthority(
   authority: CommentAuthority,
   postId: string,
@@ -299,8 +332,7 @@ function postForAuthority(
             actorId: authority.actorId,
             ...(moderatorDisplayName === undefined ? {} : { displayName: moderatorDisplayName }),
           },
-    visitorKey: authority.kind === 'visitor' ? authority.visitorKey : null,
-    actorId: authority.kind === 'moderator' ? authority.actorId : null,
+    ...authorKeys(authority),
     createdAt,
     editedAt: null,
     deletedAt: null,
@@ -445,6 +477,42 @@ export function createCommentService(dependencies: {
     }
   }
 
+  async function findReplay(
+    request: { installationId: string; workspaceId: string; authority: CommentAuthority },
+    idempotency: CommentIdempotency | undefined,
+  ): Promise<StoredCommentPost | undefined> {
+    if (idempotency === undefined) return undefined;
+    let found: Awaited<ReturnType<CommentRepository['findIdempotentPost']>>;
+    try {
+      found = await dependencies.comments.findIdempotentPost({
+        installationId: request.installationId,
+        workspaceId: request.workspaceId,
+        author: authorKeys(request.authority),
+        key: idempotency.key,
+      });
+    } catch (error) {
+      throw boundaryFailure('SERVICE_UNAVAILABLE', 'Comment idempotency lookup failed.', error);
+    }
+    if (found === undefined) return undefined;
+    if (found.fingerprint !== idempotency.fingerprint) throw new IdempotencyConflictError();
+    return found.post;
+  }
+
+  /** A concurrent duplicate can commit after the first replay lookup, so look again. */
+  async function createOrReplay<T>(
+    create: () => Promise<T>,
+    replay: () => Promise<T | undefined>,
+  ): Promise<T> {
+    try {
+      return await create();
+    } catch (error) {
+      if (!(error instanceof CommentIdempotencyKeyUsedError)) throw error;
+      const replayed = await replay();
+      if (replayed === undefined) throw error;
+      return replayed;
+    }
+  }
+
   async function checkRevision(share: StoredShare, revisionId: string): Promise<void> {
     let revision: StoredShareRevision | undefined;
     try {
@@ -472,24 +540,52 @@ export function createCommentService(dependencies: {
       anchor: CommentAnchor;
       authority: CommentAuthority;
       body: string;
+      idempotencyKey?: string;
       abuse?: CreateCommentThreadInput['abuse'];
     }): Promise<CommentThread> {
       const normalizedBody = body(request.body);
       if (request.authority.kind === 'visitor') displayNameForVisitor(request.authority);
       const now = clock().toISOString();
-      const share = await ensureWriteShare(dependencies, request.shareId, new Date(now));
+      const share = await ensureOpenShare(dependencies, request.shareId, new Date(now));
       if (
         share.installationId !== request.installationId ||
         share.workspaceId !== request.workspaceId
       ) {
         throw new CommentNotFoundError();
       }
+      const idempotency = commentIdempotency(request.idempotencyKey, request.authority, [
+        'thread',
+        request.shareId,
+        request.revisionId,
+        canonicalAnchor(request.anchor),
+        normalizedBody,
+      ]);
+      const replay = async () => {
+        const replayed = await findReplay(request, idempotency);
+        return replayed === undefined
+          ? undefined
+          : dependencies.comments.findThread({
+              installationId: request.installationId,
+              workspaceId: request.workspaceId,
+              threadId: replayed.threadId,
+            });
+      };
+      let existing: StoredCommentThread | undefined;
+      try {
+        existing = await replay();
+      } catch (error) {
+        throw boundaryFailure('SERVICE_UNAVAILABLE', 'Comment thread lookup failed.', error);
+      }
+      if (existing !== undefined) {
+        return outputThread(existing, request.authority, share, new Date(now));
+      }
+      if ((share.commentPolicy ?? 'off') === 'off') throw new CommentWriteDisabledError();
       validateAnchor(request.anchor);
       await checkRevision(share, request.revisionId);
       const post = postForAuthority(request.authority, generatePostId(), normalizedBody, now);
       let created: StoredCommentThread;
       try {
-        created = await dependencies.comments.createThread({
+        const input: CreateCommentThreadInput = {
           installationId: request.installationId,
           workspaceId: request.workspaceId,
           artifactId: share.artifactId,
@@ -499,10 +595,12 @@ export function createCommentService(dependencies: {
           visibility: share.commentPolicy === 'shared' ? 'shared' : 'private',
           anchor: request.anchor,
           post,
+          ...(idempotency === undefined ? {} : { idempotency }),
           ...(request.abuse === undefined
             ? {}
             : { abuse: abuseMetadata(request.abuse, new Date(now)) as CommentAbuseMetadata }),
-        });
+        };
+        created = await createOrReplay(() => dependencies.comments.createThread(input), replay);
       } catch (error) {
         if (error instanceof CommentThreadPostLimitError) throw error;
         throw boundaryFailure('SERVICE_UNAVAILABLE', 'Comment thread persistence failed.', error);
@@ -517,6 +615,7 @@ export function createCommentService(dependencies: {
       shareId?: string;
       authority: CommentAuthority;
       body: string;
+      idempotencyKey?: string;
       abuse?: CreateCommentReplyInput['abuse'];
     }): Promise<CommentPost> {
       const normalizedBody = body(request.body);
@@ -536,11 +635,6 @@ export function createCommentService(dependencies: {
       if (request.shareId !== undefined && request.shareId !== thread.shareId) {
         throw new CommentNotFoundError();
       }
-      if (thread.resolvedAt !== null) {
-        throw new InvalidCommentRequestError([
-          { field: 'threadId', reason: 'resolved threads must be reopened before replying' },
-        ]);
-      }
       const share = await ensureOpenShare(dependencies, thread.shareId, clock());
       if (
         share.installationId !== request.installationId ||
@@ -549,6 +643,26 @@ export function createCommentService(dependencies: {
       ) {
         throw new CommentNotFoundError();
       }
+      const idempotency = commentIdempotency(request.idempotencyKey, request.authority, [
+        'reply',
+        thread.threadId,
+        normalizedBody,
+      ]);
+      const replay = () => findReplay(request, idempotency);
+      const existing = await replay();
+      if (existing !== undefined) {
+        return outputPost(
+          existing,
+          request.authority,
+          share.commentPolicy ?? 'off',
+          thread.resolvedAt,
+        );
+      }
+      if (thread.resolvedAt !== null) {
+        throw new InvalidCommentRequestError([
+          { field: 'threadId', reason: 'resolved threads must be reopened before replying' },
+        ]);
+      }
       if (request.authority.kind === 'visitor' && (share.commentPolicy ?? 'off') === 'off') {
         throw new CommentWriteDisabledError();
       }
@@ -556,15 +670,17 @@ export function createCommentService(dependencies: {
       const post = postForAuthority(request.authority, generatePostId(), normalizedBody, now);
       let created: StoredCommentPost;
       try {
-        created = await dependencies.comments.createReply({
+        const input: CreateCommentReplyInput = {
           installationId: request.installationId,
           workspaceId: request.workspaceId,
           threadId: thread.threadId,
           post,
+          ...(idempotency === undefined ? {} : { idempotency }),
           ...(request.abuse === undefined
             ? {}
             : { abuse: abuseMetadata(request.abuse, new Date(now)) as CommentAbuseMetadata }),
-        });
+        };
+        created = await createOrReplay(() => dependencies.comments.createReply(input), replay);
       } catch (error) {
         if (error instanceof CommentThreadPostLimitError) throw error;
         throw boundaryFailure('SERVICE_UNAVAILABLE', 'Comment reply persistence failed.', error);

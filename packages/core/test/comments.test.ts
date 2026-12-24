@@ -99,6 +99,9 @@ function harness(policy: 'off' | 'private' | 'shared') {
       posts.set(post.postId, post);
       return structuredClone(post);
     },
+    async findIdempotentPost() {
+      return undefined;
+    },
     async findThread(input) {
       const thread = threads.get(input.threadId);
       return thread === undefined ||

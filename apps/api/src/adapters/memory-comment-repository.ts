@@ -3,10 +3,12 @@ import {
   type CommentRepository,
   type CreateCommentReplyInput,
   type CreateCommentThreadInput,
+  type FindIdempotentCommentRequest,
   type StoredCommentPost,
   type StoredCommentThread,
   type StoredCommentVisitor,
   type UpsertCommentVisitorInput,
+  CommentIdempotencyKeyUsedError,
   CommentResolvedThreadEditError,
   CommentSharePostLimitError,
   type CommentThreadCursor,
@@ -33,6 +35,7 @@ export class MemoryCommentRepository implements CommentRepository {
   readonly #visitors = new Map<string, StoredCommentVisitor>();
   readonly #threads = new Map<string, StoredCommentThread>();
   readonly #sharePostCounts = new Map<string, number>();
+  readonly #idempotentPosts = new Map<string, { postId: string; fingerprint: string }>();
 
   // oxlint-disable-next-line eslint/class-methods-use-this -- The instance method satisfies the adapter contract.
   async cleanupExpiredAbuse(_now: string, _limit: number): Promise<number> {
@@ -78,6 +81,42 @@ export class MemoryCommentRepository implements CommentRepository {
     return `${input.installationId}\u0000${input.workspaceId}\u0000${input.shareId}`;
   }
 
+  // oxlint-disable-next-line eslint/class-methods-use-this -- Keep lookup on the existing repository instance.
+  #idempotencyKey(request: FindIdempotentCommentRequest): string {
+    const { installationId, workspaceId, author, key } = request;
+    return JSON.stringify([installationId, workspaceId, author.visitorKey, author.actorId, key]);
+  }
+
+  #findIdempotentPost(
+    request: FindIdempotentCommentRequest,
+  ): { post: StoredCommentPost; fingerprint: string } | undefined {
+    const entry = this.#idempotentPosts.get(this.#idempotencyKey(request));
+    if (entry === undefined) return undefined;
+    const post = this.#findMutablePost(request.installationId, request.workspaceId, entry.postId);
+    return post === undefined ? undefined : { post: copy(post), fingerprint: entry.fingerprint };
+  }
+
+  #checkIdempotencyKey(input: CreateCommentReplyInput | CreateCommentThreadInput): void {
+    if (input.idempotency === undefined) return;
+    const request = { ...input, author: input.post, key: input.idempotency.key };
+    if (this.#findIdempotentPost(request) !== undefined) throw new CommentIdempotencyKeyUsedError();
+  }
+
+  #rememberIdempotencyKey(input: CreateCommentReplyInput | CreateCommentThreadInput): void {
+    if (input.idempotency === undefined) return;
+    const { key, fingerprint } = input.idempotency;
+    this.#idempotentPosts.set(this.#idempotencyKey({ ...input, author: input.post, key }), {
+      postId: input.post.postId,
+      fingerprint,
+    });
+  }
+
+  async findIdempotentPost(
+    request: FindIdempotentCommentRequest,
+  ): Promise<{ post: StoredCommentPost; fingerprint: string } | undefined> {
+    return this.#findIdempotentPost(request);
+  }
+
   #reserveVisitorPost(key: string, post: Pick<StoredCommentPost, 'author'>): void {
     if (post.author.kind !== 'visitor') return;
     const count = this.#sharePostCounts.get(key) ?? 0;
@@ -98,6 +137,7 @@ export class MemoryCommentRepository implements CommentRepository {
 
   async createThread(input: CreateCommentThreadInput): Promise<StoredCommentThread> {
     if (this.#threads.has(input.threadId)) throw new Error('Comment thread ID collision.');
+    this.#checkIdempotencyKey(input);
     this.#reserveVisitorPost(this.#shareKey(input), input.post);
     this.#preparePostVisitor(input.installationId, input.post);
     const thread: StoredCommentThread = {
@@ -118,10 +158,12 @@ export class MemoryCommentRepository implements CommentRepository {
       posts: [{ ...copy(input.post), threadId: input.threadId }],
     };
     this.#threads.set(input.threadId, thread);
+    this.#rememberIdempotencyKey(input);
     return copy(thread);
   }
 
   async createReply(input: CreateCommentReplyInput): Promise<StoredCommentPost> {
+    this.#checkIdempotencyKey(input);
     const thread = this.#threads.get(input.threadId);
     if (
       thread === undefined ||
@@ -137,6 +179,7 @@ export class MemoryCommentRepository implements CommentRepository {
     const post = { ...copy(input.post), threadId: input.threadId };
     thread.posts.push(post);
     thread.updatedAt = post.createdAt;
+    this.#rememberIdempotencyKey(input);
     return copy(post);
   }
 

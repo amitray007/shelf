@@ -229,6 +229,11 @@ const PolicyBodySchema = Type.Object(
   { additionalProperties: false },
 );
 
+const CreateHeadersSchema = Type.Object(
+  { 'idempotency-key': Type.Optional(Type.String({ minLength: 1, maxLength: 128 })) },
+  { additionalProperties: true },
+);
+
 const publicHeaders = {
   'Cache-Control': { type: 'string' },
   'Referrer-Policy': { type: 'string' },
@@ -243,11 +248,17 @@ const errors = {
   500: Type.Ref('ErrorEnvelope'),
   503: Type.Ref('ErrorEnvelope'),
 };
+const createErrors = { ...errors, 409: Type.Ref('ErrorEnvelope') };
 const anonymousErrors = {
   400: { ...Type.Ref('ErrorEnvelope'), headers: publicHeaders },
   404: { ...Type.Ref('ErrorEnvelope'), headers: publicHeaders },
   500: { ...Type.Ref('ErrorEnvelope'), headers: publicHeaders },
   503: { ...Type.Ref('ErrorEnvelope'), headers: publicHeaders },
+};
+
+const anonymousCreateErrors = {
+  ...anonymousErrors,
+  409: { ...Type.Ref('ErrorEnvelope'), headers: publicHeaders },
 };
 
 type CommentService = ReturnType<typeof createCommentService>;
@@ -294,6 +305,11 @@ function abuseMetadata(
     operatingSystem: operatingSystem(request.headers['user-agent']),
     expiresAt: new Date(now.getTime() + 30 * 24 * 60 * 60 * 1_000).toISOString(),
   };
+}
+
+function idempotencyOption(request: FastifyRequest): { idempotencyKey?: string } {
+  const key = (request.headers as Static<typeof CreateHeadersSchema>)['idempotency-key'];
+  return key === undefined ? {} : { idempotencyKey: key };
 }
 
 function commentPage(page: { items: unknown; nextCursor: string | null }): {
@@ -548,8 +564,9 @@ export async function registerCommentRoutes(
         schema: {
           operationId: `${kind}ShareCommentThreadCreateV1`,
           params: paramsSchema,
+          headers: CreateHeadersSchema,
           body: bodySchemas.thread,
-          response: { 201: Type.Ref('CommentThread'), ...errorsForRoute },
+          response: { 201: Type.Ref('CommentThread'), ...anonymousCreateErrors },
         },
       },
       async (request, reply) => {
@@ -570,6 +587,7 @@ export async function registerCommentRoutes(
           anchor: body.anchor as CommentAnchor,
           authority: visitorAuthority(context.installationId, token, body.displayName as string),
           body: body.body as string,
+          ...idempotencyOption(request),
           abuse: abuseMetadata(dependencies, request),
         });
         return reply.status(201).send(result);
@@ -582,8 +600,9 @@ export async function registerCommentRoutes(
         schema: {
           operationId: `${kind}ShareCommentReplyCreateV1`,
           params: threadParamsSchema,
+          headers: CreateHeadersSchema,
           body: bodySchemas.reply,
-          response: { 201: Type.Ref('CommentPost'), ...errorsForRoute },
+          response: { 201: Type.Ref('CommentPost'), ...anonymousCreateErrors },
         },
       },
       async (request, reply) => {
@@ -601,6 +620,7 @@ export async function registerCommentRoutes(
             body.displayName as string,
           ),
           body: body.body as string,
+          ...idempotencyOption(request),
           abuse: abuseMetadata(dependencies, request),
         });
         return reply.status(201).send(result);
@@ -783,7 +803,8 @@ export async function registerCommentRoutes(
           },
           { additionalProperties: false },
         ),
-        response: { 201: Type.Ref('CommentThread'), ...errors },
+        headers: CreateHeadersSchema,
+        response: { 201: Type.Ref('CommentThread'), ...createErrors },
       },
     },
     async (request, reply) => {
@@ -822,6 +843,7 @@ export async function registerCommentRoutes(
           ...(body.displayName === undefined ? {} : { displayName: body.displayName }),
         },
         body: body.body,
+        ...idempotencyOption(request),
       });
       return reply.status(201).send(result);
     },
@@ -838,7 +860,8 @@ export async function registerCommentRoutes(
           { body: CommentBodySchema, displayName: Type.Optional(DisplayNameSchema) },
           { additionalProperties: false },
         ),
-        response: { 201: Type.Ref('CommentPost'), ...errors },
+        headers: CreateHeadersSchema,
+        response: { 201: Type.Ref('CommentPost'), ...createErrors },
       },
     },
     async (request, reply) => {
@@ -871,6 +894,7 @@ export async function registerCommentRoutes(
           ...(body.displayName === undefined ? {} : { displayName: body.displayName }),
         },
         body: body.body,
+        ...idempotencyOption(request),
       });
       return reply.status(201).send(result);
     },
