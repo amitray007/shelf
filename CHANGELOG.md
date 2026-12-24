@@ -1,5 +1,12 @@
 # Changelog
 
+## [0.1.11](https://github.com/amitray007/shelf/compare/v0.1.10...v0.1.11) (2026-12-24)
+
+
+### Bug Fixes
+
+* make Shelf reliable under failures, retries and lost connections ([#77](https://github.com/amitray007/shelf/issues/77)) ([b72f0f4](https://github.com/amitray007/shelf/commit/b72f0f4992bdf399951d9cd8305c2935736b5224))
+
 ## [0.1.10](https://github.com/amitray007/shelf/compare/v0.1.9...v0.1.10) (2026-11-30)
 
 
