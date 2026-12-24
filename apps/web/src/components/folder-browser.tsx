@@ -32,6 +32,9 @@ export interface FolderBrowserReview {
   readonly focusLine?: number | undefined;
   readonly focusRequestId?: number | undefined;
   readonly loading?: boolean | undefined;
+  readonly loadingOlder?: boolean | undefined;
+  readonly nextCursor?: string | null | undefined;
+  readonly onLoadOlder?: (() => Promise<void>) | undefined;
   readonly saving?: boolean | undefined;
   readonly error?: string | undefined;
   readonly mode: ReviewSidebarMode;
@@ -665,6 +668,11 @@ export function FolderBrowser({
                         activeThreadId={review.activeThreadId}
                         error={review.error}
                         loading={review.loading}
+                        loadingOlder={review.loadingOlder}
+                        nextCursor={review.nextCursor}
+                        {...(review.onLoadOlder === undefined
+                          ? {}
+                          : { onLoadOlder: review.onLoadOlder })}
                         newAnchor={selectedAnchor}
                         onCreateThread={review.onCreateThread}
                         onDeletePost={review.onDeletePost}
