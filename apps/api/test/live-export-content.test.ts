@@ -120,6 +120,33 @@ it('writes native tables and list paragraphs to PPTX', async () => {
   expect(second).toContain('<a:t>Head</a:t>');
 });
 
+it('numbers PPTX lists from 1 and keeps text for a table that wraps past its slide', async () => {
+  const cell = paragraph('wide '.repeat(400));
+  const wide: JSONContent = {
+    type: 'table',
+    content: [{ type: 'tableRow', content: [{ type: 'tableCell', content: [cell] }] }],
+  };
+  const xml = await parts(
+    await exportPptx(
+      {
+        type: 'doc',
+        content: [ordered(0, item('A'), item('B')), ordered(40_000, item('C')), wide].map(
+          (block) => ({ type: 'slide', content: [block] }),
+        ),
+      },
+      new Map(),
+      new AbortController().signal,
+    ),
+  );
+  const starts = [1, 2].map((number) =>
+    [...(xml.get(`ppt/slides/slide${number}.xml`) ?? '').matchAll(/startAt="(\d+)"/gu)].map(
+      (match) => match[1],
+    ),
+  );
+  expect(starts).toEqual([['1', '2'], ['32767']]);
+  expect(xml.get('ppt/slides/slide3.xml')).not.toContain('<a:tr ');
+});
+
 it('leaves no characters that XML forbids in either format', async () => {
   const content: JSONContent[] = [paragraph(`A${control}B`), table];
   const files = await Promise.all([
