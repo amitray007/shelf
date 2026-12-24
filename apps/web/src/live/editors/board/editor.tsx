@@ -55,6 +55,7 @@ function boardPresence(
 const users = { currentUser: atom('whiteboard gateway identity', null) };
 const imageTypes = ['image/png', 'image/jpeg', 'image/gif', 'image/webp'];
 const videoTypes: string[] = [];
+const OFFLINE_GRACE_MS = 1_000;
 
 function BoardSession({
   artifactId,
@@ -172,6 +173,22 @@ function BoardSession({
   );
 
   useEffect(() => editor && tracker.observe(editor.store), [editor, tracker]);
+  const offline = store.status === 'synced-remote' && store.connectionStatus === 'offline';
+  useEffect(() => {
+    if (!edit || !editor || !offline) return;
+    const setReadonly = (isReadonly: boolean) =>
+      editor.updateInstanceState({ isReadonly }, { history: 'ignore' });
+    const pause = setTimeout(() => {
+      editor.complete().setCurrentTool('select');
+      setReadonly(true);
+    }, OFFLINE_GRACE_MS);
+    return () => {
+      clearTimeout(pause);
+      // The server can lock the board while it is offline.
+      if (!editor.isDisposed)
+        setReadonly(editor.store.props.collaboration?.mode?.get() === 'readonly');
+    };
+  }, [edit, editor, offline]);
   useEffect(() => {
     const connection =
       store.status === 'loading'

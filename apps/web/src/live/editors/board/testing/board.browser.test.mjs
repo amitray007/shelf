@@ -495,6 +495,12 @@ describeBrowser(skipReason ?? 'Live board canvas on PostgreSQL', () => {
         await browserExpect.poll(() => errors).toContain(injectedFailure);
         await browserExpect.poll(() => shapeIds(first)).toEqual(originalShapes);
 
+        await browserExpect(saveStatus(second)).toHaveText('Offline');
+        await browserExpect(second.getByText('Read-only', { exact: true }).first()).toBeVisible();
+        const offlineShapes = await shapeIds(second);
+        await draw(second, 390, 470);
+        expect(await shapeIds(second)).toEqual(offlineShapes);
+
         for (let index = 0; index < 4 && firstPushes.documentClock < lostClock; index += 1) {
           await draw(first, 720 + index * 30, 220 + index * 45);
           await browserExpect(saveStatus(first)).toHaveText('Saved');
