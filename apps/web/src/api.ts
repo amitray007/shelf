@@ -891,6 +891,19 @@ export function resolveViewerShare(
   );
 }
 
+/** A failed update check leaves the open page alone, so it must not ask for a reload later. */
+export function checkViewerShare(
+  reference: ViewerShareReference,
+  authority: ViewerAuthority,
+  signal?: AbortSignal,
+): Promise<FileShareResolution | FolderShareResolution> {
+  return retryViewerRequest(
+    (requestSignal) => resolveViewerShareOnce(reference, authority, requestSignal),
+    signal,
+    { recoverLater: false },
+  );
+}
+
 export function loadViewerFileBytes(
   resolution: FileShareResolution,
   authority: ViewerAuthority,

@@ -13,7 +13,7 @@ import {
   loadViewerFolderEntryBytes,
   loadViewerFolderPage,
   type PublicSharePayload,
-  resolveViewerShare,
+  checkViewerShare,
   type ViewerAuthority,
   viewerShareActionUrl,
   viewerShareDownloadUrl,
@@ -374,7 +374,7 @@ function RevisionViewerPage({ payload }: { payload: PublicSharePayload }) {
           ? { accessType: 'protected', shareId: payload.authority.shareId }
           : { accessType: 'public', publicCode: payload.authority.publicCode };
       try {
-        const current = await resolveViewerShare(reference, payload.authority, controller.signal);
+        const current = await checkViewerShare(reference, payload.authority, controller.signal);
         if (controller.signal.aborted) return;
         const latestRevision = shareLatestRevision(current);
         setLatestAvailable(
