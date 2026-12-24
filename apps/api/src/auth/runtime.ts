@@ -10,6 +10,8 @@ import type { FastifyInstance, FastifyRequest } from 'fastify';
 import { type Authenticator, requestCredentialFor } from '../authenticate.js';
 import type { LiveRevocations } from '../live/revocations.js';
 
+const refreshedSessionCookies = new WeakMap<FastifyRequest, string[]>();
+
 function requestHeaders(request: FastifyRequest): Headers {
   const headers = new Headers();
   for (const [name, value] of Object.entries(request.headers)) {
@@ -55,6 +57,8 @@ export function createHybridAuthenticator(options: {
       }
       const human = await options.humanAuth.authenticate(requestHeaders(request));
       if (human === undefined) return undefined;
+      if (human.refreshedCookies !== undefined)
+        refreshedSessionCookies.set(request, human.refreshedCookies);
       const actor = await options.actors.findHumanActorByAuthUserId(human.userId);
       return actor === undefined ? undefined : { ...actor, authenticationMethod: 'human-session' };
     },
@@ -124,6 +128,10 @@ export async function registerHumanAuthRoutes(
   humanAuth: HumanAuth,
   revocations?: LiveRevocations,
 ): Promise<void> {
+  app.addHook('onSend', async (request, reply) => {
+    const cookies = refreshedSessionCookies.get(request);
+    if (cookies !== undefined) reply.header('set-cookie', cookies);
+  });
   app.route({
     method: ['GET', 'POST'],
     url: '/api/auth/*',

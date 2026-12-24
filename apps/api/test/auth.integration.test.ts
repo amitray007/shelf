@@ -175,6 +175,25 @@ describePostgres('hybrid HTTP authentication', () => {
       ],
     });
 
+    expect(dashboardSession.headers['set-cookie']).toBeUndefined();
+    const admin = new Pool({ connectionString });
+    await admin.query(`update auth.session set "expiresAt" = now() + interval '5 days'`);
+    await admin.end();
+    const refreshed = await app.inject({
+      method: 'GET',
+      url: '/api/v1/dashboard/session',
+      headers: { cookie: sessionCookie },
+    });
+    expect(refreshed.statusCode).toBe(200);
+    expect(refreshed.cookies).toEqual([
+      expect.objectContaining({
+        name: signIn.cookies[0]?.name,
+        value: signIn.cookies[0]?.value,
+        maxAge: 7 * 24 * 60 * 60,
+        httpOnly: true,
+      }),
+    ]);
+
     const settingsUrl = '/api/v1/dashboard/settings/html-preview';
     const savedSettings = await app.inject({
       method: 'PUT',

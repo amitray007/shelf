@@ -10,6 +10,11 @@ export interface HumanIdentity {
   name: string;
 }
 
+export interface AuthenticatedHuman extends HumanIdentity {
+  /** `Set-Cookie` values that extend the browser's cookie after a session refresh. */
+  refreshedCookies?: string[];
+}
+
 export interface HumanSessionIdentity {
   name?: string;
   sessionId: string;
@@ -21,7 +26,7 @@ export interface HumanAuth {
   readonly baseUrl: string;
   handle(request: Request): Promise<Response>;
   bootstrapOwner(input: BootstrapOwnerInput): Promise<HumanIdentity>;
-  authenticate(headers: Headers): Promise<HumanIdentity | undefined>;
+  authenticate(headers: Headers): Promise<AuthenticatedHuman | undefined>;
   authenticateSession?(headers: Headers): Promise<HumanSessionIdentity | undefined>;
   revokeCurrentSession(headers: Headers): Promise<void>;
   close(): Promise<void>;
@@ -141,12 +146,17 @@ export function createHumanAuth(options: CreateHumanAuthOptions): HumanAuth {
       };
     },
     async authenticate(headers) {
-      const session = await auth.api.getSession({ headers });
+      const { headers: responseHeaders, response: session } = await auth.api.getSession({
+        headers,
+        returnHeaders: true,
+      });
       if (session === null) return undefined;
+      const refreshedCookies = responseHeaders.getSetCookie();
       return {
         userId: session.user.id,
         email: session.user.email,
         name: session.user.name,
+        ...(refreshedCookies.length === 0 ? {} : { refreshedCookies }),
       };
     },
     async authenticateSession(headers) {
