@@ -1,5 +1,5 @@
 import { createHash, randomUUID } from 'node:crypto';
-import { link, lstat, readFile, unlink, writeFile } from 'node:fs/promises';
+import { lstat, open, readFile, unlink } from 'node:fs/promises';
 import { homedir } from 'node:os';
 import { join } from 'node:path';
 
@@ -155,17 +155,6 @@ async function reclaimDeadLock(path: string): Promise<boolean> {
   return true;
 }
 
-/** Links a finished owner file into place, so the lock never exists without its owner. */
-async function claimLock(path: string, owner: LockOwner): Promise<void> {
-  const ownerPath = `${path}.${owner.token}`;
-  try {
-    await writeFile(ownerPath, `${JSON.stringify(owner)}\n`, { flag: 'wx', mode: 0o600 });
-    await link(ownerPath, path);
-  } finally {
-    await unlink(ownerPath).catch(() => undefined);
-  }
-}
-
 async function releaseLock(path: string, owner: LockOwner): Promise<void> {
   const persisted = await lockOwner(path);
   if (persisted?.token !== owner.token) return;
@@ -178,8 +167,9 @@ async function withRecordLock<T>(path: string, operation: () => Promise<T>): Pro
   const lockPath = `${path}.lock`;
   for (let attempt = 0; attempt <= LOCK_ATTEMPTS; attempt += 1) {
     const owner: LockOwner = { version: 1, pid: process.pid, token: randomUUID() };
+    let handle: Awaited<ReturnType<typeof open>>;
     try {
-      await claimLock(lockPath, owner);
+      handle = await open(lockPath, 'wx', 0o600);
     } catch (error) {
       if ((error as NodeJS.ErrnoException).code !== 'EEXIST') throw error;
       if (await reclaimDeadLock(lockPath)) continue;
@@ -195,8 +185,10 @@ async function withRecordLock<T>(path: string, operation: () => Promise<T>): Pro
     }
 
     try {
+      await handle.writeFile(`${JSON.stringify(owner)}\n`, 'utf8');
       return await operation();
     } finally {
+      await handle.close();
       await releaseLock(lockPath, owner);
     }
   }

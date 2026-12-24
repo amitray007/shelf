@@ -539,7 +539,7 @@ Consequences to rely on:
 - If a run is interrupted mid-upload, running the **identical command again** resumes it. It does not publish twice.
 - Changing the file content changes the fingerprint, so an edited file is a genuinely new operation with a new key. That is the behavior you want.
 - Two concurrent identical publishes serialize on a lock file. If the lock cannot be acquired, you get `SERVICE_UNAVAILABLE` with `retryable: true` at exit `6`. Back off and retry.
-- If the publish succeeds but the share step fails, the CLI emits a **partial** payload on stderr with `status: "partial"`, the completed `publish`, `share: null`, and the `error` object. The artifact exists. Do not re-publish. Create the share separately with `shelf shares create`. If the share error is not retryable, the journal record is deleted, so the identical publish command creates a new revision.
+- If the publish succeeds but the share step fails, the CLI emits a **partial** payload on stderr with `status: "partial"`, the completed `publish`, `share: null`, and the `error` object. The artifact exists. Do not re-publish. Create the share separately with `shelf shares create`. If Shelf rejects the share request with a non-retryable exit `5`, the journal record is deleted, so the identical publish command starts a new publish. After any other share failure, the identical command resumes at the share step.
 
 ## Safety rails
 

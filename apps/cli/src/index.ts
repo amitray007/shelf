@@ -966,8 +966,9 @@ Example:
 The reply is posted as the authenticated moderator and returned as one structured post. Bodies
 are limited to 20000 characters. Add --display-name to override the recorded moderator name.
 
-After exit 6, run the identical command again: the CLI reuses the saved key and does not post
-twice. After a success, the same command posts a new comment.
+After exit 6, run the identical command again: the CLI reuses the saved key, so a Shelf server
+that supports comment keys does not post twice. After a success, the same command posts a new
+comment.
 
 Example:
   shelf comments reply --url https://shelf.example --workspace <id> --artifact art_<id> --thread <thread-id> --body "Reviewed and fixed."
@@ -1007,8 +1008,9 @@ Example:
 The selected share must have comments enabled and target the supplied revision. Omit line flags
 for a whole-file comment; supply both line flags for a range comment.
 
-After exit 6, run the identical command again: the CLI reuses the saved key and does not post
-twice. After a success, the same command posts a new comment.
+After exit 6, run the identical command again: the CLI reuses the saved key, so a Shelf server
+that supports comment keys does not post twice. After a success, the same command posts a new
+comment.
 `,
     )
     .action(async (options: CreateCommentCommandOptions) => {
