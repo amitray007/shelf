@@ -348,7 +348,9 @@ pub const Session = struct {
         if (batch.before_id) |before| {
             if (self.findLink(before)) |anchor| {
                 if (anchor.section_id == target_section and (attached_parent == null or self.isDescendantOf(before, attached_parent.?))) {
-                    insert_at = self.indexOf(before).?;
+                    // A restored root must not split another root's family.
+                    const position = if (attached_parent == null) self.rootId(before) orelse before else before;
+                    insert_at = self.indexOf(position).?;
                 }
             }
         }
@@ -881,6 +883,26 @@ test "JSON keeps recently closed batches and rejects interleaved sections" {
     try std.testing.expectError(error.InvalidSnapshot, Session.decodeJson(std.testing.allocator, interleaved));
 }
 
+test "reopening an orphaned child does not split another family" {
+    var session = Session.init(std.testing.allocator);
+    defer session.deinit();
+    const root = try session.open("https://one.example/root", "root", null);
+    const parent = try session.open("https://one.example/parent", "parent", root);
+    const orphan = try session.open("https://one.example/orphan", "orphan", parent);
+    const sibling = try session.open("https://one.example/sibling", "sibling", root);
+    try session.closeLink(orphan);
+    try session.closeLink(parent);
+    _ = try session.open("https://one.example/parent", "parent", null);
+    try session.reopen();
+    try session.reopen();
+    try std.testing.expect(session.getLink(orphan).?.parent_id == null);
+    try std.testing.expectEqual(root, session.getLink(sibling).?.parent_id.?);
+    const data = try session.encodeJson(std.testing.allocator);
+    defer std.testing.allocator.free(data);
+    var restored = try Session.decodeJson(std.testing.allocator, data);
+    restored.deinit();
+}
+
 test "JSON keeps a closed child whose parent was closed later" {
     var session = Session.init(std.testing.allocator);
     defer session.deinit();
@@ -898,7 +920,7 @@ test "JSON keeps a closed child whose parent was closed later" {
 
     const self_parent =
         "{\"next_id\":2,\"sections\":[],\"links\":[],\"selected\":null,\"sidebar_visible\":true,\"closed\":[{\"links\":[" ++
-        "{\"id\":1,\"url\":\"https://a.example\",\"title\":\"a\",\"section_id\":0,\"parent_id\":1,\"unread\":false}]}]}";
+        "{\"id\":1,\"url\":\"https://a.example\",\"title\":\"a\",\"section_id\":0,\"parent_id\":1,\"unread\":false}],\"section\":null,\"before_id\":null}]}";
     try std.testing.expectError(error.InvalidSnapshot, Session.decodeJson(std.testing.allocator, self_parent));
 }
 
