@@ -751,6 +751,21 @@ describePostgres('PostgresRevisionRepository', () => {
     await expect(repository.listQueuedContentPurges(10)).resolves.toEqual([
       expect.objectContaining({ content_id: sharedContent.contentId, attempts: 0 }),
     ]);
+    await database
+      .insertInto('shelf_content_purge_queue')
+      .values({
+        content_id: 'cnt_queued_later',
+        artifact_id: second.artifactId,
+        queued_at: new Date('2026-09-16T00:00:00.000Z'),
+        attempts: 0,
+        last_attempt_at: null,
+      })
+      .execute();
+    await repository.failContentPurge(sharedContent.contentId, afterRecoveryWindow);
+    await expect(repository.listQueuedContentPurges(1)).resolves.toMatchObject([
+      { content_id: 'cnt_queued_later' },
+    ]);
+    await repository.completeContentPurge('cnt_queued_later');
     await database.destroy();
   });
 

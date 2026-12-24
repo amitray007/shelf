@@ -1988,7 +1988,7 @@ export class PostgresRevisionRepository
         from shelf_live_assets as asset
         where asset.content_id = queue.content_id
       )
-      order by queue.queued_at asc, queue.content_id asc
+      order by queue.last_attempt_at asc nulls first, queue.queued_at asc, queue.content_id asc
       limit ${limit}
     `.execute(this.#database);
     return result.rows;
