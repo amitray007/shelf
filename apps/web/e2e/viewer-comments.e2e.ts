@@ -1,6 +1,6 @@
 import { expect, type Page, test } from '@playwright/test';
 
-import { shareSecret, yamlShareId } from './fixtures.js';
+import { shareSecret, xlsxShareId, yamlShareId } from './fixtures.js';
 
 async function allowSharedComments(page: Page, shareId: string): Promise<void> {
   await page.route(`**/api/v1/public/shares/${shareId}/sessions`, async (route) => {
@@ -39,4 +39,16 @@ test('arrow, Home, and End keys move the caret inside a line comment', async ({ 
   expect(await draft.evaluate((element) => (element as HTMLTextAreaElement).selectionStart)).toBe(
     'First line\n'.length,
   );
+});
+
+test('opening the discussion keeps the parsed workbook', async ({ page }) => {
+  await allowSharedComments(page, xlsxShareId);
+  await page.goto(`/s/${xlsxShareId}#${shareSecret}`);
+  const grid = page.getByRole('grid');
+  await expect(grid).toBeVisible();
+  const loadedGrid = await grid.elementHandle();
+  await page.getByRole('button', { name: 'Open discussion' }).click();
+  await page.getByRole('textbox', { name: 'Start a discussion…' }).fill('About the workbook.');
+  await expect(grid).toBeVisible();
+  expect(await loadedGrid?.evaluate((element) => element.isConnected)).toBe(true);
 });
