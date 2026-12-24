@@ -23,6 +23,7 @@ import {
   type RevokeCredentialInput,
   type RotatedCredentialActor,
   WorkspaceAlreadyExistsError,
+  WorkspaceNotEmptyError,
 } from '@shelf/auth';
 import { sql, type Transaction } from 'kysely';
 import { jsonArrayFrom } from 'kysely/helpers/postgres';
@@ -137,6 +138,21 @@ function credentialDetails(
     grants: row.grants,
     ...(row.grants_updated_at === null ? {} : { grantsUpdatedAt: row.grants_updated_at }),
   };
+}
+
+async function hasActiveArtifacts(
+  database: ShelfPostgresDatabase | Transaction<ShelfPostgresSchema>,
+  scope: { installationId: string; workspaceId: string },
+): Promise<boolean> {
+  const found = await database
+    .selectFrom('shelf_artifacts')
+    .select('artifact_id')
+    .where('installation_id', '=', scope.installationId)
+    .where('workspace_id', '=', scope.workspaceId)
+    .where('deleted_at', 'is', null)
+    .limit(1)
+    .executeTakeFirst();
+  return found !== undefined;
 }
 
 export class PostgresAuthRepository implements AccessCredentialRepository {
@@ -481,19 +497,11 @@ export class PostgresAuthRepository implements AccessCredentialRepository {
     return found !== undefined;
   }
 
-  async workspaceHasActiveArtifacts(input: {
+  workspaceHasActiveArtifacts(input: {
     installationId: string;
     workspaceId: string;
   }): Promise<boolean> {
-    const found = await this.#database
-      .selectFrom('shelf_artifacts')
-      .select('artifact_id')
-      .where('installation_id', '=', input.installationId)
-      .where('workspace_id', '=', input.workspaceId)
-      .where('deleted_at', 'is', null)
-      .limit(1)
-      .executeTakeFirst();
-    return found !== undefined;
+    return hasActiveArtifacts(this.#database, input);
   }
 
   async softDeleteWorkspace(input: {
@@ -514,6 +522,7 @@ export class PostgresAuthRepository implements AccessCredentialRepository {
       if (workspace.deleted_at !== null) {
         return { workspaceId: workspace.workspace_id, alreadyDeleted: true };
       }
+      if (await hasActiveArtifacts(transaction, input)) throw new WorkspaceNotEmptyError();
       await transaction
         .updateTable('shelf_workspaces')
         .set({ deleted_at: input.deletedAt, deleted_by_actor_id: input.actorId })

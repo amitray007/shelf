@@ -47,6 +47,20 @@ test('an owner saves and clears trusted HTML preview asset sources', async ({
   await expect(textarea).toHaveValue('');
 });
 
+test('unsaved settings stay on the page after the session ends', async ({ context, page }) => {
+  await context.addCookies([
+    { name: 'shelf-browser-state', value: 'html-preview-expired', domain: '127.0.0.1', path: '/' },
+  ]);
+  await page.goto('/app/settings');
+  const textarea = page.getByRole('textbox', { name: 'Trusted asset sources' });
+  await textarea.fill('https://assets.example.com');
+  await page.route('**/api/v1/**', (route) => route.fulfill({ status: 401, json: {} }));
+  await page.getByRole('button', { name: 'Save', exact: true }).click();
+  await expect(page.getByText('Your session has ended.')).toBeVisible();
+  await expect(textarea).toHaveValue('https://assets.example.com');
+  await expect(page).toHaveURL('/app/settings');
+});
+
 test('the settings page shows save failures and hides settings for non-owners', async ({
   context,
   page,

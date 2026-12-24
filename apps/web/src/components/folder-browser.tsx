@@ -4,6 +4,7 @@ import type { CommentAnchor, CommentThread, FolderEntry } from '@shelf/contracts
 import { type ReactNode, useCallback, useEffect, useMemo, useRef, useState } from 'react';
 
 import type { ViewerAuthority } from '../api.js';
+import { folderDefaultPath } from '../folder-landing.js';
 import {
   MAX_IMAGE_PREVIEW_BYTES,
   requiresClientBytes,
@@ -32,6 +33,9 @@ export interface FolderBrowserReview {
   readonly focusLine?: number | undefined;
   readonly focusRequestId?: number | undefined;
   readonly loading?: boolean | undefined;
+  readonly loadingOlder?: boolean | undefined;
+  readonly nextCursor?: string | null | undefined;
+  readonly onLoadOlder?: (() => Promise<void>) | undefined;
   readonly saving?: boolean | undefined;
   readonly error?: string | undefined;
   readonly mode: ReviewSidebarMode;
@@ -61,6 +65,8 @@ interface FolderBrowserProps {
   readonly loadFile: (path: string, signal: AbortSignal) => Promise<ArrayBuffer>;
   readonly loadPreviewUrl?: ((path: string) => string) | undefined;
   readonly downloadFile?: ((path: string) => void) | undefined;
+  /** Called when a file may not have loaded, including previews that fail without saying so. */
+  readonly onLoadFailed?: (() => void) | undefined;
   readonly rendererOrigin?: string | undefined;
   readonly resolution?: FolderShareResolution | undefined;
   readonly review?: FolderBrowserReview | undefined;
@@ -144,6 +150,7 @@ export function FolderBrowser({
   loadFile,
   loadPreviewUrl,
   downloadFile,
+  onLoadFailed,
   navigation,
   rendererOrigin,
   resolution,
@@ -169,10 +176,10 @@ export function FolderBrowser({
       paths: nextPaths,
     };
   }, [entries]);
-  const landingPath = ['index.html', 'index.htm', 'README.md', 'readme.md'].find((path) =>
-    filePaths.has(path),
-  );
-  const defaultPath = controls === undefined ? firstFile?.path : (landingPath ?? firstFile?.path);
+  const defaultPath =
+    controls === undefined
+      ? firstFile?.path
+      : folderDefaultPath(filePaths, firstFile?.path, entries.at(-1)?.path, treeComplete);
   const filePathsRef = useRef(filePaths);
   // oxlint-disable-next-line react/refs -- The existing callbacks read current values through this ref without changing their identity.
   filePathsRef.current = filePaths;
@@ -449,6 +456,8 @@ export function FolderBrowser({
         path: selected.path,
         content: { status: 'ready', previewUrl: remote },
       });
+      // The browser loads this URL itself and does not report a refusal.
+      onLoadFailed?.();
       return () => controller.abort();
     }
     if (!requiresClientBytes(renderer) && renderer.kind !== 'image' && !sourceView) {
@@ -470,11 +479,12 @@ export function FolderBrowser({
       () => {
         if (!controller.signal.aborted) {
           setLoadedFile({ path: selected.path, content: { status: 'failed' } });
+          onLoadFailed?.();
         }
       },
     );
     return () => controller.abort();
-  }, [loadFile, loadPreviewUrl, rendererOrigin, selected]);
+  }, [loadFile, loadPreviewUrl, onLoadFailed, rendererOrigin, selected]);
 
   const fileContent: ArtifactFileContent =
     loadedFile.path === selected?.path ? loadedFile.content : { status: 'loading' };
@@ -575,6 +585,7 @@ export function FolderBrowser({
                                       : undefined
                                   }
                                   onOpenPath={openLinkedPath}
+                                  onUnavailable={onLoadFailed}
                                   path={selected.path}
                                   renderer={renderer}
                                   resolution={resolution}
@@ -665,6 +676,11 @@ export function FolderBrowser({
                         activeThreadId={review.activeThreadId}
                         error={review.error}
                         loading={review.loading}
+                        loadingOlder={review.loadingOlder}
+                        nextCursor={review.nextCursor}
+                        {...(review.onLoadOlder === undefined
+                          ? {}
+                          : { onLoadOlder: review.onLoadOlder })}
                         newAnchor={selectedAnchor}
                         onCreateThread={review.onCreateThread}
                         onDeletePost={review.onDeletePost}

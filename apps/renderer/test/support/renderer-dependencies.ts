@@ -70,6 +70,9 @@ export function rendererDependencies(
     async findRevisionForShare() {
       return undefined;
     },
+    async findManagedRevisionNumbers() {
+      return [];
+    },
     async findCreateIdempotency() {
       return undefined;
     },

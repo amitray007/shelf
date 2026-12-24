@@ -36,6 +36,9 @@ function shares(overrides: Partial<ShareRepository> = {}): ShareRepository {
     async findRevisionForShare() {
       return undefined;
     },
+    async findManagedRevisionNumbers() {
+      return [];
+    },
     async findCreateIdempotency() {
       return undefined;
     },

@@ -348,7 +348,9 @@ pub const Session = struct {
         if (batch.before_id) |before| {
             if (self.findLink(before)) |anchor| {
                 if (anchor.section_id == target_section and (attached_parent == null or self.isDescendantOf(before, attached_parent.?))) {
-                    insert_at = self.indexOf(before).?;
+                    // A restored root must not split another root's family.
+                    const position = if (attached_parent == null) self.rootId(before) orelse before else before;
+                    insert_at = self.indexOf(position).?;
                 }
             }
         }
@@ -444,9 +446,9 @@ pub const Session = struct {
             try validateText(section.name, max_section_name_length);
             batch.section = .{ .id = section.id, .name = try self.allocator.dupe(u8, section.name), .collapsed = section.collapsed };
         }
-        for (stored.links) |link| {
+        for (stored.links, 0..) |link, index| {
             if (self.hasAnyId(link.id) or self.closedHasLinkId(link.id)) return error.InvalidSnapshot;
-            try validateClosedLink(self, &batch, link);
+            try validateClosedLink(link, stored.links[index..]);
             const copied = try cloneLink(self.allocator, link);
             batch.links.append(self.allocator, copied) catch |err| {
                 freeLink(self.allocator, copied);
@@ -749,18 +751,14 @@ fn validatePersistedLink(session: *const Session, link: Link) !void {
     }
 }
 
-fn validateClosedLink(session: *const Session, batch: *const ClosedBatch, link: Link) !void {
+/// A closed link may outlive its parent, and `reopen` detaches it then. A parent that follows its
+/// child in the same batch could form a cycle.
+fn validateClosedLink(link: Link, remaining: []const Link) !void {
     if (link.id == 0) return error.InvalidSnapshot;
     validateUrl(link.url) catch return error.InvalidSnapshot;
     validateText(link.title, max_title_length) catch return error.InvalidSnapshot;
     if (link.parent_id) |parent| {
-        if (session.findLink(parent) == null) {
-            var found = false;
-            for (batch.links.items) |earlier| {
-                if (earlier.id == parent) found = true;
-            }
-            if (!found) return error.InvalidSnapshot;
-        }
+        for (remaining) |later| if (later.id == parent) return error.InvalidSnapshot;
     }
 }
 
@@ -883,6 +881,47 @@ test "JSON keeps recently closed batches and rejects interleaved sections" {
         "{\"id\":4,\"url\":\"https://b.example\",\"title\":\"b\",\"section_id\":2,\"parent_id\":null,\"unread\":false}," ++
         "{\"id\":5,\"url\":\"https://c.example\",\"title\":\"c\",\"section_id\":1,\"parent_id\":null,\"unread\":false}],\"selected\":null,\"sidebar_visible\":true,\"closed\":[]}";
     try std.testing.expectError(error.InvalidSnapshot, Session.decodeJson(std.testing.allocator, interleaved));
+}
+
+test "reopening an orphaned child does not split another family" {
+    var session = Session.init(std.testing.allocator);
+    defer session.deinit();
+    const root = try session.open("https://one.example/root", "root", null);
+    const parent = try session.open("https://one.example/parent", "parent", root);
+    const orphan = try session.open("https://one.example/orphan", "orphan", parent);
+    const sibling = try session.open("https://one.example/sibling", "sibling", root);
+    try session.closeLink(orphan);
+    try session.closeLink(parent);
+    _ = try session.open("https://one.example/parent", "parent", null);
+    try session.reopen();
+    try session.reopen();
+    try std.testing.expect(session.getLink(orphan).?.parent_id == null);
+    try std.testing.expectEqual(root, session.getLink(sibling).?.parent_id.?);
+    const data = try session.encodeJson(std.testing.allocator);
+    defer std.testing.allocator.free(data);
+    var restored = try Session.decodeJson(std.testing.allocator, data);
+    restored.deinit();
+}
+
+test "JSON keeps a closed child whose parent was closed later" {
+    var session = Session.init(std.testing.allocator);
+    defer session.deinit();
+    const parent = try session.open("https://one.example", "parent", null);
+    const child = try session.open("https://two.example", "child", parent);
+    try session.closeLink(child);
+    try session.closeLink(parent);
+    const data = try session.encodeJson(std.testing.allocator);
+    defer std.testing.allocator.free(data);
+    var restored = try Session.decodeJson(std.testing.allocator, data);
+    defer restored.deinit();
+    try restored.reopen();
+    try restored.reopen();
+    try std.testing.expectEqual(parent, restored.getLink(child).?.parent_id.?);
+
+    const self_parent =
+        "{\"next_id\":2,\"sections\":[],\"links\":[],\"selected\":null,\"sidebar_visible\":true,\"closed\":[{\"links\":[" ++
+        "{\"id\":1,\"url\":\"https://a.example\",\"title\":\"a\",\"section_id\":0,\"parent_id\":1,\"unread\":false}],\"section\":null,\"before_id\":null}]}";
+    try std.testing.expectError(error.InvalidSnapshot, Session.decodeJson(std.testing.allocator, self_parent));
 }
 
 test "capacity, recently closed retry, and snapshot roundtrip" {

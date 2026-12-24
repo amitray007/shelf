@@ -1,5 +1,4 @@
 import { createHash, randomUUID } from 'node:crypto';
-import { constants } from 'node:fs';
 import { lstat, open, readFile, unlink } from 'node:fs/promises';
 import { homedir } from 'node:os';
 import { join } from 'node:path';
@@ -11,13 +10,14 @@ import {
   type PublishResult,
 } from '@shelf/contracts';
 
-import { failure, usageFailure } from './output.js';
+import { failure, isDefinitiveRejection, usageFailure } from './output.js';
 import { ensurePrivateDirectory, writePrivateFileAtomically } from './secure-state.js';
 
 const MAX_JOURNAL_BYTES = 2 * 1024 * 1024;
 const MAX_LOCK_BYTES = 1_024;
 const LOCK_ATTEMPTS = 80;
 const LOCK_RETRY_MS = 25;
+const OWNERLESS_LOCK_MS = 10_000;
 
 interface LockOwner {
   readonly version: 1;
@@ -131,14 +131,24 @@ async function lockOwner(path: string): Promise<LockOwner | null> {
     const value: unknown = JSON.parse(await readFile(path, 'utf8'));
     return isLockOwner(value) ? value : null;
   } catch (error) {
-    if (error instanceof SyntaxError) return null;
+    if (error instanceof SyntaxError || (error as NodeJS.ErrnoException).code === 'ENOENT') {
+      return null;
+    }
     throw error;
   }
 }
 
+async function isOldLock(path: string): Promise<boolean> {
+  const metadata = await lstat(path).catch((error: NodeJS.ErrnoException) => {
+    if (error.code === 'ENOENT') return null;
+    throw error;
+  });
+  return metadata !== null && Date.now() - metadata.mtimeMs > OWNERLESS_LOCK_MS;
+}
+
 async function reclaimDeadLock(path: string): Promise<boolean> {
   const owner = await lockOwner(path);
-  if (owner === null || processIsAlive(owner.pid)) return false;
+  if (owner === null ? !(await isOldLock(path)) : processIsAlive(owner.pid)) return false;
   await unlink(path).catch((error: NodeJS.ErrnoException) => {
     if (error.code !== 'ENOENT') throw error;
   });
@@ -156,14 +166,10 @@ async function releaseLock(path: string, owner: LockOwner): Promise<void> {
 async function withRecordLock<T>(path: string, operation: () => Promise<T>): Promise<T> {
   const lockPath = `${path}.lock`;
   for (let attempt = 0; attempt <= LOCK_ATTEMPTS; attempt += 1) {
-    let handle: Awaited<ReturnType<typeof open>>;
     const owner: LockOwner = { version: 1, pid: process.pid, token: randomUUID() };
+    let handle: Awaited<ReturnType<typeof open>>;
     try {
-      handle = await open(
-        lockPath,
-        constants.O_CREAT | constants.O_EXCL | constants.O_WRONLY,
-        0o600,
-      );
+      handle = await open(lockPath, 'wx', 0o600);
     } catch (error) {
       if ((error as NodeJS.ErrnoException).code !== 'EEXIST') throw error;
       if (await reclaimDeadLock(lockPath)) continue;
@@ -198,6 +204,7 @@ export function publishOperationFingerprint(value: unknown): string {
 export async function openPublishOperation(
   env: Readonly<Record<string, string | undefined>>,
   fingerprint: string,
+  keyPrefix = 'publish',
 ): Promise<PublishOperationJournal> {
   const directory = join(dataDirectory(env), 'operations');
   await ensurePrivateDirectory(
@@ -211,7 +218,7 @@ export async function openPublishOperation(
     const created: PublishOperationRecord = {
       version: 1,
       fingerprint,
-      publishIdempotencyKey: `publish-${randomUUID()}`,
+      publishIdempotencyKey: `${keyPrefix}-${randomUUID()}`,
       shareIdempotencyKey: `share-${randomUUID()}`,
       publish: null,
     };
@@ -253,4 +260,41 @@ export async function openPublishOperation(
       });
     },
   };
+}
+
+export interface KeyedOperation<T> {
+  readonly output: T;
+  readonly finalize: (() => Promise<void>) | undefined;
+}
+
+/** Runs one request with the supplied key, or with a journaled key that a retry reuses. */
+export async function runKeyedOperation<T>(
+  env: Readonly<Record<string, string | undefined>>,
+  options: {
+    readonly idempotencyKey: string | undefined;
+    readonly keyPrefix: string;
+    readonly identity: unknown;
+  },
+  operation: (idempotencyKey: string) => Promise<T>,
+): Promise<KeyedOperation<T>> {
+  if (options.idempotencyKey !== undefined) {
+    if (options.idempotencyKey.length === 0 || options.idempotencyKey.length > 128) {
+      throw usageFailure('The idempotency key is invalid.');
+    }
+    return { output: await operation(options.idempotencyKey), finalize: undefined };
+  }
+  const journal = await openPublishOperation(
+    env,
+    publishOperationFingerprint([options.keyPrefix, options.identity]),
+    options.keyPrefix,
+  );
+  try {
+    return {
+      output: await operation(journal.record.publishIdempotencyKey),
+      finalize: journal.complete,
+    };
+  } catch (error) {
+    if (isDefinitiveRejection(error)) await journal.complete();
+    throw error;
+  }
 }

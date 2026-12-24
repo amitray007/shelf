@@ -11,6 +11,7 @@ import type {
   OfficeDocumentMetadata,
   OfficeDocumentSource,
 } from './office-document-preview.js';
+import { assertOfficeArchiveWithinLimits, OFFICE_ARCHIVE_LIMITS } from './office-archive-limit.js';
 import {
   boundWorkbookModel,
   DEFAULT_WORKBOOK_PREVIEW_LIMITS,
@@ -774,6 +775,7 @@ export function createDocxPreviewAdapter(
         );
       }
       const bytes = await readSourceBytes(source, limits.maxSourceBytes, signal);
+      await assertOfficeArchiveWithinLimits(bytes, OFFICE_ARCHIVE_LIMITS.docxXmlBytes, signal);
       const ownerDocument = createDetachedDocument(options.documentFactory);
       const bodyContainer = ownerDocument.createElement('div');
       const styleContainer = ownerDocument.createElement('div');
@@ -920,6 +922,7 @@ export function createWorkbookPreviewAdapter(
         throw new Error('XLS and ODS workbook previews are download-only.');
       }
       const bytes = await readSourceBytes(source, limits.maxSourceBytes, signal);
+      await assertOfficeArchiveWithinLimits(bytes, OFFICE_ARCHIVE_LIMITS.workbookXmlBytes, signal);
       const workbook = await parser.read(bytes, {
         externalLinks: 'ignore',
         formulas: 'inert',

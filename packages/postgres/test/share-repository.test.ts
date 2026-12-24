@@ -689,6 +689,21 @@ describePostgres('PostgresShareRepository', () => {
         }),
       ).resolves.toEqual({ status: 'expired' });
       await expect(revisions.findArtifact(artifactId)).resolves.toBeUndefined();
+      await expect(
+        shares.findManagedRevisionNumbers({
+          installationId: request.installationId,
+          workspaceId: request.workspaceId,
+          revisionIds: [revisionId],
+        }),
+      ).resolves.toEqual([{ artifactId, revisionId, revisionNumber: 1 }]);
+      await expect(
+        shares.findManagedRevisionNumbers({
+          installationId: request.installationId,
+          workspaceId: 'workspace-other',
+          revisionIds: [revisionId],
+        }),
+      ).resolves.toEqual([]);
+      await expect(shares.findRevisionForShare(revisionId)).resolves.toBeUndefined();
     } finally {
       await firstDatabase.destroy();
       await secondDatabase.destroy();

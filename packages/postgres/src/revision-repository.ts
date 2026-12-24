@@ -33,7 +33,7 @@ import type {
   StoredRevision,
   StoredTrashedArtifact,
 } from '@shelf/core';
-import { initialArtifactNameFromFileName } from '@shelf/core';
+import { AuthorizationDeniedError, initialArtifactNameFromFileName } from '@shelf/core';
 import { sql, type Transaction } from 'kysely';
 
 import type { RevisionRow, ShelfPostgresDatabase, ShelfPostgresSchema } from './database.js';
@@ -535,6 +535,21 @@ async function findFolderIdempotency(
   };
 }
 
+/** Holds off workspace deletion until the caller commits. A missing row is not a deletion. */
+async function lockUndeletedWorkspace(
+  transaction: Transaction<ShelfPostgresSchema>,
+  scope: { installationId: string; workspaceId: string },
+): Promise<boolean> {
+  const workspace = await transaction
+    .selectFrom('shelf_workspaces')
+    .select('deleted_at')
+    .where('installation_id', '=', scope.installationId)
+    .where('workspace_id', '=', scope.workspaceId)
+    .forShare()
+    .executeTakeFirst();
+  return workspace === undefined || workspace.deleted_at === null;
+}
+
 async function commitNewPublish(
   transaction: Transaction<ShelfPostgresSchema>,
   input: CommitPublishInput,
@@ -565,6 +580,10 @@ async function commitNewPublish(
     return existing.fingerprint === input.fingerprint && existing.result !== undefined
       ? { status: 'replayed', result: existing.result }
       : { status: 'conflict' };
+  }
+
+  if (!(await lockUndeletedWorkspace(transaction, input.namespace))) {
+    throw new AuthorizationDeniedError();
   }
 
   await transaction
@@ -879,6 +898,10 @@ async function commitNewFolderPublish(
     return existing.fingerprint === input.fingerprint && existing.result !== undefined
       ? { status: 'replayed', result: existing.result }
       : { status: 'conflict' };
+  }
+
+  if (!(await lockUndeletedWorkspace(transaction, input.namespace))) {
+    throw new AuthorizationDeniedError();
   }
 
   await transaction
@@ -1203,6 +1226,9 @@ export class PostgresRevisionRepository
         'artifact.updated_at as artifact_updated_at',
         'artifact.retention_mode as artifact_retention_mode',
         'artifact.auto_trash_at as artifact_auto_trash_at',
+        sql<string>`to_char(${sql.ref(sortColumn)} at time zone 'UTC', 'YYYY-MM-DD"T"HH24:MI:SS.US"Z"')`.as(
+          'cursor_timestamp',
+        ),
       ])
       .where('artifact.installation_id', '=', request.installationId)
       .where('artifact.workspace_id', '=', request.workspaceId);
@@ -1230,7 +1256,8 @@ export class PostgresRevisionRepository
     }
     if (request.after !== undefined) {
       const after = request.after;
-      const timestamp = new Date(after.timestamp);
+      // A JavaScript Date would drop the microseconds that PostgreSQL sorts by.
+      const timestamp = sql<Date>`${after.timestamp}::timestamptz`;
       query = query.where((expressions) =>
         expressions.or([
           expressions(sortColumn, request.order === 'asc' ? '>' : '<', timestamp),
@@ -1248,14 +1275,14 @@ export class PostgresRevisionRepository
       .execute();
     const hasMore = rows.length > request.limit;
     const items = rows.slice(0, request.limit).map(storedArtifact);
-    const last = items.at(-1);
+    const last = rows[items.length - 1];
     return {
       items,
       ...(hasMore && last !== undefined
         ? {
             next: {
-              timestamp: request.sort === 'created' ? last.createdAt : last.updatedAt,
-              artifactId: last.artifactId,
+              timestamp: last.cursor_timestamp,
+              artifactId: last.artifact_id,
             },
           }
         : {}),
@@ -1571,19 +1598,18 @@ export class PostgresRevisionRepository
       if (artifact === undefined) {
         return { status: 'not-found' as const };
       }
-      const workspace = await transaction
-        .selectFrom('shelf_workspaces')
-        .select('deleted_at')
-        .where('installation_id', '=', request.namespace.installationId)
-        .where('workspace_id', '=', request.namespace.workspaceId)
-        .executeTakeFirst();
-      const deletedAt = workspace?.deleted_at;
-      if (deletedAt !== null && deletedAt !== undefined) {
+      if (!(await lockUndeletedWorkspace(transaction, request.namespace))) {
         return { status: 'not-found' as const };
       }
 
       const existing = await findRecoveryIdempotency(transaction, request.namespace);
-      if (existing !== undefined) return replayRecovery(existing, request.fingerprint);
+      // A used key replays only while the artifact is active; back in Trash, it recovers again.
+      if (
+        existing !== undefined &&
+        (artifact.deleted_at === null || existing.fingerprint !== request.fingerprint)
+      ) {
+        return replayRecovery(existing, request.fingerprint);
+      }
       if (artifact.deleted_at === null) return { status: 'not-found' as const };
       if (
         artifact.recoverable_until === null ||
@@ -1616,6 +1642,7 @@ export class PostgresRevisionRepository
               throughSequence: await live.lastGroupedSequence(settings),
             };
       const boundary = liveBoundary === undefined ? {} : { liveBoundary };
+      const result = { ...recoveredArtifact, ...boundary };
       const claim = await transaction
         .insertInto('shelf_artifact_recovery_idempotency')
         .values({
@@ -1626,13 +1653,14 @@ export class PostgresRevisionRepository
           client_key: request.namespace.key,
           fingerprint: request.fingerprint,
           artifact_id: request.artifactId,
-          result: { ...recoveredArtifact, ...boundary },
+          result,
           created_at: sql`transaction_timestamp()`,
         })
         .onConflict((conflict) =>
           conflict
             .columns(['installation_id', 'workspace_id', 'actor_id', 'operation', 'client_key'])
-            .doNothing(),
+            .doUpdateSet({ result })
+            .where('shelf_artifact_recovery_idempotency.fingerprint', '=', request.fingerprint),
         )
         .returning('artifact_id')
         .executeTakeFirst();
@@ -1968,7 +1996,7 @@ export class PostgresRevisionRepository
         from shelf_live_assets as asset
         where asset.content_id = queue.content_id
       )
-      order by queue.queued_at asc, queue.content_id asc
+      order by queue.last_attempt_at asc nulls first, queue.queued_at asc, queue.content_id asc
       limit ${limit}
     `.execute(this.#database);
     return result.rows;

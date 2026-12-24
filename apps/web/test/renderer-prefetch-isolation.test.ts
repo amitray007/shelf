@@ -58,12 +58,15 @@ describe('resolved renderer prefetch isolation', () => {
       originalFileName: name,
     });
     const expected = Array.isArray(module) ? module : [module];
-    await vi.waitFor(() => expect([...imported].sort()).toEqual([...expected].sort()));
+    // A load that outlives its test would mix up the next test's mocks.
+    await vi.dynamicImportSettled();
+    expect([...imported].sort()).toEqual([...expected].sort());
   });
 
-  it('loads a folder browser without loading any file preview', async () => {
+  it('loads a folder browser without loading any file preview', { timeout: 30_000 }, async () => {
     const { prefetchRendererModules } = await import('../src/rendering.js');
     prefetchRendererModules({ kind: 'folder' });
-    await vi.waitFor(() => expect(imported).toEqual(['folder']), { timeout: 5000 });
+    await vi.dynamicImportSettled();
+    expect(imported).toEqual(['folder']);
   });
 });

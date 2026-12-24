@@ -19,6 +19,7 @@
   },
   "dependencies": {
     "@shelf/auth": "workspace:*",
+    "@shelf/contracts": "workspace:*",
     "@shelf/core": "workspace:*",
     "kysely": "0.29.5",
     "pg": "8.23.0"

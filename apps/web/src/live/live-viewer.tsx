@@ -1,4 +1,4 @@
-import { type ReactNode, useEffect, useState } from 'react';
+import { type ReactNode, useCallback, useEffect, useState } from 'react';
 import { Badge } from '@cloudflare/kumo/components/badge';
 import { Banner } from '@cloudflare/kumo/components/banner';
 import { RobotIcon } from '@phosphor-icons/react/Robot';
@@ -130,8 +130,15 @@ function BoardStage({ props }: { readonly props: LiveEditorProps }) {
   return <liveEditors.board {...props} boardLicenseKey={config} />;
 }
 
-function LiveViewerSession({ back, title, save, ...editorProps }: LiveViewerProps) {
+function LiveViewerSession({ back, title, save, onSync, ...editorProps }: LiveViewerProps) {
   const [session, setSession] = useState<LiveSyncState>();
+  const sync = useCallback(
+    (next: LiveSyncState) => {
+      setSession(next);
+      onSync?.(next);
+    },
+    [onSync],
+  );
   const Editor = liveEditors[editorProps.liveType];
   const permission = session?.permission ?? editorProps.permission;
 
@@ -176,9 +183,9 @@ function LiveViewerSession({ back, title, save, ...editorProps }: LiveViewerProp
         tabIndex={editorProps.liveType === 'doc' && permission === 'edit' ? undefined : 0}
       >
         {editorProps.liveType === 'board' ? (
-          <BoardStage props={{ ...editorProps, onSync: setSession }} />
+          <BoardStage props={{ ...editorProps, onSync: sync }} />
         ) : (
-          <Editor {...editorProps} onSync={setSession} />
+          <Editor {...editorProps} onSync={sync} />
         )}
       </section>
     </section>

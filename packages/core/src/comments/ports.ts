@@ -68,6 +68,19 @@ export interface UpsertCommentVisitorInput {
   now: string;
 }
 
+export interface CommentIdempotency {
+  key: string;
+  fingerprint: string;
+}
+
+export interface FindIdempotentCommentRequest {
+  installationId: string;
+  workspaceId: string;
+  /** Keys belong to one author, so exactly one of these is set. */
+  author: Pick<StoredCommentPost, 'visitorKey' | 'actorId'>;
+  key: string;
+}
+
 export interface CreateCommentThreadInput {
   installationId: string;
   workspaceId: string;
@@ -78,6 +91,7 @@ export interface CreateCommentThreadInput {
   visibility: CommentVisibility;
   anchor: CommentAnchor;
   post: Omit<StoredCommentPost, 'threadId'>;
+  idempotency?: CommentIdempotency;
   abuse?: CommentAbuseMetadata;
 }
 
@@ -86,16 +100,24 @@ export interface CreateCommentReplyInput {
   workspaceId: string;
   threadId: string;
   post: Omit<StoredCommentPost, 'threadId'>;
+  idempotency?: CommentIdempotency;
   abuse?: CommentAbuseMetadata;
 }
 
 export interface CommentRepository {
   upsertVisitor(input: UpsertCommentVisitorInput): Promise<StoredCommentVisitor>;
   cleanupExpiredAbuse(now: string, limit: number): Promise<number>;
-  /** Atomically enforce the share's lifetime post cap before visitor upsert and insertion. */
+  /** Atomically enforce the share's lifetime visitor post cap before visitor upsert and insertion. */
   createThread(input: CreateCommentThreadInput): Promise<StoredCommentThread>;
-  /** Replies consume the same share budget as thread starters, including deleted posts. */
+  /** Visitor replies share that budget, including deleted posts. Actor posts never consume it. */
   createReply(input: CreateCommentReplyInput): Promise<StoredCommentPost>;
+  /**
+   * Both creates throw CommentIdempotencyKeyUsedError, and write nothing, when the author already
+   * used the key. This returns the post that key created.
+   */
+  findIdempotentPost(
+    request: FindIdempotentCommentRequest,
+  ): Promise<{ post: StoredCommentPost; fingerprint: string } | undefined>;
   findThread(request: {
     installationId: string;
     workspaceId: string;
@@ -164,6 +186,13 @@ export class CommentResolvedThreadEditError extends Error {
   constructor() {
     super('Comment posts cannot be edited while their thread is resolved.');
     this.name = 'CommentResolvedThreadEditError';
+  }
+}
+
+export class CommentIdempotencyKeyUsedError extends Error {
+  constructor() {
+    super('The comment idempotency key was already used by this author.');
+    this.name = 'CommentIdempotencyKeyUsedError';
   }
 }
 

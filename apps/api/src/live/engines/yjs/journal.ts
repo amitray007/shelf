@@ -184,6 +184,7 @@ async function roomTransaction<T>(
   options: JournalRuntime,
   work: (repository: LiveRepositories) => Promise<T>,
   committedProgress?: number,
+  signal?: AbortSignal,
 ): Promise<T> {
   try {
     return await withDeadline(
@@ -201,6 +202,8 @@ async function roomTransaction<T>(
     );
   } catch (error) {
     if (error instanceof YjsUpdateRejectedError || isYjsValidationError(error)) throw error;
+    // The transaction rolled back, so the room still matches the committed state.
+    if (signal?.aborted && error === signal.reason) throw error;
     options.invalidate(room);
     if (error instanceof ShelfCoreError) throw error;
     throw new ShelfCoreError('SERVICE_UNAVAILABLE', 'The live commit failed.', {
@@ -393,6 +396,7 @@ export async function commitYjsUpdate(
       return { event, operation, retained };
     },
     agent?.operation.committedProgress,
+    signal,
   ).catch(discardStagedUpdate);
   if (images?.assets !== undefined && committed.retained !== undefined)
     options.track(images.assets.discard(committed.retained));

@@ -3,6 +3,7 @@ import { createHash } from 'node:crypto';
 import { describe, expect, it, vi } from 'vitest';
 
 import {
+  ArtifactNotFoundError,
   createShareLifecycleService,
   type ShareRepository,
   type StoredShare,
@@ -51,6 +52,9 @@ function repository(overrides: Partial<ShareRepository> = {}): ShareRepository {
     },
     async findRevisionForShare() {
       return undefined;
+    },
+    async findManagedRevisionNumbers() {
+      return [];
     },
     async findCreateIdempotency() {
       return undefined;
@@ -289,13 +293,8 @@ describe('share lifecycle service', () => {
     const service = createShareLifecycleService({
       authorizer: { async authorize() {} },
       shares: repository({
-        async findRevisionForShare() {
-          return {
-            installationId: 'installation-main',
-            workspaceId: 'workspace-main',
-            artifactId: ids.artifact,
-            revision: artifact().latestRevision,
-          };
+        async findManagedRevisionNumbers() {
+          return [{ artifactId: ids.artifact, revisionId: ids.secondRevision, revisionNumber: 2 }];
         },
         commitCreate,
       }),
@@ -400,13 +399,14 @@ describe('share lifecycle service', () => {
     [
       'pinned revision from another artifact',
       repository({
-        async findRevisionForShare() {
-          return {
-            installationId: 'installation-main',
-            workspaceId: 'workspace-main',
-            artifactId: 'art_ZZZZZZZZZZZZZZZZZZZZZZ',
-            revision: artifact().latestRevision,
-          };
+        async findManagedRevisionNumbers() {
+          return [
+            {
+              artifactId: 'art_ZZZZZZZZZZZZZZZZZZZZZZ',
+              revisionId: ids.secondRevision,
+              revisionNumber: 2,
+            },
+          ];
         },
       }),
       { mode: 'pinned' as const, revisionId: ids.secondRevision },
@@ -445,13 +445,8 @@ describe('share lifecycle service', () => {
         },
       },
       shares: repository({
-        async findRevisionForShare() {
-          return {
-            installationId: 'installation-main',
-            workspaceId: 'workspace-main',
-            artifactId: ids.artifact,
-            revision: artifact().latestRevision,
-          };
+        async findManagedRevisionNumbers() {
+          return [{ artifactId: ids.artifact, revisionId: ids.secondRevision, revisionNumber: 2 }];
         },
         async listShares() {
           return {
@@ -797,6 +792,103 @@ describe('share access policies', () => {
       sessionsRemaining: 5,
     });
     expect(commits).toHaveLength(3);
+  });
+
+  it('does not revoke a pinned share when its revision number cannot be read', async () => {
+    const revokeShare = vi.fn();
+    const pinned = storedShare({ target: { mode: 'pinned', revisionId: ids.secondRevision } });
+    const service = createShareLifecycleService({
+      authorizer: { async authorize() {} },
+      shares: repository({
+        findShare: async () => pinned,
+        findManagedRevisionNumbers: async () => {
+          throw new Error('database unavailable');
+        },
+        revokeShare,
+      }),
+      capabilityCodec,
+    });
+
+    await expect(
+      service.revokeShare({
+        installationId: 'installation-main',
+        workspaceId: 'workspace-main',
+        actorId: 'actor-publisher',
+        shareId: pinned.shareId,
+      }),
+    ).rejects.toMatchObject({ code: 'SERVICE_UNAVAILABLE' });
+    expect(revokeShare).not.toHaveBeenCalled();
+  });
+
+  describe('for an artifact in Trash', () => {
+    const request = {
+      installationId: 'installation-main',
+      workspaceId: 'workspace-main',
+      actorId: 'actor-publisher',
+      artifactId: ids.artifact,
+      idempotencyKey: 'share-trashed',
+      requestId: 'request-trashed',
+    };
+    const service = (shares: ShareRepository, authorize = async () => {}) =>
+      createShareLifecycleService({
+        authorizer: { authorize },
+        shares,
+        capabilityCodec,
+        clock: () => new Date('2026-08-18T00:00:00.000Z'),
+        generateShareId: () => ids.share,
+      });
+
+    it('recovers the artifact before it creates a valid share', async () => {
+      let active = false;
+      const recover = vi.fn(async () => {
+        active = true;
+      });
+      const result = await service(
+        repository({ findArtifactForShare: async () => (active ? artifact() : undefined) }),
+      ).createShare({ ...request, trashed: { artifact: artifact(), recover } });
+
+      expect(result).toMatchObject({ shareId: ids.share, replayed: false });
+      expect(recover).toHaveBeenCalledOnce();
+    });
+
+    it('creates the share when another request recovered the artifact first', async () => {
+      const recover = vi.fn().mockRejectedValue(new ArtifactNotFoundError());
+      const result = await service(repository()).createShare({
+        ...request,
+        trashed: { artifact: artifact(), recover },
+      });
+      expect(result).toMatchObject({ shareId: ids.share, replayed: false });
+    });
+
+    it.each([
+      ['an expired date', { expiresAt: '2026-08-17T00:00:00.000Z' }, 'INVALID_REQUEST'],
+      [
+        'an unknown pinned revision',
+        { target: { mode: 'pinned' as const, revisionId: ids.secondRevision } },
+        'REVISION_NOT_FOUND',
+      ],
+      ['another workspace', { workspaceId: 'workspace-other' }, 'ARTIFACT_NOT_FOUND'],
+    ])('leaves it in Trash after %s', async (_case, change, code) => {
+      const recover = vi.fn();
+      await expect(
+        service(repository()).createShare({
+          ...request,
+          ...change,
+          trashed: { artifact: artifact(), recover },
+        }),
+      ).rejects.toMatchObject({ code });
+      expect(recover).not.toHaveBeenCalled();
+    });
+
+    it('leaves it in Trash when the actor is not authorized', async () => {
+      const recover = vi.fn();
+      await expect(
+        service(repository(), async () => {
+          throw new Error('denied');
+        }).createShare({ ...request, trashed: { artifact: artifact(), recover } }),
+      ).rejects.toThrow('denied');
+      expect(recover).not.toHaveBeenCalled();
+    });
   });
 
   it('retries Public selector collisions three times and then reports service failure', async () => {

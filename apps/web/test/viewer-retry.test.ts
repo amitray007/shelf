@@ -43,7 +43,7 @@ it('stops immediately on navigation cancellation during backoff', async () => {
   expect(consumeViewerRecovery()).toBe(false);
 });
 it.each([
-  [404, undefined],
+  [404, false],
   [429, false],
 ])('does not retry terminal HTTP %s with retryable %s', async (status, retryable) => {
   const fetcher = vi.fn(
@@ -159,13 +159,25 @@ it.each([408, 425, 429, 499])('retries transient HTTP %s', async (status) => {
   const fetcher = vi
     .fn()
     .mockResolvedValueOnce(new Response('', { status }))
-    .mockResolvedValue(new Response('', { status: 404 }));
+    .mockResolvedValue(Response.json({ error: { retryable: false } }, { status: 404 }));
   vi.stubGlobal('fetch', fetcher);
   const result = establishProtectedSession('share', 'session', { token: 'token' });
   const assertion = expect(result).rejects.toMatchObject({ failure: 'terminal' });
   await vi.advanceTimersByTimeAsync(121);
   await assertion;
   expect(fetcher).toHaveBeenCalledTimes(2);
+});
+
+it('keeps the link after a 404 that did not come from Shelf', async () => {
+  vi.useFakeTimers();
+  vi.stubGlobal(
+    'fetch',
+    vi.fn(async () => new Response('404 page not found', { status: 404 })),
+  );
+  const result = establishProtectedSession('share', 'session', { token: 'token' });
+  const assertion = expect(result).rejects.toMatchObject({ failure: 'transient' });
+  await vi.advanceTimersByTimeAsync(2501);
+  await assertion;
 });
 
 it('does not schedule another attempt when an in-flight failure exceeds the budget', async () => {

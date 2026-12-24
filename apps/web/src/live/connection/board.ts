@@ -3,6 +3,7 @@ import type { TLPersistentClientSocket } from '@tldraw/sync-core';
 import { squashRecordDiffs, type RecordsDiff, type TLRecord, type TLStore } from 'tldraw';
 
 import type { LiveSyncSource, LiveSyncState } from '../editor-module.js';
+import { dueViewerRenewal } from '../../viewer-session.js';
 
 interface DataFrame {
   type: 'push_result';
@@ -78,6 +79,8 @@ async function mintTicket(
   signal: AbortSignal,
 ): Promise<BoardTicket> {
   const path = boardSharePath(source) ?? '/api/v1/live';
+  // A share ticket is authorized by the preview cookie, which renewal replaces.
+  if (source.kind === 'protected') await dueViewerRenewal();
   const response = await fetch(`${path}/tickets`, {
     method: 'POST',
     credentials: 'same-origin',

@@ -1,7 +1,7 @@
 import { randomBytes } from 'node:crypto';
 
 import { Pool } from 'pg';
-import { afterAll, beforeAll, describe, expect, it } from 'vitest';
+import { afterAll, beforeAll, describe, expect, it, vi } from 'vitest';
 import {
   createPostgresDatabase,
   migratePostgresToLatest,
@@ -313,6 +313,29 @@ describePostgres('session cookies for a framed deployment', () => {
       expect(cookie).toContain('SameSite=Lax');
       expect(cookie).not.toContain('SameSite=None');
     } finally {
+      await shelf.dispose();
+    }
+  });
+
+  it('keeps authenticating after PostgreSQL drops an idle connection', async () => {
+    const log = vi.spyOn(console, 'error').mockImplementation(() => undefined);
+    const shelf = framedShelf(false);
+    const admin = new Pool({ connectionString: adminConnectionString });
+    try {
+      await expect(shelf.signIn().then((response) => response.status)).resolves.toBe(200);
+      await admin.query(
+        'select pg_terminate_backend(pid) from pg_stat_activity where datname = $1',
+        [name],
+      );
+
+      await vi.waitFor(() =>
+        expect(log).toHaveBeenCalledWith('Shelf lost an idle authentication connection.', '57P01'),
+      );
+      // Sign-in can open several connections, and the pool notices each loss separately.
+      await vi.waitFor(async () => expect((await shelf.signIn()).status).toBe(200));
+    } finally {
+      log.mockRestore();
+      await admin.end();
       await shelf.dispose();
     }
   });

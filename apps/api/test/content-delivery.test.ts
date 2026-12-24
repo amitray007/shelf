@@ -61,7 +61,10 @@ describe('deliverContent', () => {
     'application/xml; version=1',
     'application/atom+xml; charset=utf-8',
     'text/xml; charset=utf-8',
-  ])('sandboxes parameterized active XML media type %s', async (mediaType) => {
+    'text/xsl',
+    'audio/example+xml',
+    'application/x-unknown',
+  ])('sandboxes inline media type %s outside the passive allowlist', async (mediaType) => {
     const capture = captureReply();
     await deliverContent(
       capture.reply,
@@ -75,12 +78,18 @@ describe('deliverContent', () => {
     expect(capture.headers['content-security-policy']).toBe('sandbox');
   });
 
-  it('does not add an active-document sandbox to passive media', async () => {
+  it.each([
+    'application/pdf; charset=binary',
+    'IMAGE/PNG',
+    'audio/mpeg',
+    'video/mp4',
+    'text/plain; charset=utf-8',
+  ])('does not sandbox passive media type %s', async (mediaType) => {
     const capture = captureReply();
     await deliverContent(
       capture.reply,
       {},
-      content('application/pdf; charset=binary', async function* () {
+      content(mediaType, async function* () {
         yield Buffer.from('bytes');
       }),
       { disposition: 'inline', fallbackFileName: 'preview.bin' },

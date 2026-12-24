@@ -163,7 +163,8 @@ shelf publish ./draft.md --title "Draft" --description "First pass" \
 ```
 
 `--expires-in` accepts `never`, `5m`, `30m`, `2hr`, `6hr`, `24hr`, `3d`, `7d`, `15d`, `30d`.
-`--expires-in` and `--expires-at` conflict. `--max-sessions` is 1 to 1000000 and applies to
+`--expires-in` and `--expires-at` conflict. `--expires-at` takes a UTC instant such as
+`2026-12-30T00:00:00Z`. `--max-sessions` is 1 to 1000000 and applies to
 protected links only. Share policy flags without `--share` are a usage error.
 
 ### Follow Latest or pin a revision
@@ -214,6 +215,9 @@ When you retry an exit `6`, re-run the **identical** command. Profile-backed `sh
 keeps a crash-safe local journal keyed on a fingerprint of the profile, path, metadata, share
 policy, and a hash of the content, so an interrupted run resumes rather than publishing twice.
 Changing the file between attempts changes the fingerprint and correctly becomes a new operation.
+`live create`, `live edit`, `live push`, `comments create`, `comments reply`, and `artifacts recover`
+also save a key when you omit `--idempotency-key`. After a success, the same command is a new
+operation.
 
 ### The partial-failure trap
 

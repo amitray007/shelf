@@ -8,7 +8,8 @@ import type {
   StoredPublish,
   StoredRestore,
 } from '@shelf/core';
-import { createRevisionComparisonService } from '@shelf/core';
+import { createArtifactCatalogService, createRevisionComparisonService } from '@shelf/core';
+import { sql } from 'kysely';
 import { Pool } from 'pg';
 import { afterAll, beforeAll, describe, expect, it } from 'vitest';
 
@@ -688,6 +689,66 @@ describePostgres('PostgresRevisionRepository', () => {
     await database.destroy();
   });
 
+  it('recovers again when a used key meets an artifact that went back to Trash', async () => {
+    const database = createPostgresDatabase({ connectionString });
+    const repository = new PostgresRevisionRepository(database);
+    const actorId = 'actor-repeat-recovery';
+    await database
+      .insertInto('shelf_actors')
+      .values({
+        actor_id: actorId,
+        installation_id: 'installation-main',
+        actor_kind: 'service',
+        actor_name: 'Repeat recovery actor',
+        auth_user_id: null,
+        created_by_actor_id: null,
+        created_at: new Date('2026-08-18T12:00:00.000Z'),
+        disabled_at: null,
+      })
+      .execute();
+    const artifact = stored('rev_repeat_AAAAAAAAAAAAAAAA', 'art_repeat_AAAAAAAAAAAAAAAA');
+    await repository.commitPublish(commitInput(artifact, 'repeat-recovery-publish'));
+    const trash = (deletedAt: string) =>
+      repository.deleteArtifact({
+        installationId: artifact.installationId,
+        workspaceId: artifact.workspaceId,
+        artifactId: artifact.artifactId,
+        actorId,
+        deletedAt,
+        recoverableUntil: new Date(Date.parse(deletedAt) + 30 * 24 * 60 * 60 * 1_000).toISOString(),
+        reason: 'manual',
+      });
+    const recover = (recoveredAt: string) =>
+      repository.recoverArtifact({
+        namespace: {
+          installationId: artifact.installationId,
+          workspaceId: artifact.workspaceId,
+          actorId,
+          operation: 'artifact.recover',
+          key: 'recover-repeatedly',
+        },
+        fingerprint: `artifact-recovery-request/v1:sha256:${'3'.repeat(64)}`,
+        artifactId: artifact.artifactId,
+        recoveredAt,
+      });
+
+    await trash('2026-08-18T12:00:00.000Z');
+    await expect(recover('2026-08-19T12:00:00.000Z')).resolves.toMatchObject({
+      status: 'recovered',
+    });
+    await trash('2026-08-20T12:00:00.000Z');
+    await expect(recover('2026-08-21T12:00:00.000Z')).resolves.toMatchObject({
+      status: 'recovered',
+      artifact: { updatedAt: '2026-08-21T12:00:00.000Z' },
+    });
+    await expect(repository.findArtifact(artifact.artifactId)).resolves.toBeDefined();
+    await expect(recover('2026-08-22T12:00:00.000Z')).resolves.toMatchObject({
+      status: 'replayed',
+      artifact: { updatedAt: '2026-08-21T12:00:00.000Z' },
+    });
+    await database.destroy();
+  });
+
   it('moves due artifacts through Trash and never purges content still referenced elsewhere', async () => {
     const database = createPostgresDatabase({ connectionString });
     const repository = new PostgresRevisionRepository(database);
@@ -750,8 +811,79 @@ describePostgres('PostgresRevisionRepository', () => {
     await expect(repository.listQueuedContentPurges(10)).resolves.toEqual([
       expect.objectContaining({ content_id: sharedContent.contentId, attempts: 0 }),
     ]);
+    await database
+      .insertInto('shelf_content_purge_queue')
+      .values({
+        content_id: 'cnt_queued_later',
+        artifact_id: second.artifactId,
+        queued_at: new Date('2026-09-16T00:00:00.000Z'),
+        attempts: 0,
+        last_attempt_at: null,
+      })
+      .execute();
+    await repository.failContentPurge(sharedContent.contentId, afterRecoveryWindow);
+    await expect(repository.listQueuedContentPurges(1)).resolves.toMatchObject([
+      { content_id: 'cnt_queued_later' },
+    ]);
+    await repository.completeContentPurge('cnt_queued_later');
     await database.destroy();
   });
+
+  it.each(['asc', 'desc'] as const)(
+    'pages artifacts that share a millisecond once each in %s order',
+    async (order) => {
+      const database = createPostgresDatabase({ connectionString });
+      const repository = new PostgresRevisionRepository(database);
+      const workspaceId = `workspace-paging-${order}`;
+      const times = ['.123001Z', '.123002Z', '.123002Z', '.123999Z'];
+      const artifactIds = times.map(
+        (_time, index) => `art_${order.padEnd(4, '_')}${String(index).padStart(18, '0')}`,
+      );
+      for (const [index, time] of times.entries()) {
+        const artifactId = artifactIds[index] as string;
+        const input = commitInput(
+          { ...stored(artifactId.replace('art_', 'rev_'), artifactId), workspaceId },
+          `paging-${order}-${index}`,
+        );
+        await repository.commitPublish({
+          ...input,
+          namespace: { ...input.namespace, workspaceId },
+        });
+        await sql`
+          update shelf_artifacts
+          set created_at = ${`2026-08-18T12:00:00${time}`}::timestamptz
+          where artifact_id = ${artifactId}
+        `.execute(database);
+      }
+      const catalog = createArtifactCatalogService({
+        artifacts: repository,
+        authorizer: { async authorize() {} },
+      });
+
+      const seen: string[] = [];
+      let cursor: string | undefined;
+      do {
+        const result = await catalog.listArtifacts({
+          installationId: 'installation-main',
+          workspaceId,
+          actorId: 'actor-agent',
+          limit: 1,
+          sort: 'created',
+          order,
+          ...(cursor === undefined ? {} : { cursor }),
+        });
+        seen.push(...result.items.map((item) => item.artifactId));
+        cursor = result.nextCursor ?? undefined;
+      } while (cursor !== undefined && seen.length < times.length);
+
+      const [first, second, third, last] = artifactIds;
+      expect(seen).toEqual(
+        order === 'asc' ? [first, second, third, last] : [last, second, third, first],
+      );
+      expect(cursor).toBeUndefined();
+      await database.destroy();
+    },
+  );
 
   it('queues a permanently deleted folder manifest and every file entry', async () => {
     const database = createPostgresDatabase({ connectionString });

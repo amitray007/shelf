@@ -57,6 +57,10 @@ export function warmPersistedContent(): void {
   void openCache();
 }
 
+function isExpired(storedAt: number, now: number): boolean {
+  return !Number.isFinite(storedAt) || now - storedAt > PERSISTED_CONTENT_TTL_MS;
+}
+
 export async function readPersistedContent(
   key: ContentCacheKey,
   now = Date.now(),
@@ -65,8 +69,7 @@ export async function readPersistedContent(
     const cache = await openCache();
     const response = await cache?.match(requestKey(key));
     if (response === undefined) return undefined;
-    const storedAt = Number(response.headers.get(STORED_AT));
-    if (!Number.isFinite(storedAt) || now - storedAt > PERSISTED_CONTENT_TTL_MS) {
+    if (isExpired(Number(response.headers.get(STORED_AT)), now)) {
       void cache?.delete(requestKey(key));
       return undefined;
     }
@@ -80,9 +83,8 @@ export async function readPersistedContent(
 const PRUNE_EVERY_WRITES = 8;
 let writesSincePrune = 0;
 
-async function prune(cache: Cache): Promise<void> {
+async function prune(cache: Cache, now: number): Promise<void> {
   const keys = await cache.keys();
-  if (keys.length <= MAX_PERSISTED_ENTRIES) return;
   const dated = await Promise.all(
     keys.map(async (request) => ({
       request,
@@ -90,9 +92,22 @@ async function prune(cache: Cache): Promise<void> {
     })),
   );
   dated.sort((a, b) => a.storedAt - b.storedAt);
+  const excess = dated.length - MAX_PERSISTED_ENTRIES;
   await Promise.all(
-    dated.slice(0, keys.length - MAX_PERSISTED_ENTRIES).map(({ request }) => cache.delete(request)),
+    dated
+      .filter(({ storedAt }, index) => index < excess || isExpired(storedAt, now))
+      .map(({ request }) => cache.delete(request)),
   );
+}
+
+/** Expired copies leave the device even when this visit stores or reads nothing. */
+export async function prunePersistedContent(now = Date.now()): Promise<void> {
+  try {
+    const cache = await openCache();
+    if (cache !== undefined) await prune(cache, now);
+  } catch {
+    // The next visit tries again.
+  }
 }
 
 export async function persistContent(
@@ -110,7 +125,7 @@ export async function persistContent(
         headers: { 'content-type': 'application/octet-stream', [STORED_AT]: String(now) },
       }),
     );
-    if (writesSincePrune === 0) await prune(cache);
+    if (writesSincePrune === 0) await prune(cache, now);
     writesSincePrune = (writesSincePrune + 1) % PRUNE_EVERY_WRITES;
   } catch {
     // Quota and private-mode failures only cost the next visit a download.

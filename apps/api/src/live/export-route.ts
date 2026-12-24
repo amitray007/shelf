@@ -32,6 +32,7 @@ import {
   type ResolveExportImage,
 } from './export-images.js';
 import { liveSlotCaptureLimiter } from './slot-captures.js';
+import { destroyStalledResponse } from './stalled-writes.js';
 import {
   captureSlotRows,
   invalidSlot,
@@ -260,6 +261,7 @@ function createExportSender(app: FastifyInstance) {
     };
     reply.raw.once('finish', responseDone);
     reply.raw.once('close', responseDone);
+    destroyStalledResponse(reply);
     return release;
   }
 

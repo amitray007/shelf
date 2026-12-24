@@ -8,5 +8,5 @@
     "types": ["node"]
   },
   "include": ["src/**/*.ts"],
-  "references": [{ "path": "../auth" }, { "path": "../core" }]
+  "references": [{ "path": "../auth" }, { "path": "../contracts" }, { "path": "../core" }]
 }

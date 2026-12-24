@@ -129,19 +129,26 @@ export interface DeliverableContent {
   read(range?: ContentByteRange): Promise<AsyncIterable<Uint8Array>>;
 }
 
-function normalizeMediaType(mediaType: string): string {
-  return mediaType.split(';', 1)[0]?.trim().toLowerCase() ?? '';
-}
+const PASSIVE_MEDIA_TYPES = new Set([
+  'application/pdf',
+  'image/apng',
+  'image/avif',
+  'image/bmp',
+  'image/gif',
+  'image/jpeg',
+  'image/png',
+  'image/tiff',
+  'image/vnd.microsoft.icon',
+  'image/webp',
+  'image/x-icon',
+  'text/plain',
+]);
+// Browsers parse every `+xml` subtype as an active document, whatever its top-level type.
+const PASSIVE_AUDIO_VIDEO_PATTERN = /^(?:audio|video)\/[a-z0-9.-]+$/u;
 
 function requiresInlineSandbox(mediaType: string): boolean {
-  const normalized = normalizeMediaType(mediaType);
-  return (
-    normalized === 'image/svg+xml' ||
-    normalized === 'text/html' ||
-    normalized === 'text/xml' ||
-    normalized === 'application/xml' ||
-    normalized.endsWith('+xml')
-  );
+  const normalized = mediaType.split(';', 1)[0]?.trim().toLowerCase() ?? '';
+  return !PASSIVE_MEDIA_TYPES.has(normalized) && !PASSIVE_AUDIO_VIDEO_PATTERN.test(normalized);
 }
 
 /**
@@ -196,7 +203,8 @@ export async function deliverContent(
     )
     .header('content-length', byteCount)
     .header('x-content-type-options', 'nosniff');
-  // Inline active documents must not gain script or navigation authority on the API origin.
+  // Browsers choose which types run, so only known passive ones may skip the sandbox. Everything
+  // else must not gain script or navigation authority on the API origin.
   if (options.disposition === 'inline' && requiresInlineSandbox(content.mediaType)) {
     reply.header('content-security-policy', 'sandbox');
   }

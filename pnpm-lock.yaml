@@ -417,6 +417,9 @@ importers:
       '@shelf/auth':
         specifier: workspace:*
         version: link:../auth
+      '@shelf/contracts':
+        specifier: workspace:*
+        version: link:../contracts
       '@shelf/core':
         specifier: workspace:*
         version: link:../core

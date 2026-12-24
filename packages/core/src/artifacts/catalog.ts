@@ -16,6 +16,7 @@ import { ArtifactNotFoundError } from '../publishing/publish.js';
 
 const OPAQUE_ARTIFACT_ID_PATTERN = /^art_[A-Za-z0-9_-]{22}$/u;
 const OPAQUE_CURSOR_PATTERN = /^[A-Za-z0-9_-]{1,2048}$/u;
+const CURSOR_INSTANT_PATTERN = /^\d{4}-\d{2}-\d{2}T\d{2}:\d{2}:\d{2}\.\d{3}(?:\d{3})?Z$/u;
 
 interface StoredArtifactRevisionCommon {
   revisionId: string;
@@ -128,6 +129,14 @@ function limit(value: number): number {
   return value;
 }
 
+/** Accepts database microseconds and the milliseconds that earlier cursors carry. */
+function isCursorInstant(value: string): boolean {
+  if (!CURSOR_INSTANT_PATTERN.test(value)) return false;
+  const milliseconds = value.replace(/(\.\d{3})\d{3}Z$/u, '$1Z');
+  const timestamp = Date.parse(milliseconds);
+  return Number.isFinite(timestamp) && new Date(timestamp).toISOString() === milliseconds;
+}
+
 function artifactCursor(
   value: string | undefined,
   sort: ArtifactSort,
@@ -138,8 +147,6 @@ function artifactCursor(
 ) {
   if (value === undefined) return undefined;
   const cursor = decodeCursor(value, 'artifacts');
-  const timestamp =
-    typeof cursor.timestamp === 'string' ? Date.parse(cursor.timestamp) : Number.NaN;
   if (
     cursor.sort !== sort ||
     cursor.order !== order ||
@@ -147,8 +154,7 @@ function artifactCursor(
     cursor.artifactKind !== kind ||
     cursor.liveType !== liveType ||
     typeof cursor.timestamp !== 'string' ||
-    !Number.isFinite(timestamp) ||
-    new Date(timestamp).toISOString() !== cursor.timestamp ||
+    !isCursorInstant(cursor.timestamp) ||
     typeof cursor.artifactId !== 'string' ||
     !OPAQUE_ARTIFACT_ID_PATTERN.test(cursor.artifactId)
   ) {

@@ -12,6 +12,7 @@ import type { LiveAgentPacing } from '../../../server-config.js';
 import type { LiveEngine, LiveFirstMessage } from '../../engines.js';
 import { committedSlotNames } from '../../snapshot.js';
 import { createFrameBudget } from '../frame-budget.js';
+import { boundedTransport } from '../transport.js';
 import { type AgentPeer, createYjsAgentRunner } from './agent.js';
 import {
   compactYjsState,
@@ -26,7 +27,16 @@ import {
 } from './journal.js';
 import { type PresencePeer, stampYjsAwareness } from './presence.js';
 import { YJS_EPOCH_CHANGED_CLOSE_CODE } from './provider.js';
-import { decodeYjsTicket, frameBytes, isEmptyYjsUpdate, readFrame, readYjsUpdate } from './wire.js';
+import {
+  decodeYjsTicket,
+  frameBytes,
+  isEmptyYjsUpdate,
+  isYjsPong,
+  isYjsSyncRequest,
+  readFrame,
+  readYjsUpdate,
+  YJS_PING,
+} from './wire.js';
 
 export type { YjsAgentSessionInput } from './agent.js';
 export type { LiveUpdateSink } from './journal.js';
@@ -37,6 +47,7 @@ interface Context extends PresencePeer {
   address: string;
   budget: ReturnType<typeof createFrameBudget>;
   invalidated: AbortController;
+  syncRequested: boolean;
   ready: { connected: boolean };
   saved?: { sequence: number; saveId: number | undefined } | undefined;
 }
@@ -49,6 +60,8 @@ function visitor({ context }: Connection<Context>): boolean {
   return 'shareId' in context.claims.authority;
 }
 
+// The browser provider drops a connection after 30 seconds without a message.
+const KEEPALIVE_MS = 15_000;
 const SOCKET_REQUEST = new Request('http://localhost/api/v1/live/connect');
 const rejected = { code: 4403, reason: 'Live document access or update rejected' };
 const incomingTypes = new Set([
@@ -240,14 +253,24 @@ export function createYjsEngine(options: YjsEngineOptions) {
   function attachMessage(
     context: Context,
     message: LiveFirstMessage,
-    forward: (bytes: Uint8Array) => void,
+    connection: ReturnType<typeof hocuspocus.handleConnection>,
   ): void {
     try {
       const bytes = frameBytes(message);
       if (!message.binary || !context.budget.accept(bytes.byteLength)) throw rejected;
+      if (isYjsPong(bytes)) {
+        context.budget.release(bytes.byteLength);
+        connection.touch();
+        return;
+      }
       const { address, type } = readFrame(bytes);
       if (address !== context.address || !incomingTypes.has(type)) throw rejected;
-      forward(bytes);
+      if (isYjsSyncRequest(bytes)) {
+        // The provider asks once per socket. Each request can send the whole document.
+        if (context.syncRequested) throw rejected;
+        context.syncRequested = true;
+      }
+      connection.handleMessage(bytes);
     } catch {
       disconnect(context);
     }
@@ -290,6 +313,7 @@ export function createYjsEngine(options: YjsEngineOptions) {
             ...(agent?.input.signal === undefined ? [] : [agent.input.signal]),
           ]),
           invalidated,
+          syncRequested: false,
           agent,
           name: (
             agent?.input.name ??
@@ -301,14 +325,17 @@ export function createYjsEngine(options: YjsEngineOptions) {
           budget: createFrameBudget(),
           ready: { connected: false },
         };
-        const connection = hocuspocus.handleConnection(socket, SOCKET_REQUEST, context);
+        const transport = boundedTransport(socket);
+        const connection = hocuspocus.handleConnection(transport, SOCKET_REQUEST, context);
+        const keepalive = setInterval(() => transport.send(YJS_PING), KEEPALIVE_MS).unref();
         sockets.set(socket, context);
         socket.once('close', () => {
+          clearInterval(keepalive);
           sockets.delete(socket);
           connection.handleClose();
         });
         socket.on('message', (data, binary) =>
-          attachMessage(context, { data, binary }, (frame) => connection.handleMessage(frame)),
+          attachMessage(context, { data, binary }, connection),
         );
         connection.handleMessage(bytes);
       },

@@ -52,6 +52,7 @@ const COMMENT_ABUSE_CLEANUP_MAX_BATCHES = 10;
 export const ARTIFACT_RETENTION_CLEANUP_INTERVAL_MS = 60 * 60 * 1_000;
 export const ARTIFACT_RETENTION_CLEANUP_BATCH_SIZE = 100;
 const ARTIFACT_RETENTION_CLEANUP_MAX_BATCHES = 10;
+const CONTENT_PURGE_MAX_BATCHES = 200;
 
 export interface CommentAbuseCleanupSchedulerOptions {
   intervalMs?: number;
@@ -84,6 +85,37 @@ export function createArtifactRetentionCleanupScheduler(
   const cancel = options.clearInterval ?? clearInterval;
   let timer: ReturnType<typeof setInterval> | undefined;
   let running: Promise<void> | undefined;
+  let stopping = false;
+
+  async function purgeContentBatch(limit: number): Promise<{ queued: number; purged: number }> {
+    const queued = await persistence.revisionRepository.listQueuedContentPurges(limit);
+    let purged = 0;
+    for (const item of queued) {
+      if (stopping) break;
+      try {
+        await persistence.contentStore.deleteSealed(item.content_id);
+        await persistence.revisionRepository.completeContentPurge(item.content_id);
+        purged += 1;
+      } catch (error) {
+        await persistence.revisionRepository.failContentPurge(item.content_id, now());
+        logger.error(
+          { err: error, contentId: item.content_id, artifactId: item.artifact_id },
+          'Shelf retained a failed content purge for retry.',
+        );
+      }
+    }
+    return { queued: queued.length, purged };
+  }
+
+  async function purgeQueuedContent(): Promise<void> {
+    const limit = batchSize * 5;
+    for (let batch = 0; batch < CONTENT_PURGE_MAX_BATCHES; batch += 1) {
+      if (stopping) return;
+      const { queued, purged } = await purgeContentBatch(limit);
+      // A batch that frees nothing points to a storage outage, so the rest waits for the next pass.
+      if (queued < limit || purged === 0) return;
+    }
+  }
 
   async function drain(): Promise<void> {
     if (running !== undefined) return running;
@@ -106,19 +138,7 @@ export function createArtifactRetentionCleanupScheduler(
           if (count < batchSize) break;
         }
         await options.cleanupLiveHistory?.(now(), batchSize);
-        const queued = await persistence.revisionRepository.listQueuedContentPurges(batchSize * 5);
-        for (const item of queued) {
-          try {
-            await persistence.contentStore.deleteSealed(item.content_id);
-            await persistence.revisionRepository.completeContentPurge(item.content_id);
-          } catch (error) {
-            await persistence.revisionRepository.failContentPurge(item.content_id, now());
-            logger.error(
-              { err: error, contentId: item.content_id, artifactId: item.artifact_id },
-              'Shelf retained a failed content purge for retry.',
-            );
-          }
-        }
+        await purgeQueuedContent();
       } catch (error) {
         logger.error({ err: error }, 'Shelf artifact retention cleanup failed.');
       } finally {
@@ -131,6 +151,7 @@ export function createArtifactRetentionCleanupScheduler(
   return {
     start() {
       if (timer !== undefined) return;
+      stopping = false;
       void drain();
       timer = schedule(() => void drain(), intervalMs);
       if (typeof timer === 'object' && timer !== null && 'unref' in timer) {
@@ -138,6 +159,7 @@ export function createArtifactRetentionCleanupScheduler(
       }
     },
     async stop() {
+      stopping = true;
       if (timer !== undefined) {
         cancel(timer);
         timer = undefined;

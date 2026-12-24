@@ -33,6 +33,15 @@ export function liveVisitorBucket(request: FastifyRequest): string {
   return address.toString();
 }
 
+/** Returns no bucket behind an undeclared proxy, where every visitor has the proxy's address. */
+export function distinctLiveVisitor(request: FastifyRequest): string | undefined {
+  // Fastify sets request.ips only when trustProxy is configured.
+  const undeclaredProxy =
+    request.ips === undefined &&
+    (request.headers['x-forwarded-for'] ?? request.headers.forwarded) !== undefined;
+  return undeclaredProxy ? undefined : liveVisitorBucket(request);
+}
+
 export function rejectLiveRateLimit(reply: FastifyReply, message: string, retryAfter = 60) {
   return reply
     .code(429)
