@@ -24,6 +24,7 @@ import { MemoryRevisionRepository } from '../src/adapters/memory-revision-reposi
 import { MemoryShareRepository } from '../src/adapters/memory-share-repository.js';
 import { createShelfApp, type CreateShelfAppOptions } from '../src/app.js';
 import { createLiveArtifactAccessReader } from '../src/live/access.js';
+import { agentPeerHeaders } from '../src/live/engines/agent-peer.js';
 import { createLiveEngineRegistry } from '../src/live/engines.js';
 import { liveRevocationsFor } from '../src/live/revocations.js';
 import { createArtifactRetentionCleanupScheduler } from '../src/server.js';
@@ -171,6 +172,7 @@ async function fixture(
   };
   const authorizer = {
     async authorize({ actorId, action }: { actorId: string; action: string }) {
+      if (actorId === 'editor' && action === 'revision.read') throw new AuthorizationDeniedError();
       if (actorId === 'viewer' && action !== 'revision.read') throw new AuthorizationDeniedError();
     },
   };
@@ -227,7 +229,12 @@ async function fixture(
           ? member('human-session', () => checkMember())
           : {
               ...member('access-credential', async () => active),
-              actorId: request.headers.authorization === 'Bearer viewer' ? 'viewer' : owner.actorId,
+              actorId:
+                request.headers.authorization === 'Bearer viewer'
+                  ? 'viewer'
+                  : request.headers.authorization === 'Bearer editor'
+                    ? 'editor'
+                    : owner.actorId,
             };
       },
     },
@@ -274,12 +281,16 @@ async function fixture(
   };
 }
 
-async function connect(app: FastifyInstance, expectedOrigin: string | null = origin) {
+async function connect(
+  app: FastifyInstance,
+  expectedOrigin: string | null = origin,
+  headers: Record<string, string> = {},
+) {
   const address = app.server.address();
   if (address === null || typeof address === 'string') throw new Error('Missing listener.');
   const socket = new WebSocket(
     `ws://127.0.0.1:${address.port}${connectPath}`,
-    expectedOrigin === null ? {} : { origin: expectedOrigin },
+    expectedOrigin === null ? { headers } : { origin: expectedOrigin, headers },
   );
   await once(socket, 'open');
   return socket;
@@ -406,6 +417,42 @@ describe('live gateway', () => {
     await authenticateSocket(app, ticket, 'edit');
   });
 
+  it('caps unauthenticated sockets per visitor and always admits its own agents', async () => {
+    const { app } = await fixture(true, undefined, 8);
+    const from = (ip: string) => connect(app, origin, { 'x-forwarded-for': ip });
+    await from('203.0.113.1');
+    await from('203.0.113.1');
+    await expect(from('203.0.113.1')).rejects.toThrow('503');
+    for (const ip of ['203.0.113.2', '203.0.113.3', '203.0.113.4']) {
+      await from(ip);
+      await from(ip);
+    }
+    await expect(from('203.0.113.5')).rejects.toThrow('503');
+    await connect(app, origin, agentPeerHeaders);
+  });
+
+  it('leaves guest seats for others when one visitor opens many connections', async () => {
+    const { app } = await fixture(undefined, undefined, 8, 60);
+    const ticket = async () => (await mintPublic(app)).json<{ ticket: string }>().ticket;
+    for (let seat = 0; seat < 24; seat += 1) await authenticateSocket(app, await ticket(), 'view');
+    const extra = await connect(app);
+    const closed = once(extra, 'close');
+    extra.send(JSON.stringify({ ...ticketRequest, ticket: await ticket() }));
+    await closed;
+    await authenticateSocket(app, await mintMember(app, true, 'view'), 'view');
+  });
+
+  it('requires read access for a credential edit ticket', async () => {
+    const { app } = await fixture();
+    const response = await app.inject({
+      method: 'POST',
+      url: ticketPath,
+      payload: ticketRequest,
+      headers: { authorization: 'Bearer editor' },
+    });
+    expect(response.statusCode).toBe(403);
+  });
+
   it('disconnects a second frame while authorizing the first', async () => {
     const { app, checkHumanWith, installProbe } = await fixture();
     const ticket = await mintMember(app);
@@ -451,7 +498,7 @@ describe('live gateway', () => {
   });
 
   it('lets only one of two racing sockets consume the ticket', async () => {
-    const { app, installProbe } = await fixture(undefined, undefined, 2);
+    const { app, installProbe } = await fixture(undefined, undefined, 8);
     const ticket = await mintMember(app);
     const [a, b] = await Promise.all([connect(app), connect(app)]);
     const results = [a, b].map((socket) =>

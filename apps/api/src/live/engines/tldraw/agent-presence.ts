@@ -9,6 +9,7 @@ import {
 } from '@tldraw/tlschema';
 import { WebSocket } from 'ws';
 
+import { agentPeerHeaders } from '../agent-peer.js';
 import { boardSchema } from './snapshot.js';
 
 export interface BoardAgentCursor {
@@ -24,7 +25,7 @@ export async function connectHeadlessBoardPeer(
   displayName: string,
   status: string,
 ): Promise<BoardAgentCursor> {
-  const socket = new WebSocket(url, { origin });
+  const socket = new WebSocket(url, { origin, headers: agentPeerHeaders });
   const transport: TLPersistentClientSocket = {
     get connectionStatus() {
       return socket.readyState === WebSocket.OPEN ? 'online' : 'offline';

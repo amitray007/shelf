@@ -1,10 +1,13 @@
 import websocket from '@fastify/websocket';
 import type { LiveAccessPolicy, LiveTicketClaims, LiveTicketService } from '@shelf/core';
-import type { FastifyInstance } from 'fastify';
+import type { FastifyInstance, FastifyRequest } from 'fastify';
 import type { RawData, WebSocket } from 'ws';
 
 import type { LiveEngine, LiveFirstMessage } from './engines.js';
+import { isAgentPeer } from './engines/agent-peer.js';
 import { type LiveRevocations, matchesRevocation } from './revocations.js';
+import { watchStalledWrites } from './stalled-writes.js';
+import { liveVisitorBucket } from './visitor-limits.js';
 
 const FIRST_FRAME_LIMIT = 4 * 1024;
 const AUTH_TIMEOUT_MS = 5_000;
@@ -12,6 +15,8 @@ const RECHECK_TIMEOUT_MS = 4_000;
 const RECHECK_INTERVAL_MS = 60_000 - RECHECK_TIMEOUT_MS;
 const ROOM_LIMIT = 50;
 const RESERVED_OWNER_SEATS = 2;
+const VISITOR_SEAT_LIMIT = (ROOM_LIMIT - RESERVED_OWNER_SEATS) / 2;
+const PRE_AUTH_VISITOR_SHARE = 4;
 
 export interface LiveAdmissions {
   accepting: boolean;
@@ -36,29 +41,65 @@ interface Peer {
   disconnect(): void;
 }
 
+function changeCount(counts: Map<string, number>, key: string, by: 1 | -1): void {
+  const count = (counts.get(key) ?? 0) + by;
+  if (count === 0) counts.delete(key);
+  else counts.set(key, count);
+}
+
 export async function registerLiveGateway(
   app: FastifyInstance,
   options: GatewayOptions,
 ): Promise<void> {
   const peers = new Set<Peer>();
   let pending = 0;
-  const rooms = new Map<string, { total: number; guests: number }>();
+  const pendingByVisitor = new Map<string, number>();
+  const visitorPendingLimit = Math.ceil(options.preAuthConnectionLimit / PRE_AUTH_VISITOR_SHARE);
+  const rooms = new Map<string, { total: number; guests: number; visitors: Map<string, number> }>();
 
-  function takeSeat(claims: LiveTicketClaims): (() => void) | undefined {
+  function rejectsConnection(request: FastifyRequest): boolean {
+    if (options.admissions?.accepting === false) return true;
+    // Shelf opens its own agent connections, so a flood of visitors must not block them.
+    if (isAgentPeer(request.headers)) return false;
+    return (
+      pending >= options.preAuthConnectionLimit ||
+      (pendingByVisitor.get(liveVisitorBucket(request)) ?? 0) >= visitorPendingLimit
+    );
+  }
+
+  function holdPending(request: FastifyRequest): () => void {
+    if (isAgentPeer(request.headers)) return () => undefined;
+    const visitor = liveVisitorBucket(request);
+    pending += 1;
+    changeCount(pendingByVisitor, visitor, 1);
+    return () => {
+      pending -= 1;
+      changeCount(pendingByVisitor, visitor, -1);
+    };
+  }
+
+  function takeSeat(claims: LiveTicketClaims, address: string): (() => void) | undefined {
     const id = claims.artifactId;
     const owner =
       claims.authority.kind === 'human-session' ||
       (claims.authority.kind === 'access-credential' && claims.permission === 'edit');
-    const room = rooms.get(id) ?? { total: 0, guests: 0 };
-    if (room.total >= ROOM_LIMIT || (!owner && room.guests >= ROOM_LIMIT - RESERVED_OWNER_SEATS)) {
+    const room = rooms.get(id) ?? { total: 0, guests: 0, visitors: new Map<string, number>() };
+    const visitor = 'shareId' in claims.authority ? address : undefined;
+    if (
+      room.total >= ROOM_LIMIT ||
+      (!owner && room.guests >= ROOM_LIMIT - RESERVED_OWNER_SEATS) ||
+      (visitor !== undefined && (room.visitors.get(visitor) ?? 0) >= VISITOR_SEAT_LIMIT)
+    ) {
       return undefined;
     }
     room.total += 1;
     if (!owner) room.guests += 1;
+    if (visitor !== undefined) changeCount(room.visitors, visitor, 1);
     rooms.set(id, room);
     return () => {
       room.total -= 1;
       if (!owner) room.guests -= 1;
+      if (visitor !== undefined) changeCount(room.visitors, visitor, -1);
       if (room.total === 0) rooms.delete(id);
     };
   }
@@ -94,12 +135,14 @@ export async function registerLiveGateway(
     preClose,
   });
 
-  function attach(socket: WebSocket): void {
-    if (options.admissions?.accepting === false || pending >= options.preAuthConnectionLimit) {
+  function attach(socket: WebSocket, request: FastifyRequest): void {
+    if (rejectsConnection(request)) {
       socket.terminate();
       return;
     }
-    pending += 1;
+    const releasePending = holdPending(request);
+    const address = liveVisitorBucket(request);
+    const stopStallWatch = watchStalledWrites(request.raw.socket, disconnect);
 
     let preAuth = true;
     let firstReceived = false;
@@ -124,7 +167,7 @@ export async function registerLiveGateway(
     function finishPreAuth(): void {
       if (!preAuth) return;
       preAuth = false;
-      pending -= 1;
+      releasePending();
       clearTimeout(authTimer);
       socket.off('message', receiveFirst);
     }
@@ -132,6 +175,7 @@ export async function registerLiveGateway(
     function cleanup(): void {
       if (!peers.delete(peer)) return;
       abort.abort();
+      stopStallWatch();
       finishPreAuth();
       clearTimeout(expiryTimer);
       clearInterval(recheckTimer);
@@ -200,7 +244,7 @@ export async function registerLiveGateway(
         disconnect();
         return;
       }
-      releaseSeat = takeSeat(claims);
+      releaseSeat = takeSeat(claims, address);
       if (releaseSeat === undefined) {
         disconnect();
         return;
@@ -251,7 +295,7 @@ export async function registerLiveGateway(
         void reply.code(403).send();
         return;
       }
-      if (options.admissions?.accepting === false || pending >= options.preAuthConnectionLimit) {
+      if (rejectsConnection(request)) {
         void reply.code(503).send();
         return;
       }
