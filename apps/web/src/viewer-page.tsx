@@ -173,22 +173,25 @@ function submitViewerDownload(
   form.action = action;
   form.method = authority.accessType === 'protected' ? 'post' : 'get';
   form.hidden = true;
-  if (authority.accessType === 'protected') {
+  const addField = (name: string, value: string) => {
     const input = document.createElement('input');
     input.type = 'hidden';
-    input.name = 'token';
-    input.value = authority.token;
+    input.name = name;
+    input.value = value;
     form.append(input);
+  };
+  if (authority.accessType === 'protected') {
+    addField('token', authority.token);
     if (
       resolution.target.mode === 'pinned' ||
       shareRevisionAccess(resolution) === 'shared-history'
     ) {
-      const revisionInput = document.createElement('input');
-      revisionInput.type = 'hidden';
-      revisionInput.name = 'revisionId';
-      revisionInput.value = resolution.revision.revisionId;
-      form.append(revisionInput);
+      addField('revisionId', resolution.revision.revisionId);
     }
+  } else {
+    // A GET form replaces its action's query with its own fields.
+    for (const [name, value] of new URL(action, window.location.href).searchParams)
+      addField(name, value);
   }
   document.body.append(form);
   try {
