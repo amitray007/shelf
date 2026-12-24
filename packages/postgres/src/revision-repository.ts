@@ -33,7 +33,7 @@ import type {
   StoredRevision,
   StoredTrashedArtifact,
 } from '@shelf/core';
-import { initialArtifactNameFromFileName } from '@shelf/core';
+import { AuthorizationDeniedError, initialArtifactNameFromFileName } from '@shelf/core';
 import { sql, type Transaction } from 'kysely';
 
 import type { RevisionRow, ShelfPostgresDatabase, ShelfPostgresSchema } from './database.js';
@@ -535,6 +535,21 @@ async function findFolderIdempotency(
   };
 }
 
+/** Holds off workspace deletion until the caller commits. A missing row is not a deletion. */
+async function lockUndeletedWorkspace(
+  transaction: Transaction<ShelfPostgresSchema>,
+  scope: { installationId: string; workspaceId: string },
+): Promise<boolean> {
+  const workspace = await transaction
+    .selectFrom('shelf_workspaces')
+    .select('deleted_at')
+    .where('installation_id', '=', scope.installationId)
+    .where('workspace_id', '=', scope.workspaceId)
+    .forShare()
+    .executeTakeFirst();
+  return workspace === undefined || workspace.deleted_at === null;
+}
+
 async function commitNewPublish(
   transaction: Transaction<ShelfPostgresSchema>,
   input: CommitPublishInput,
@@ -565,6 +580,10 @@ async function commitNewPublish(
     return existing.fingerprint === input.fingerprint && existing.result !== undefined
       ? { status: 'replayed', result: existing.result }
       : { status: 'conflict' };
+  }
+
+  if (!(await lockUndeletedWorkspace(transaction, input.namespace))) {
+    throw new AuthorizationDeniedError();
   }
 
   await transaction
@@ -879,6 +898,10 @@ async function commitNewFolderPublish(
     return existing.fingerprint === input.fingerprint && existing.result !== undefined
       ? { status: 'replayed', result: existing.result }
       : { status: 'conflict' };
+  }
+
+  if (!(await lockUndeletedWorkspace(transaction, input.namespace))) {
+    throw new AuthorizationDeniedError();
   }
 
   await transaction
@@ -1575,14 +1598,7 @@ export class PostgresRevisionRepository
       if (artifact === undefined) {
         return { status: 'not-found' as const };
       }
-      const workspace = await transaction
-        .selectFrom('shelf_workspaces')
-        .select('deleted_at')
-        .where('installation_id', '=', request.namespace.installationId)
-        .where('workspace_id', '=', request.namespace.workspaceId)
-        .executeTakeFirst();
-      const deletedAt = workspace?.deleted_at;
-      if (deletedAt !== null && deletedAt !== undefined) {
+      if (!(await lockUndeletedWorkspace(transaction, request.namespace))) {
         return { status: 'not-found' as const };
       }
 
