@@ -309,6 +309,14 @@ function bindingSlots(
   return slots;
 }
 
+function sameBindings(previous: SheetModel['bindings'], next: SheetModel['bindings']) {
+  // Concurrent replicas can iterate the same map entries in different orders.
+  return (
+    previous.size === next.size &&
+    [...previous].every(([id, binding]) => JSON.stringify(binding) === JSON.stringify(next.get(id)))
+  );
+}
+
 export function validateSheetTransition(previous: Y.Doc, candidate: Y.Doc, rawUpdate: boolean) {
   const old = sheetModel(previous);
   const next = sheetModel(candidate);
@@ -334,7 +342,7 @@ export function validateSheetTransition(previous: Y.Doc, candidate: Y.Doc, rawUp
   for (const [id, marker] of next.inserted)
     if (marker !== true || (!axes.rows.has(id) && !axes.columns.has(id)))
       invalid('The sheet contains an invalid insertion marker.');
-  if (rawUpdate && JSON.stringify(old.bindings.toJSON()) !== JSON.stringify(next.bindings.toJSON()))
+  if (rawUpdate && !sameBindings(old.bindings, next.bindings))
     invalid('Use typed sheet operations to change a bound range.');
   const slots = bindingSlots(next, axes);
   assertSheetSlotBudget(

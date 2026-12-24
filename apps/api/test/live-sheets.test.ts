@@ -175,6 +175,55 @@ describe('sheet state', () => {
     }
   });
 
+  it('accepts a browser edit when replicas order the same bindings differently', () => {
+    const empty = new Y.Doc();
+    const previous = new Y.Doc();
+    const candidate = new Y.Doc();
+    try {
+      const model = initializeSheet(empty, 4, 1);
+      const column = model.columns.get(0);
+      const updates = [0, 1, 2].map((index) => {
+        const peer = new Y.Doc();
+        Y.applyUpdate(peer, Y.encodeStateAsUpdate(empty));
+        const row = model.rows.get(index);
+        sheetModel(peer).bindings.set(sheetCellId(row, column), {
+          slot: `slot-${index}`,
+          rows: [row],
+          columns: [column],
+          fields: ['value'],
+        });
+        const update = Y.encodeStateAsUpdate(peer);
+        peer.destroy();
+        return update;
+      });
+      for (const update of updates) Y.applyUpdate(previous, update);
+      for (const update of updates.toReversed()) Y.applyUpdate(candidate, update);
+      const next = sheetModel(candidate);
+      expect([...next.bindings.keys()]).not.toEqual([...sheetModel(previous).bindings.keys()]);
+      setSheetCells(
+        candidate,
+        next,
+        new Map([[sheetCellId(model.rows.get(3), column), { input: '7' }]]),
+      );
+      expect(() => validateSheetTransition(previous, candidate, true)).not.toThrow();
+
+      const id = sheetCellId(model.rows.get(0), column);
+      const binding = next.bindings.get(id);
+      next.bindings.set(id, { ...binding, slot: 'other' });
+      expect(() => validateSheetTransition(previous, candidate, true)).toThrow(
+        'Use typed sheet operations to change a bound range.',
+      );
+      next.bindings.delete(id);
+      expect(() => validateSheetTransition(previous, candidate, true)).toThrow(
+        'Use typed sheet operations to change a bound range.',
+      );
+    } finally {
+      empty.destroy();
+      previous.destroy();
+      candidate.destroy();
+    }
+  });
+
   it('merges concurrent cell edits and row insertions with independent IDs', () => {
     const left = new Y.Doc();
     const right = new Y.Doc();
