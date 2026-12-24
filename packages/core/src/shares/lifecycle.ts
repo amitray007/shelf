@@ -34,6 +34,7 @@ import type {
   ShareRepository,
   StoredShare,
   StoredShareRevision,
+  StoredShareRevisionNumber,
 } from './ports.js';
 
 const SHARE_ID_PATTERN = /^shr_[A-Za-z0-9_-]{22}$/u;
@@ -422,28 +423,31 @@ export function createShareLifecycleService(dependencies: {
   const clock = dependencies.clock ?? defaultClock;
   const generateShareId = dependencies.generateShareId ?? defaultShareId;
   const generatePublicCode = dependencies.generatePublicCode ?? defaultPublicCode;
-  const pinnedRevisionNumber = async (stored: StoredShare): Promise<number | undefined> => {
-    if (stored.target.mode !== 'pinned') return undefined;
-    let pinned: StoredShareRevision | undefined;
+  const pinnedRevisionNumbers = async (
+    scope: { installationId: string; workspaceId: string },
+    shares: readonly StoredShare[],
+  ): Promise<Map<string, number>> => {
+    const pins = shares.flatMap(({ shareId, artifactId, target }) =>
+      target.mode === 'pinned' ? [{ shareId, artifactId, revisionId: target.revisionId }] : [],
+    );
+    if (pins.length === 0) return new Map();
+    let revisions: StoredShareRevisionNumber[];
     try {
-      pinned = await dependencies.shares.findRevisionForShare(stored.target.revisionId);
+      revisions = await dependencies.shares.findManagedRevisionNumbers({
+        installationId: scope.installationId,
+        workspaceId: scope.workspaceId,
+        revisionIds: [...new Set(pins.map((pin) => pin.revisionId))],
+      });
     } catch (error) {
       throw boundaryFailure('SERVICE_UNAVAILABLE', 'Pinned share revision lookup failed.', error);
     }
-    if (
-      pinned === undefined ||
-      pinned.installationId !== stored.installationId ||
-      pinned.workspaceId !== stored.workspaceId ||
-      pinned.artifactId !== stored.artifactId ||
-      pinned.revision.revisionId !== stored.target.revisionId
-    ) {
-      throw boundaryFailure(
-        'SERVICE_UNAVAILABLE',
-        'Pinned share revision lookup failed.',
-        new Error('The pinned share revision is unavailable or crossed its stored scope.'),
-      );
-    }
-    return pinned.revision.revisionNumber;
+    const byRevisionId = new Map(revisions.map((revision) => [revision.revisionId, revision]));
+    return new Map(
+      pins.flatMap(({ shareId, artifactId, revisionId }) => {
+        const revision = byRevisionId.get(revisionId);
+        return revision?.artifactId === artifactId ? [[shareId, revision.revisionNumber]] : [];
+      }),
+    );
   };
 
   const createShare = async (request: {
@@ -887,13 +891,13 @@ export function createShareLifecycleService(dependencies: {
           new Error('Share repository crossed its requested scope.'),
         );
       }
+      const revisionNumbers = await pinnedRevisionNumbers(request, page.items);
+      const now = clock();
       return {
         apiVersion: 'v1',
         workspaceId: request.workspaceId,
-        items: await Promise.all(
-          page.items.map(async (item) =>
-            summary(item, dependencies.capabilityCodec, clock(), await pinnedRevisionNumber(item)),
-          ),
+        items: page.items.map((item) =>
+          summary(item, dependencies.capabilityCodec, now, revisionNumbers.get(item.shareId)),
         ),
         nextCursor: page.next === undefined ? null : encodeCursor(page.next),
       };
@@ -942,11 +946,12 @@ export function createShareLifecycleService(dependencies: {
         },
         request.signal,
       );
+      const revisionNumbers = await pinnedRevisionNumbers(request, [stored]);
       return summary(
         stored,
         dependencies.capabilityCodec,
         clock(),
-        await pinnedRevisionNumber(stored),
+        revisionNumbers.get(stored.shareId),
       );
     },
 
@@ -984,6 +989,8 @@ export function createShareLifecycleService(dependencies: {
         request.signal,
       );
       request.signal?.throwIfAborted();
+      // A lookup failure after the write would report a saved change as failed.
+      const revisionNumbers = await pinnedRevisionNumbers(request, [stored]);
       let outcome: RevokeShareOutcome;
       try {
         outcome = await dependencies.shares.revokeShare({
@@ -1001,7 +1008,7 @@ export function createShareLifecycleService(dependencies: {
         outcome.result,
         dependencies.capabilityCodec,
         clock(),
-        await pinnedRevisionNumber(outcome.result),
+        revisionNumbers.get(stored.shareId),
       );
     },
 
@@ -1036,6 +1043,8 @@ export function createShareLifecycleService(dependencies: {
         },
         request.signal,
       );
+      // A lookup failure after the write would report a saved change as failed.
+      const revisionNumbers = await pinnedRevisionNumbers(request, [stored]);
       let outcome: SetShareCommentPolicyOutcome;
       try {
         outcome = await dependencies.shares.setCommentPolicy({
@@ -1052,7 +1061,7 @@ export function createShareLifecycleService(dependencies: {
         outcome.result,
         dependencies.capabilityCodec,
         clock(),
-        await pinnedRevisionNumber(outcome.result),
+        revisionNumbers.get(stored.shareId),
       );
     },
   };

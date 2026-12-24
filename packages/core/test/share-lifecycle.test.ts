@@ -52,6 +52,9 @@ function repository(overrides: Partial<ShareRepository> = {}): ShareRepository {
     async findRevisionForShare() {
       return undefined;
     },
+    async findManagedRevisionNumbers() {
+      return [];
+    },
     async findCreateIdempotency() {
       return undefined;
     },
@@ -445,13 +448,8 @@ describe('share lifecycle service', () => {
         },
       },
       shares: repository({
-        async findRevisionForShare() {
-          return {
-            installationId: 'installation-main',
-            workspaceId: 'workspace-main',
-            artifactId: ids.artifact,
-            revision: artifact().latestRevision,
-          };
+        async findManagedRevisionNumbers() {
+          return [{ artifactId: ids.artifact, revisionId: ids.secondRevision, revisionNumber: 2 }];
         },
         async listShares() {
           return {
@@ -797,6 +795,32 @@ describe('share access policies', () => {
       sessionsRemaining: 5,
     });
     expect(commits).toHaveLength(3);
+  });
+
+  it('does not revoke a pinned share when its revision number cannot be read', async () => {
+    const revokeShare = vi.fn();
+    const pinned = storedShare({ target: { mode: 'pinned', revisionId: ids.secondRevision } });
+    const service = createShareLifecycleService({
+      authorizer: { async authorize() {} },
+      shares: repository({
+        findShare: async () => pinned,
+        findManagedRevisionNumbers: async () => {
+          throw new Error('database unavailable');
+        },
+        revokeShare,
+      }),
+      capabilityCodec,
+    });
+
+    await expect(
+      service.revokeShare({
+        installationId: 'installation-main',
+        workspaceId: 'workspace-main',
+        actorId: 'actor-publisher',
+        shareId: pinned.shareId,
+      }),
+    ).rejects.toMatchObject({ code: 'SERVICE_UNAVAILABLE' });
+    expect(revokeShare).not.toHaveBeenCalled();
   });
 
   it('retries Public selector collisions three times and then reports service failure', async () => {

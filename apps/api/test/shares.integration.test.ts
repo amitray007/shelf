@@ -7,6 +7,7 @@ import type { FastifyInstance } from 'fastify';
 import { afterEach, describe, expect, it } from 'vitest';
 
 import { type CreateShelfAppOptions, createShelfApp } from '../src/app.js';
+import { liveRevocationsFor } from '../src/live/revocations.js';
 import {
   createHmacShareCapabilityCodec,
   createHmacViewerSessionTokenCodec,
@@ -349,6 +350,47 @@ describe('share HTTP boundary', () => {
     expect(publicMiss.statusCode).toBe(404);
     expect(publicMiss.json()).toMatchObject({ error: { code: 'SHARE_NOT_FOUND' } });
     publicHeaders(publicMiss);
+  });
+
+  it('lists, resolves, and revokes a pinned link after its artifact is deleted', async () => {
+    const app = await fixture();
+    const revocations: unknown[] = [];
+    liveRevocationsFor(app).subscribe((event) => revocations.push(event));
+    const published = await publishFile(app, 'pinned', 'publish-pinned-delete');
+    const { artifactId, revisionId } = published.json();
+    const created = await createShare(app, artifactId, 'share-pinned-delete', {
+      mode: 'pinned',
+      revisionId,
+    });
+    const { shareId } = created.json();
+    const headers = { authorization: 'Bearer test' };
+    await app.inject({ method: 'DELETE', url: `/api/v1/artifacts/${artifactId}`, headers });
+
+    const listed = await app.inject({
+      url: '/api/v1/workspaces/workspace-main/shares',
+      headers,
+    });
+    expect(listed.statusCode, listed.body).toBe(200);
+    const summary = {
+      shareId,
+      status: 'revoked',
+      target: { mode: 'pinned', revisionId, revisionNumber: 1 },
+    };
+    expect(listed.json().items).toContainEqual(expect.objectContaining(summary));
+    const resolved = await app.inject({
+      url: `/api/v1/workspaces/workspace-main/shares/resolve?shareId=${shareId}`,
+      headers,
+    });
+    expect(resolved.json()).toMatchObject(summary);
+    const revoked = await app.inject({
+      method: 'DELETE',
+      url: `/api/v1/workspaces/workspace-main/shares/${shareId}`,
+      headers,
+    });
+    expect(revoked.statusCode, revoked.body).toBe(200);
+    expect(revocations).toContainEqual({ kind: 'share', id: shareId });
+    const secret = new URL(created.json().url, 'https://shelf.test').hash.slice(1);
+    expect((await establishSession(app, shareId, secret)).statusCode).toBe(404);
   });
 
   it('linearizes concurrent share creation retries into one canonical capability', async () => {

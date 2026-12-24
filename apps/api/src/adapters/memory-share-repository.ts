@@ -19,7 +19,8 @@ import { ArtifactNotFoundError } from '@shelf/core';
 
 type ShareRevisionSource = RevisionRepository &
   ArtifactCatalogRepository &
-  FolderRevisionRepository;
+  FolderRevisionRepository &
+  Partial<Pick<ShareRepository, 'findManagedRevisionNumbers'>>;
 
 function namespaceKey(namespace: ShareCreateIdempotencyNamespace): string {
   return [
@@ -104,6 +105,29 @@ export class MemoryShareRepository implements ShareRepository {
       artifactId: stored.artifactId,
       revision: structuredClone(descriptor),
     };
+  }
+
+  async findManagedRevisionNumbers(
+    request: Parameters<ShareRepository['findManagedRevisionNumbers']>[0],
+  ) {
+    if (this.#source.findManagedRevisionNumbers !== undefined) {
+      return this.#source.findManagedRevisionNumbers(request);
+    }
+    const revisions = await Promise.all(
+      request.revisionIds.map((revisionId) => this.findRevisionForShare(revisionId)),
+    );
+    return revisions.flatMap((stored) =>
+      stored?.installationId === request.installationId &&
+      stored.workspaceId === request.workspaceId
+        ? [
+            {
+              artifactId: stored.artifactId,
+              revisionId: stored.revision.revisionId,
+              revisionNumber: stored.revision.revisionNumber,
+            },
+          ]
+        : [],
+    );
   }
 
   async findCreateIdempotency(
