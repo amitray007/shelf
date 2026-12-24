@@ -323,6 +323,8 @@ export interface ArtifactCommentOwnPostMutationOptions {
 
 const redirectStatuses = new Set([301, 302, 303, 307, 308]);
 const MAX_RESPONSE_BYTES = 1024 * 1024;
+// One thread can hold 100 posts of 20,000 characters, about 12 MiB when JSON escapes each one.
+const REVIEW_RESPONSE_BYTES = 32 * 1024 * 1024;
 
 function isLoopback(hostname: string): boolean {
   const normalized = hostname.toLowerCase();
@@ -363,14 +365,23 @@ function invalidReply(response: Response, message: string): CliFailure {
     : failure('INTERNAL_ERROR', message);
 }
 
-async function responseJson(response: Response, maxBytes = MAX_RESPONSE_BYTES): Promise<unknown> {
+async function responseJson(
+  response: Response,
+  maxBytes = MAX_RESPONSE_BYTES,
+  paged = false,
+): Promise<unknown> {
+  const tooLarge = () =>
+    invalidReply(
+      response,
+      `The Shelf response exceeds ${maxBytes / (1024 * 1024)} MiB.${paged ? ' Use a lower --limit.' : ''}`,
+    );
   try {
     const declaredLength = response.headers.get('content-length');
     if (declaredLength !== null) {
       const parsedLength = Number(declaredLength);
       if (Number.isSafeInteger(parsedLength) && parsedLength > maxBytes) {
         await response.body?.cancel().catch(() => undefined);
-        throw new Error('Response exceeds the supported size.');
+        throw tooLarge();
       }
     }
     if (response.body === null) throw new Error('Response body is missing.');
@@ -389,7 +400,7 @@ async function responseJson(response: Response, maxBytes = MAX_RESPONSE_BYTES): 
         totalBytes += item.value.byteLength;
         if (totalBytes > maxBytes) {
           await reader.cancel().catch(() => undefined);
-          throw new Error('Response exceeds the supported size.');
+          throw tooLarge();
         }
         text += decoder.decode(item.value, { stream: true });
       }
@@ -417,6 +428,8 @@ async function requestApiJson<T>(
     body?: string;
     expectedStatus?: number;
     maxResponseBytes?: number;
+    /** The command has a --limit flag that makes the response smaller. */
+    paged?: boolean;
     idempotencyKey?: string;
     redactShareCapabilities?: boolean;
   },
@@ -457,7 +470,11 @@ async function requestApiJson<T>(
       continue;
     }
     const succeeded = response.status === (options.expectedStatus ?? 200);
-    const payload = await responseJson(response, succeeded ? options.maxResponseBytes : undefined);
+    const payload = await responseJson(
+      response,
+      succeeded ? options.maxResponseBytes : undefined,
+      succeeded && options.paged,
+    );
     if (succeeded) {
       if (!validate(payload)) throw failure('INTERNAL_ERROR', 'Shelf returned an invalid result.');
       return payload;
@@ -779,7 +796,12 @@ export async function listArtifactRevisions(
   url.searchParams.set('includeLiveGroups', 'true');
   const page = await requestApiJson(
     url,
-    { token: options.token, allowInsecureLoopback },
+    {
+      token: options.token,
+      allowInsecureLoopback,
+      maxResponseBytes: REVIEW_RESPONSE_BYTES,
+      paged: true,
+    },
     dependencies,
     isArtifactRevisionPage,
   );
@@ -1181,7 +1203,12 @@ export async function listArtifactComments(
   if (options.limit !== undefined) url.searchParams.set('limit', String(options.limit));
   return requestApiJson(
     url,
-    { token: options.token, allowInsecureLoopback },
+    {
+      token: options.token,
+      allowInsecureLoopback,
+      maxResponseBytes: REVIEW_RESPONSE_BYTES,
+      paged: true,
+    },
     dependencies,
     isCommentPage,
   );
@@ -1309,6 +1336,7 @@ export async function summarizeArtifactComments(
       allowInsecureLoopback,
       method: 'POST',
       body: JSON.stringify({ artifactIds: [...options.artifactIds] }),
+      maxResponseBytes: REVIEW_RESPONSE_BYTES,
     },
     dependencies,
     isCommentSummaryPage,
@@ -1334,6 +1362,7 @@ export async function setArtifactCommentStatus(
       allowInsecureLoopback,
       method: 'PATCH',
       body: JSON.stringify({ status: options.status }),
+      maxResponseBytes: REVIEW_RESPONSE_BYTES,
     },
     dependencies,
     isCommentThread,

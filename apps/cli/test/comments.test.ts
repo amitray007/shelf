@@ -384,6 +384,39 @@ describe('shelf comments', () => {
     },
   );
 
+  it('reads and resolves a full thread of maximum-length posts', async () => {
+    const post = { ...thread.posts[0], body: 'é'.repeat(20_000) };
+    const full = { ...thread, posts: Array.from({ length: 100 }, () => post) };
+    const context = ['--url', 'https://shelf.example', '--workspace', 'workspace-main'];
+    const target = [...context, '--artifact', ids.artifact];
+    const list = runtime(vi.fn(async () => Response.json({ items: [full], nextCursor: null })));
+    expect(await runCli(['node', 'shelf', 'comments', 'list', ...target], list.value)).toBe(0);
+    const resolve = runtime(vi.fn(async () => Response.json(full)));
+    expect(
+      await runCli(
+        ['node', 'shelf', 'comments', 'resolve', ...target, '--thread', ids.thread],
+        resolve.value,
+      ),
+    ).toBe(0);
+    expect(JSON.parse(resolve.stdout.value()).posts).toHaveLength(100);
+  });
+
+  it('asks for a lower limit when a comment page is too large', async () => {
+    const size = String(32 * 1024 * 1024 + 1);
+    const fetch = vi.fn(async () => new Response('{}', { headers: { 'content-length': size } }));
+    const output = runtime(fetch);
+    const context = ['--url', 'https://shelf.example', '--workspace', 'workspace-main'];
+    expect(
+      await runCli(
+        ['node', 'shelf', 'comments', 'list', ...context, '--artifact', ids.artifact],
+        output.value,
+      ),
+    ).toBe(1);
+    expect(JSON.parse(output.stderr.value()).error.message).toBe(
+      'The Shelf response exceeds 32 MiB. Use a lower --limit.',
+    );
+  });
+
   it('summarizes comment activity for a batch of artifacts', async () => {
     const summaries = {
       items: [
