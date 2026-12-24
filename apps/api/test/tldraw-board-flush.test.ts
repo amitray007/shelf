@@ -52,6 +52,7 @@ function setup(state: Uint8Array) {
     const handlers = new Map<string, (data: Buffer, binary: boolean) => void>();
     const socket = {
       OPEN: 1,
+      CLOSING: 2,
       readyState: 1,
       send: vi.fn(),
       close: vi.fn(),
@@ -208,6 +209,10 @@ it('saves an edit near the board limit and rejects a larger one for good', async
 
     sendText(`{"value":"${'x'.repeat(12 * 1024 * 1024)}"}`);
     expect(socket.close).toHaveBeenCalledWith(4099, 'LIVE_STATE_TOO_LARGE');
+
+    socket.readyState = socket.CLOSING;
+    sendText('the rest of the rejected edit');
+    expect(socket.terminate).not.toHaveBeenCalled();
   } finally {
     fixture.room.close();
   }

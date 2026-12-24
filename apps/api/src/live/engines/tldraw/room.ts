@@ -180,6 +180,8 @@ export class BoardRoom {
       }
     };
     const handleFrame = (data: LiveFirstMessage['data'], binary: boolean) => {
+      // Terminating now could drop the close code. The socket ends a close that gets no answer.
+      if (socket.readyState === socket.CLOSING) return;
       if (binary || signal.aborted || this.#closed || socket.readyState !== socket.OPEN) {
         socket.terminate();
         return;
