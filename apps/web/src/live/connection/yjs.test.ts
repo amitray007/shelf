@@ -285,9 +285,12 @@ describe('connectLiveYjs', () => {
     const discarded = {
       lostEdits: false,
       editNotice: expect.stringContaining('were not saved'),
-      save: { editedThrough: null, persistedThrough: null },
+      save: expect.objectContaining({ editedThrough: null }),
     };
     expect(onState).toHaveBeenLastCalledWith(expect.objectContaining(discarded));
+    // The acknowledged reply to a sync holds no new edit.
+    sockets[2]?.send(frame(MessageType.Sync, 1, [1, 2]));
+    providers[1]?.emit('stateless', 'saved: 9');
     providers[1]?.emit('awarenessUpdate');
     await vi.advanceTimersByTimeAsync(60_000);
     expect(onState).toHaveBeenLastCalledWith(expect.objectContaining(discarded));

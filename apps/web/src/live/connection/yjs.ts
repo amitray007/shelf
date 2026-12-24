@@ -343,10 +343,12 @@ export function connectLiveYjs(options: YjsConnectionOptions): () => void {
     const deadline = setTimeout(() => end('network'), 10_000);
     const authenticationFailed = () => end('network');
     function saved({ payload }: { payload: string }) {
+      const wasEditing = saveProgress().editedThrough !== null;
       if (ended || !tracker.saved(payload)) return;
       clearTimeout(saveDeadline);
       saveDeadline = undefined;
-      editNotice = undefined;
+      // The reply to a sync also arrives here, and it confirms no new work.
+      if (wasEditing) editNotice = undefined;
       if (saveProgress().editedThrough === null) lostEdits = false;
       publish();
     }
