@@ -178,6 +178,8 @@ describe('decodeOutgoingFrame', () => {
     expect(decodeOutgoingFrame(frame(MessageType.Sync, 1, [1, 2]))).toBe('handshake');
     expect(decodeOutgoingFrame(frame(MessageType.Sync, 0))).toBe('other');
     expect(decodeOutgoingFrame(frame(MessageType.Awareness))).toBe('awareness');
+    // A keepalive reply has no document address.
+    expect(decodeOutgoingFrame(Uint8Array.of(MessageType.Pong))).toBe('other');
     expect(decodeOutgoingFrame(Uint8Array.of(255))).toBe('invalid');
   });
 });
