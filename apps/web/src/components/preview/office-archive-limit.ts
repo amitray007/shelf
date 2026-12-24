@@ -3,8 +3,8 @@
  * tab. This measures what the central directory, which both parsers follow, really expands to.
  */
 export const OFFICE_ARCHIVE_LIMITS = {
-  /** XML parts cost parsing time. docx-preview also builds a DOM, so 8 MiB takes it seconds. */
-  docxXmlBytes: 8 * 1024 * 1024,
+  /** XML parts cost parsing time. docx-preview also builds a DOM, so 16 MiB takes it seconds. */
+  docxXmlBytes: 16 * 1024 * 1024,
   workbookXmlBytes: 32 * 1024 * 1024,
   /** Images, fonts, and other parts are only copied. */
   otherBytes: 256 * 1024 * 1024,

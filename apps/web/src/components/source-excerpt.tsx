@@ -48,6 +48,7 @@ export function SourceExcerptNotice({
   return (
     <Banner
       action={download}
+      className="source-excerpt-notice"
       description="This file is too large to show in full. Download it to see the rest."
       size="sm"
       title={`Showing the first ${shown}`}
