@@ -188,15 +188,7 @@ async function findSlotPush(
 export function liveSlots(database: ShelfPostgresDatabase, leaseReads = false): LiveSlotRepository {
   return {
     declareSlot(input) {
-      const {
-        artifactId,
-        slotName,
-        schema,
-        mode,
-        rowCap = 10_000,
-        retainVersions = 50,
-        staleAfter,
-      } = input;
+      const { artifactId, slotName, schema, mode, rowCap, retainVersions, staleAfter } = input;
       return inTransaction(database, async (transaction) => {
         await lockLive(transaction, artifactId);
         const {
@@ -215,10 +207,11 @@ export function liveSlots(database: ShelfPostgresDatabase, leaseReads = false): 
         const result = await sql<LiveSlot>`
           insert into shelf_live_slots
             (artifact_id, slot_name, schema, mode, row_cap, retain_versions, stale_after_seconds)
-          values (${artifactId}, ${slotName}, ${JSON.stringify(schema)}::jsonb, ${mode}, ${rowCap}, ${retainVersions}, ${staleAfter ?? null})
+          values (${artifactId}, ${slotName}, ${JSON.stringify(schema)}::jsonb, ${mode}, ${rowCap ?? 10_000}, ${retainVersions ?? 50}, ${staleAfter ?? null})
           on conflict (artifact_id, slot_name) do update
-          set schema = excluded.schema, mode = excluded.mode, row_cap = excluded.row_cap,
-            retain_versions = excluded.retain_versions
+          set schema = excluded.schema, mode = excluded.mode
+            ${rowCap === undefined ? sql`` : sql`, row_cap = excluded.row_cap`}
+            ${retainVersions === undefined ? sql`` : sql`, retain_versions = excluded.retain_versions`}
             ${staleAfter === undefined ? sql`` : sql`, stale_after_seconds = excluded.stale_after_seconds`}
           returning ${slotColumns}
         `.execute(transaction);

@@ -279,6 +279,29 @@ suite('live artifact HTTP routes with PostgreSQL', () => {
     }
   });
 
+  it('keeps the slot limits that a new declaration omits', async () => {
+    const artifactId = await create();
+    const url = `${createPath}/${artifactId}/slots/limits`;
+    const set = async (limits: { rowCap?: number; retainVersions?: number }) => {
+      const { schema, mode } = declaration;
+      const response = await app.inject({
+        method: 'PUT',
+        url,
+        headers: headers('editor'),
+        payload: { schema, mode, ...limits },
+      });
+      expect(response.statusCode).toBe(200);
+      return response.json<{ slot: Record<string, unknown> }>().slot;
+    };
+    expect(await set({})).toMatchObject({ rowCap: 10_000, retainVersions: 50 });
+    expect(await set({ rowCap: 20, retainVersions: 500 })).toMatchObject({
+      rowCap: 20,
+      retainVersions: 500,
+    });
+    expect(await set({})).toMatchObject({ rowCap: 20, retainVersions: 500 });
+    expect(await set({ rowCap: 30 })).toMatchObject({ rowCap: 30, retainVersions: 500 });
+  });
+
   it('serves the committed timestamp and revalidates freshness as time and data change', async () => {
     const artifactId = await create({
       slots: [{ slotName: 'revenue', ...declaration, staleAfter: 60 }],
