@@ -20,6 +20,7 @@ import {
   type ResolvedStoredShare,
   ShareNotFoundError,
   type StoredShare,
+  shareAcceptsComments,
   shareLifecycleStatus,
 } from '@shelf/core';
 import type { FastifyInstance, FastifyRequest } from 'fastify';
@@ -322,7 +323,7 @@ async function protectedShare(
   const share = resolved.share;
   if (
     share.accessType !== 'protected' ||
-    shareLifecycleStatus(share, dependencies.shareClock?.() ?? new Date()) !== 'active'
+    !shareAcceptsComments(share, dependencies.shareClock?.() ?? new Date())
   )
     throw new CommentNotFoundError();
   return { resolved, sessionId: claims.sessionId };

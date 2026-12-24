@@ -199,6 +199,79 @@ describe('comment HTTP boundary', () => {
     },
   );
 
+  it('keeps comments open for admitted sessions after the session limit is used', async () => {
+    const app = await fixture();
+    const { artifactId, revisionId } = (await publish(app)).json();
+    const authorization = 'Bearer test';
+    const shared = await app.inject({
+      method: 'POST',
+      url: `/api/v1/workspaces/workspace-main/artifacts/${artifactId}/shares`,
+      headers: { authorization, 'idempotency-key': 'limited-share' },
+      payload: {
+        accessType: 'protected',
+        target: latestTarget(),
+        commentPolicy: 'shared',
+        maxSessions: 1,
+      },
+    });
+    expect(shared.statusCode, shared.body).toBe(201);
+    const { shareId, url } = shared.json();
+    const publicUrl = `/api/v1/public/shares/${shareId}`;
+    const establish = (sessionId: string) =>
+      app.inject({
+        method: 'POST',
+        url: `${publicUrl}/sessions`,
+        payload: { sessionId, secret: url.split('#')[1] },
+      });
+    const session = await establish('11111111-1111-4111-8111-111111111111');
+    expect(session.statusCode, session.body).toBe(200);
+    expect((await establish('22222222-2222-4222-8222-222222222222')).statusCode).toBe(404);
+
+    const { token } = session.json();
+    const anchor = { kind: 'file', revisionId };
+    const thread = { token, visitorToken, displayName: 'Ada', revisionId, anchor, body: 'Review' };
+    const created = await app.inject({
+      method: 'POST',
+      url: `${publicUrl}/comments/threads`,
+      payload: thread,
+    });
+    expect(created.statusCode, created.body).toBe(201);
+    const { threadId } = created.json();
+    const history = await app.inject({
+      method: 'POST',
+      url: `${publicUrl}/comments/query`,
+      payload: { token, visitorToken },
+    });
+    expect(history.statusCode, history.body).toBe(200);
+    expect(history.json().items).toHaveLength(1);
+
+    const memberUrl = `/api/v1/workspaces/workspace-main/artifacts/${artifactId}/comments/threads`;
+    for (const request of [
+      { url: memberUrl, payload: { shareId, anchor, body: 'Owner note' } },
+      { url: `${memberUrl}/${threadId}/replies`, payload: { body: 'Owner reply' } },
+    ]) {
+      const response = await app.inject({
+        method: 'POST',
+        headers: { authorization },
+        ...request,
+      });
+      expect(response.statusCode, response.body).toBe(201);
+    }
+
+    const revoked = await app.inject({
+      method: 'DELETE',
+      url: `/api/v1/workspaces/workspace-main/shares/${shareId}`,
+      headers: { authorization },
+    });
+    expect(revoked.statusCode, revoked.body).toBeLessThan(300);
+    const refused = await app.inject({
+      method: 'POST',
+      url: `${publicUrl}/comments/threads`,
+      payload: thread,
+    });
+    expect(refused.statusCode, refused.body).toBe(404);
+  });
+
   it('allows credentials to reach actor-owned edit and delete without a human-only gate', async () => {
     const app = await fixture('access-credential');
     const artifactId = `art_${'a'.repeat(22)}`;

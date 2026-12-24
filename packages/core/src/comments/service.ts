@@ -379,24 +379,29 @@ async function loadShareOptional(
   }
 }
 
+/** A used-up session limit only refuses new sessions; admitted readers keep the discussion. */
+export function shareAcceptsComments(share: StoredShare, now: Date): boolean {
+  const status = shareLifecycleStatus(share, now);
+  return status === 'active' || status === 'session-limit-reached';
+}
+
 async function ensureWriteShare(
   dependencies: { shares: ShareRepository },
   shareId: string,
   now: Date,
 ): Promise<StoredShare> {
-  const share = await loadShare(dependencies, shareId);
-  if (shareLifecycleStatus(share, now) !== 'active') throw new CommentNotFoundError();
+  const share = await ensureOpenShare(dependencies, shareId, now);
   if ((share.commentPolicy ?? 'off') === 'off') throw new CommentWriteDisabledError();
   return share;
 }
 
-async function ensureActiveShare(
+async function ensureOpenShare(
   dependencies: { shares: ShareRepository },
   shareId: string,
   now: Date,
 ): Promise<StoredShare> {
   const share = await loadShare(dependencies, shareId);
-  if (shareLifecycleStatus(share, now) !== 'active') throw new CommentNotFoundError();
+  if (!shareAcceptsComments(share, now)) throw new CommentNotFoundError();
   return share;
 }
 
@@ -527,7 +532,7 @@ export function createCommentService(dependencies: {
           { field: 'threadId', reason: 'resolved threads must be reopened before replying' },
         ]);
       }
-      const share = await ensureActiveShare(dependencies, thread.shareId, clock());
+      const share = await ensureOpenShare(dependencies, thread.shareId, clock());
       if (
         share.installationId !== request.installationId ||
         share.workspaceId !== request.workspaceId ||
@@ -571,7 +576,7 @@ export function createCommentService(dependencies: {
       if (
         share.installationId !== request.installationId ||
         share.workspaceId !== request.workspaceId ||
-        shareLifecycleStatus(share, clock()) !== 'active'
+        !shareAcceptsComments(share, clock())
       ) {
         throw new CommentNotFoundError();
       }
@@ -757,7 +762,7 @@ export function createCommentService(dependencies: {
       const share =
         request.authority.kind === 'visitor'
           ? await ensureWriteShare(dependencies, thread.shareId, clock())
-          : await ensureActiveShare(dependencies, thread.shareId, clock());
+          : await ensureOpenShare(dependencies, thread.shareId, clock());
       if (
         share.installationId !== request.installationId ||
         share.workspaceId !== request.workspaceId
