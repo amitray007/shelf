@@ -8,13 +8,14 @@ import {
   type ShareRepository,
   type StoredCommentPost,
   type StoredCommentThread,
+  type StoredShare,
 } from '../src/index.js';
 
 const shareId = 'shr_AAAAAAAAAAAAAAAAAAAAAA';
 const artifactId = 'art_BBBBBBBBBBBBBBBBBBBBBB';
 const revisionId = 'rev_CCCCCCCCCCCCCCCCCCCCCC';
 
-function share(commentPolicy: 'off' | 'private' | 'shared') {
+function share(commentPolicy: 'off' | 'private' | 'shared'): StoredShare {
   return {
     apiVersion: 'v1' as const,
     installationId: 'installation-main',
@@ -216,6 +217,9 @@ function harness(policy: 'off' | 'private' | 'shared') {
     setPolicy: (value: 'off' | 'private' | 'shared') => {
       currentShare = share(value);
     },
+    updateShare: (changes: Partial<StoredShare>) => {
+      currentShare = { ...currentShare, ...changes };
+    },
     visitorUpserts: () => visitorUpserts,
   };
 }
@@ -355,7 +359,7 @@ describe('comment service', () => {
       authority: { kind: 'moderator', actorId: 'actor-moderator' },
     });
     expect(moderatorThreads.items[0]?.permissions).toEqual({
-      canReply: false,
+      canReply: true,
       canResolve: true,
       canReopen: false,
     });
@@ -611,6 +615,77 @@ describe('comment service', () => {
         body: 'reopened reply',
       }),
     ).resolves.toMatchObject({ author: { participantId: expect.stringMatching(/^pt_/u) } });
+  });
+
+  it.each([
+    ['revoked', { revokedAt: '2026-08-19T10:30:00.000Z', revokedByActorId: 'actor-moderator' }],
+    ['expired', { expiresAt: '2026-08-19T10:30:00.000Z' }],
+  ])('lets moderators, but not visitors, close discussions on a %s link', async (_, closed) => {
+    const h = harness('shared');
+    const visitor = {
+      kind: 'visitor' as const,
+      visitorKey: 'visitor_digest_a_123456',
+      displayName: 'A',
+    };
+    const moderator = { kind: 'moderator' as const, actorId: 'actor-moderator' };
+    const scope = { installationId: 'installation-main', workspaceId: 'workspace-main' };
+    const { threadId } = await h.service.createThread({
+      ...scope,
+      shareId,
+      revisionId,
+      anchor,
+      authority: visitor,
+      body: 'note',
+    });
+    h.updateShare(closed);
+
+    const listed = await h.service.listArtifactThreads({
+      ...scope,
+      artifactId,
+      authority: moderator,
+    });
+    expect(listed.items[0]?.permissions).toEqual({
+      canReply: false,
+      canResolve: true,
+      canReopen: false,
+    });
+    await expect(
+      h.service.createReply({ ...scope, threadId, authority: moderator, body: 'late' }),
+    ).rejects.toMatchObject({ code: 'SHARE_NOT_FOUND' });
+    await expect(
+      h.service.resolveThread({ ...scope, threadId, shareId, authority: visitor }),
+    ).rejects.toMatchObject({ code: 'SHARE_NOT_FOUND' });
+    await expect(
+      h.service.resolveThread({ ...scope, threadId, authority: moderator }),
+    ).resolves.toMatchObject({
+      resolvedAt: '2026-08-19T11:00:00.000Z',
+      permissions: { canReply: false, canResolve: false, canReopen: true },
+    });
+    await expect(
+      h.service.resolveThread({ ...scope, threadId, authority: moderator, reopen: true }),
+    ).resolves.toMatchObject({ resolvedAt: null, permissions: { canReply: false } });
+  });
+
+  it('reports canReply for moderators while comments are off, until the thread is full', async () => {
+    const h = harness('shared');
+    const moderator = { kind: 'moderator' as const, actorId: 'actor-moderator' };
+    const scope = { installationId: 'installation-main', workspaceId: 'workspace-main' };
+    const { threadId } = await h.service.createThread({
+      ...scope,
+      shareId,
+      revisionId,
+      anchor,
+      authority: moderator,
+      body: 'note',
+    });
+    h.setPolicy('off');
+    const canReply = async () =>
+      (await h.service.listArtifactThreads({ ...scope, artifactId, authority: moderator })).items[0]
+        ?.permissions.canReply;
+    for (let count = 1; count < 100; count += 1) {
+      await h.service.createReply({ ...scope, threadId, authority: moderator, body: 'reply' });
+      expect(await canReply()).toBe(count < 99);
+    }
   });
 
   it('retains an existing visitor identity when mutation displayName is omitted', async () => {

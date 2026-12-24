@@ -16,6 +16,7 @@ import {
   commentParticipantId,
   encodeCommentThreadCursor,
   SHARE_COMMENT_POST_LIMIT,
+  THREAD_COMMENT_POST_LIMIT,
 } from '@shelf/core';
 
 function copy<T>(value: T): T {
@@ -131,7 +132,7 @@ export class MemoryCommentRepository implements CommentRepository {
       // oxlint-disable-next-line unicorn/no-useless-promise-resolve-reject -- The async method adopts this rejected promise, which defers rejection compared with throwing directly.
       return Promise.reject(new Error('Comment thread not found.'));
     }
-    if (thread.posts.length >= 100) throw new CommentThreadPostLimitError();
+    if (thread.posts.length >= THREAD_COMMENT_POST_LIMIT) throw new CommentThreadPostLimitError();
     const key = this.#shareKey(thread);
     this.#checkShareLimit(key);
     this.#preparePostVisitor(input.installationId, input.post);

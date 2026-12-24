@@ -29,6 +29,8 @@ import type {
 } from './ports.js';
 import { CommentResolvedThreadEditError } from './ports.js';
 
+export const THREAD_COMMENT_POST_LIMIT = 100;
+
 export class CommentThreadPostLimitError extends ShelfCoreError {
   constructor() {
     super('INVALID_REQUEST', 'A comment thread cannot contain more than 100 posts.', {
@@ -309,9 +311,17 @@ function postForAuthority(
 function outputThread(
   thread: StoredCommentThread,
   authority: CommentAuthority,
+  share: StoredShare | undefined,
+  now: Date,
   currentRevisionId?: string,
-  currentPolicy: CommentPolicy = 'off',
 ): CommentThread {
+  const currentPolicy = share?.commentPolicy ?? 'off';
+  const canReply =
+    share !== undefined &&
+    shareAcceptsComments(share, now) &&
+    thread.resolvedAt === null &&
+    thread.posts.length < THREAD_COMMENT_POST_LIMIT &&
+    (authority.kind === 'moderator' || (currentPolicy !== 'off' && visibleTo(thread, authority)));
   const canResolve =
     thread.resolvedAt === null &&
     (authority.kind === 'moderator' ||
@@ -335,8 +345,7 @@ function outputThread(
     createdAt: thread.createdAt,
     updatedAt: thread.updatedAt,
     permissions: {
-      canReply:
-        thread.resolvedAt === null && currentPolicy !== 'off' && visibleTo(thread, authority),
+      canReply,
       canResolve,
       canReopen,
     },
@@ -498,7 +507,7 @@ export function createCommentService(dependencies: {
         if (error instanceof CommentThreadPostLimitError) throw error;
         throw boundaryFailure('SERVICE_UNAVAILABLE', 'Comment thread persistence failed.', error);
       }
-      return outputThread(created, request.authority, undefined, share.commentPolicy ?? 'off');
+      return outputThread(created, request.authority, share, new Date(now));
     },
 
     async createReply(request: {
@@ -573,10 +582,11 @@ export function createCommentService(dependencies: {
       limit?: number;
     }): Promise<{ items: CommentThread[]; nextCursor: string | null }> {
       const share = await loadShare(dependencies, request.shareId);
+      const now = clock();
       if (
         share.installationId !== request.installationId ||
         share.workspaceId !== request.workspaceId ||
-        !shareAcceptsComments(share, clock())
+        !shareAcceptsComments(share, now)
       ) {
         throw new CommentNotFoundError();
       }
@@ -615,12 +625,7 @@ export function createCommentService(dependencies: {
         items: page.items
           .filter((thread) => visibleTo(thread, request.authority))
           .map((thread) =>
-            outputThread(
-              thread,
-              request.authority,
-              request.currentRevisionId,
-              share.commentPolicy ?? 'off',
-            ),
+            outputThread(thread, request.authority, share, now, request.currentRevisionId),
           ),
         nextCursor: page.nextCursor,
       };
@@ -717,16 +722,16 @@ export function createCommentService(dependencies: {
           new Error('Share repository crossed the requested tenant scope.'),
         );
       }
-      const policyByShareId = new Map(
-        shares.map(([shareId, share]) => [shareId, share?.commentPolicy ?? ('off' as const)]),
-      );
+      const shareById = new Map(shares);
+      const now = clock();
       return {
         items: page.items.map((thread) =>
           outputThread(
             thread,
             request.authority,
+            shareById.get(thread.shareId),
+            now,
             request.currentRevisionId,
-            policyByShareId.get(thread.shareId) ?? 'off',
           ),
         ),
         nextCursor: page.nextCursor,
@@ -762,7 +767,7 @@ export function createCommentService(dependencies: {
       const share =
         request.authority.kind === 'visitor'
           ? await ensureWriteShare(dependencies, thread.shareId, clock())
-          : await ensureOpenShare(dependencies, thread.shareId, clock());
+          : await loadShare(dependencies, thread.shareId);
       if (
         share.installationId !== request.installationId ||
         share.workspaceId !== request.workspaceId
@@ -799,7 +804,7 @@ export function createCommentService(dependencies: {
         throw boundaryFailure('SERVICE_UNAVAILABLE', 'Comment thread update failed.', error);
       }
       if (resolved === undefined) throw new CommentNotFoundError();
-      return outputThread(resolved, request.authority, undefined, share?.commentPolicy ?? 'off');
+      return outputThread(resolved, request.authority, share, new Date(now));
     },
 
     async editPost(request: {

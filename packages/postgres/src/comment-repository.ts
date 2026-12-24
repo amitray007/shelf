@@ -15,6 +15,7 @@ import {
   commentParticipantId,
   encodeCommentThreadCursor,
   SHARE_COMMENT_POST_LIMIT,
+  THREAD_COMMENT_POST_LIMIT,
 } from '@shelf/core';
 import { type Kysely, sql, type Transaction } from 'kysely';
 
@@ -359,7 +360,8 @@ export class PostgresCommentRepository implements CommentRepository {
         .where('workspace_id', '=', input.workspaceId)
         .where('thread_id', '=', input.threadId)
         .executeTakeFirstOrThrow();
-      if (Number(postCount.count) >= 100) throw new CommentThreadPostLimitError();
+      if (Number(postCount.count) >= THREAD_COMMENT_POST_LIMIT)
+        throw new CommentThreadPostLimitError();
       await reserveSharePost(transaction, { ...input, shareId: thread.share_id });
       await preparePostVisitor(transaction, input);
       const inserted = await transaction
