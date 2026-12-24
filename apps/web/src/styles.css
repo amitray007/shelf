@@ -1907,6 +1907,10 @@ a {
   box-shadow: 0 6px 20px rgb(0 0 0 / 12%);
 }
 
+.source-excerpt-notice {
+  margin-bottom: 16px;
+}
+
 .source-view-content {
   display: flex;
   min-width: 0;

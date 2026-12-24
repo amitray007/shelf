@@ -1,6 +1,7 @@
 import { useEffect, useState } from 'react';
 import { IncompleteShareLinkError } from './capability.js';
 import { LoadingView, UnavailableView } from './components/boot-views.js';
+import { isModuleLoadFailure } from './module-recovery.js';
 import { recoverViewerOperation } from './viewer-recovery.js';
 import { isTransientViewerFailure } from './viewer-retry.js';
 
@@ -16,7 +17,8 @@ export function ViewerRecoveryView({
   /** False for render faults: revalidating would remount the same failing view in a loop. */
   readonly recoverable?: boolean;
 }) {
-  const transient = recoverable && isTransientViewerFailure(error);
+  const loadFailed = isModuleLoadFailure(error);
+  const transient = recoverable && !loadFailed && isTransientViewerFailure(error);
   const [recovering, setRecovering] = useState(transient);
   const [cycle, setCycle] = useState(0);
   useEffect(() => {
@@ -55,5 +57,10 @@ export function ViewerRecoveryView({
     };
   }, [transient, recovering]);
   if (transient && recovering) return <LoadingView />;
-  return <UnavailableView incompleteLink={error instanceof IncompleteShareLinkError} />;
+  return (
+    <UnavailableView
+      incompleteLink={error instanceof IncompleteShareLinkError}
+      loadFailed={loadFailed}
+    />
+  );
 }

@@ -169,7 +169,9 @@ describe('web preview integration', () => {
 
   it('keeps protected preview URLs capability-free', () => {
     const url = viewerSharePreviewUrl(resolution, authority);
-    expect(url).toBe(`/api/v1/public/shares/${SHARE_ID}/content/preview`);
+    expect(url).toBe(
+      `/api/v1/public/shares/${SHARE_ID}/content/preview?revisionId=rev_bbbbbbbbbbbbbbbbbbbbbb`,
+    );
     expect(url).not.toContain(authority.token);
   });
 });

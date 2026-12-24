@@ -55,6 +55,36 @@ function formatParseError(error: unknown, format: StructuredDataFormat): string 
   return `The ${format.toUpperCase()} source could not be parsed.`;
 }
 
+/** True when integers may exceed the exact number range and are short enough to convert cheaply. */
+function hasLongIntegers(source: string): boolean {
+  const runs = source.match(/\d{16,}/gu);
+  return runs !== null && runs.every((digits) => digits.length <= 1_000);
+}
+
+function parseJson(source: string): unknown {
+  const value: unknown = JSON.parse(source);
+  if (!hasLongIntegers(source)) return value;
+  // Not every supported browser gives a reviver the number's source text, so each inexact integer
+  // becomes a marked string first. The random marker cannot match a string in the file.
+  const marker = `${Math.random()}:`;
+  const marked = source.replace(
+    /"[^"\\]*(?:\\.[^"\\]*)*"|-?\d+(?:\.\d+)?(?:[eE][+-]?\d+)?/gu,
+    (token) =>
+      /^-?\d+$/u.test(token) && !Number.isSafeInteger(Number(token))
+        ? `"${marker}${token}"`
+        : token,
+  );
+  return JSON.parse(marked, (_key, child: unknown) =>
+    typeof child === 'string' && child.startsWith(marker)
+      ? BigInt(child.slice(marker.length))
+      : child,
+  );
+}
+
+function parseYaml(source: string): unknown {
+  return parseYaml12(source, { intAsBigInt: hasLongIntegers(source) });
+}
+
 export function parseStructuredSource(
   source: string,
   {
@@ -81,7 +111,7 @@ export function parseStructuredSource(
     return {
       format,
       ok: true,
-      value: format === 'json' ? JSON.parse(source) : (yamlParser ?? parseYaml12)(source),
+      value: format === 'json' ? parseJson(source) : (yamlParser ?? parseYaml)(source),
     };
   } catch (error) {
     return { error: formatParseError(error, format), format, ok: false };
@@ -468,7 +498,7 @@ function displayScalar(value: unknown): string {
 function scalarClass(value: unknown): string {
   if (value === null) return 'structured-tree-null';
   if (typeof value === 'string') return 'structured-tree-string';
-  if (typeof value === 'number') return 'structured-tree-number';
+  if (typeof value === 'number' || typeof value === 'bigint') return 'structured-tree-number';
   if (typeof value === 'boolean') return 'structured-tree-boolean';
   return '';
 }
@@ -666,8 +696,8 @@ export function StructuredDataPreview({
               )}
               {tree?.state.truncated ? (
                 <p className="structured-tree-truncated">
-                  Preview stopped after {Math.max(1, maxNodes).toLocaleString()} nodes. Source mode
-                  contains the complete file.
+                  Preview stopped after {Math.max(1, maxNodes).toLocaleString()} nodes. Download the
+                  file to see all of it.
                 </p>
               ) : null}
             </div>

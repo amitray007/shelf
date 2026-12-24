@@ -7,6 +7,7 @@ import {
   MAX_PERSISTED_ENTRY_BYTES,
   PERSISTED_CONTENT_TTL_MS,
   persistContent,
+  prunePersistedContent,
   readPersistedContent,
 } from '../src/persistent-content.js';
 
@@ -15,7 +16,8 @@ function memoryCacheStorage() {
   const stores = new Map<string, Map<string, Response>>();
   const cacheFor = (entries: Map<string, Response>): Cache =>
     ({
-      match: async (request: RequestInfo) => entries.get(String(request))?.clone(),
+      match: async (request: RequestInfo) =>
+        entries.get(typeof request === 'string' ? request : request.url)?.clone(),
       put: async (request: RequestInfo, response: Response) => {
         entries.set(String(request), response.clone());
       },
@@ -70,6 +72,13 @@ describe('persisted viewer content', () => {
     ).toBeUndefined();
     await persistContent(key('public:big'), new ArrayBuffer(MAX_PERSISTED_ENTRY_BYTES + 1));
     expect(await readPersistedContent(key('public:big'))).toBeUndefined();
+  });
+
+  it('removes expired copies without waiting for the store to fill', async () => {
+    await persistContent(key('public:AbCdEf0123_-'), bytes('old'), 0);
+    expect(text(await readPersistedContent(key('public:AbCdEf0123_-'), 0))).toBe('old');
+    await prunePersistedContent(PERSISTED_CONTENT_TTL_MS + 1);
+    expect(await readPersistedContent(key('public:AbCdEf0123_-'), 0)).toBeUndefined();
   });
 
   it('keeps only the newest entries', async () => {

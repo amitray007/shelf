@@ -20,8 +20,10 @@ import {
   useRouteError,
 } from 'react-router';
 
+import { ReloadButton } from '../components/boot-views.js';
 import { ShelfBrand } from '../components/shelf-brand.js';
 import { usePhone } from '../components/sheet/phone.js';
+import { isModuleLoadFailure, warmModule } from '../module-recovery.js';
 import { signOut } from './api.js';
 import { DeleteWorkspaceDialog } from './delete-workspace-dialog.js';
 import {
@@ -30,6 +32,7 @@ import {
   PhoneTabBar,
   useRestoredScroll,
 } from './phone-navigation.js';
+import { useSessionExpiryRedirect } from './session-expiry.js';
 import { CreateWorkspaceDialog } from './workspace-dialog.js';
 import './shell.css';
 import './responsive.css';
@@ -37,20 +40,21 @@ import './responsive.css';
 export function DashboardLayout() {
   const session = useLoaderData() as DashboardSession;
   const params = useParams();
+  useSessionExpiryRedirect();
   // Warm the sibling route chunks while the browser is idle so in-app
   // navigation resolves from cache instead of the network.
   useEffect(() => {
     const prefetch = () => {
       // oxlint-disable-next-line react/todo -- React Compiler cannot compile dynamic import() inside this idle prefetch callback.
-      void import('./artifacts-page.js');
+      warmModule(import('./artifacts-page.js'));
       // oxlint-disable-next-line react/todo -- React Compiler cannot compile dynamic import() inside this idle prefetch callback.
-      void import('./artifact-page.js');
+      warmModule(import('./artifact-page.js'));
       // oxlint-disable-next-line react/todo -- React Compiler cannot compile dynamic import() inside this idle prefetch callback.
-      void import('./trash-page.js');
+      warmModule(import('./trash-page.js'));
       // oxlint-disable-next-line react/todo -- React Compiler cannot compile dynamic import() inside this idle prefetch callback.
-      void import('./access-page.js');
+      warmModule(import('./access-page.js'));
       // oxlint-disable-next-line react/todo -- React Compiler cannot compile dynamic import() inside this idle prefetch callback.
-      void import('./html-preview-settings-page.js');
+      warmModule(import('./html-preview-settings-page.js'));
     };
     if (typeof window.requestIdleCallback === 'function') {
       const handle = window.requestIdleCallback(prefetch);
@@ -336,6 +340,7 @@ export function DashboardErrorBoundary() {
       <p className="eyebrow">Dashboard unavailable</p>
       <h1>{message}</h1>
       <p>Your content has not been changed. Try the artifact list again.</p>
+      {isModuleLoadFailure(error) ? <ReloadButton /> : null}
       <Link className="control control-primary" to="/app">
         Back to artifacts
       </Link>

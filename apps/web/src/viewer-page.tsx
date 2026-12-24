@@ -13,7 +13,7 @@ import {
   loadViewerFolderEntryBytes,
   loadViewerFolderPage,
   type PublicSharePayload,
-  resolveViewerShare,
+  checkViewerShare,
   type ViewerAuthority,
   viewerShareActionUrl,
   viewerShareDownloadUrl,
@@ -45,6 +45,7 @@ import {
   shareRevisionAccess,
 } from './share-types.js';
 import { recoverViewerOperation } from './viewer-recovery.js';
+import { viewerSessionToken } from './viewer-session.js';
 
 export function updateViewerThreadUrl(currentUrl: string, threadId: string): string {
   const url = new URL(currentUrl, 'https://shelf.invalid');
@@ -64,13 +65,19 @@ export function readViewerSidebarOpen(
   return resolution.artifact.kind === 'folder' && typeof window !== 'undefined';
 }
 
+type ViewerDownload = (action: () => string) => Promise<void>;
+
 function FileArtifact({
   payload,
   review,
   sidebarOpen,
   onOpenSidebar,
+  onDownload,
+  onLoadFailed,
 }: {
   readonly payload: Extract<PublicSharePayload, { kind: 'file' }>;
+  readonly onDownload: ViewerDownload;
+  readonly onLoadFailed: () => void;
   readonly review?: React.ComponentProps<typeof ArtifactFileView>['review'];
   readonly sidebarOpen?: boolean | undefined;
   readonly onOpenSidebar?: (() => void) | undefined;
@@ -105,22 +112,17 @@ function FileArtifact({
         return undefined;
       },
       () => {
-        if (!controller.signal.aborted) setContent({ status: 'failed' });
+        if (controller.signal.aborted) return;
+        setContent({ status: 'failed' });
+        onLoadFailed();
       },
     );
     return () => controller.abort();
-  }, [payload]);
-  const download = useCallback(() => {
-    try {
-      submitViewerDownload(
-        viewerShareActionUrl(payload.resolution, payload.authority),
-        payload.authority,
-        payload.resolution,
-      );
-    } catch {
-      // The viewer keeps its current state when the browser rejects the download.
-    }
-  }, [payload.authority, payload.resolution]);
+  }, [payload, onLoadFailed]);
+  const download = useCallback(
+    () => onDownload(() => viewerShareActionUrl(payload.resolution, payload.authority)),
+    [onDownload, payload.authority, payload.resolution],
+  );
   return (
     <ArtifactFileView
       capabilities={{
@@ -134,6 +136,7 @@ function FileArtifact({
                   <div className="artifact-surface artifact-html">
                     <RendererFrame
                       authority={payload.authority}
+                      onUnavailable={onLoadFailed}
                       renderer={renderer}
                       resolution={payload.resolution}
                       theme={theme}
@@ -173,22 +176,20 @@ function submitViewerDownload(
   form.action = action;
   form.method = authority.accessType === 'protected' ? 'post' : 'get';
   form.hidden = true;
-  if (authority.accessType === 'protected') {
+  const addField = (name: string, value: string) => {
     const input = document.createElement('input');
     input.type = 'hidden';
-    input.name = 'token';
-    input.value = authority.token;
+    input.name = name;
+    input.value = value;
     form.append(input);
-    if (
-      resolution.target.mode === 'pinned' ||
-      shareRevisionAccess(resolution) === 'shared-history'
-    ) {
-      const revisionInput = document.createElement('input');
-      revisionInput.type = 'hidden';
-      revisionInput.name = 'revisionId';
-      revisionInput.value = resolution.revision.revisionId;
-      form.append(revisionInput);
-    }
+  };
+  if (authority.accessType === 'protected') {
+    addField('token', viewerSessionToken(authority));
+    addField('revisionId', resolution.revision.revisionId);
+  } else {
+    // A GET form replaces its action's query with its own fields.
+    for (const [name, value] of new URL(action, window.location.href).searchParams)
+      addField(name, value);
   }
   document.body.append(form);
   try {
@@ -203,8 +204,12 @@ function FolderArtifact({
   review,
   sidebarOpen,
   onSidebarToggle,
+  onDownload,
+  onLoadFailed,
 }: {
   readonly payload: Extract<PublicSharePayload, { kind: 'folder' }>;
+  readonly onDownload: ViewerDownload;
+  readonly onLoadFailed: () => void;
   readonly review?: FolderBrowserReview | undefined;
   readonly sidebarOpen: boolean;
   readonly onSidebarToggle: () => void;
@@ -252,12 +257,13 @@ function FolderArtifact({
       if (!controller.signal.aborted) setTree({ payload, entries, failed: false, loading: false });
     };
     void recoverViewerOperation(loadTree, controller.signal).catch(() => {
-      if (!controller.signal.aborted)
-        setTree((current) => ({ ...current, failed: true, loading: false }));
+      if (controller.signal.aborted) return;
+      setTree((current) => ({ ...current, failed: true, loading: false }));
+      onLoadFailed();
     });
     return () => controller.abort();
     // oxlint-disable-next-line react/exhaustive-effect-dependencies -- Retry explicitly restarts failed pagination.
-  }, [payload, retry]);
+  }, [payload, retry, onLoadFailed]);
   const currentTree =
     tree.payload === payload ? tree : { entries: [], failed: false, loading: true };
   const loadFile = useCallback(
@@ -273,18 +279,9 @@ function FolderArtifact({
     [payload.authority, payload.resolution],
   );
   const downloadFile = useCallback(
-    (path: string) => {
-      try {
-        submitViewerDownload(
-          viewerShareDownloadUrl(payload.resolution, payload.authority, path),
-          payload.authority,
-          payload.resolution,
-        );
-      } catch {
-        // The viewer keeps its current state when the browser rejects the download.
-      }
-    },
-    [payload.authority, payload.resolution],
+    (path: string) =>
+      onDownload(() => viewerShareDownloadUrl(payload.resolution, payload.authority, path)),
+    [onDownload, payload.authority, payload.resolution],
   );
   return (
     <FolderBrowser
@@ -312,6 +309,7 @@ function FolderArtifact({
       loadFile={loadFile}
       loadPreviewUrl={loadPreviewUrl}
       downloadFile={downloadFile}
+      onLoadFailed={onLoadFailed}
       rendererOrigin={payload.rendererOrigin}
       resolution={payload.resolution}
       {...(review === undefined
@@ -359,6 +357,24 @@ function RevisionViewerPage({ payload }: { payload: PublicSharePayload }) {
         : latestRevision,
     );
   }, [payload.resolution]);
+  const readLatestRevision = useCallback(
+    async (signal?: AbortSignal) => {
+      const reference: ViewerShareReference =
+        payload.authority.accessType === 'protected'
+          ? { accessType: 'protected', shareId: payload.authority.shareId }
+          : { accessType: 'public', publicCode: payload.authority.publicCode };
+      const current = await checkViewerShare(reference, payload.authority, signal);
+      const latestRevision = shareLatestRevision(current);
+      if (!signal?.aborted)
+        setLatestAvailable(
+          latestRevision.revisionId === payload.resolution.revision.revisionId
+            ? undefined
+            : latestRevision,
+        );
+      return latestRevision;
+    },
+    [payload.authority, payload.resolution],
+  );
   const checkForUpdates = useCallback(
     async (manual = false) => {
       if (payload.resolution.target.mode === 'pinned' && !manual) return;
@@ -366,19 +382,8 @@ function RevisionViewerPage({ payload }: { payload: PublicSharePayload }) {
       if (updateCheck.current !== null) return;
       const controller = new AbortController();
       updateCheck.current = controller;
-      const reference: ViewerShareReference =
-        payload.authority.accessType === 'protected'
-          ? { accessType: 'protected', shareId: payload.authority.shareId }
-          : { accessType: 'public', publicCode: payload.authority.publicCode };
       try {
-        const current = await resolveViewerShare(reference, payload.authority, controller.signal);
-        if (controller.signal.aborted) return;
-        const latestRevision = shareLatestRevision(current);
-        setLatestAvailable(
-          latestRevision.revisionId === payload.resolution.revision.revisionId
-            ? undefined
-            : latestRevision,
-        );
+        await readLatestRevision(controller.signal);
       } catch {
         // A failed background check must not replace content that is already open.
         // oxlint-disable-next-line react/todo -- React Compiler skips functions with a finally clause.
@@ -389,7 +394,26 @@ function RevisionViewerPage({ payload }: { payload: PublicSharePayload }) {
         }
       }
     },
-    [payload.authority, payload.resolution],
+    [payload.resolution, readLatestRevision],
+  );
+  const checkAfterFailedLoad = useCallback(() => void checkForUpdates(), [checkForUpdates]);
+  const download = useCallback(
+    async (action: () => string) => {
+      const { resolution } = payload;
+      try {
+        // A target-only Latest link refuses a replaced revision with a bare error page.
+        if (
+          resolution.target.mode === 'latest' &&
+          shareRevisionAccess(resolution) === 'target-only' &&
+          (await readLatestRevision()).revisionId !== resolution.revision.revisionId
+        )
+          return;
+        submitViewerDownload(action(), payload.authority, resolution);
+      } catch {
+        // The viewer keeps its current state when the download cannot start.
+      }
+    },
+    [payload, readLatestRevision],
   );
   useEffect(() => {
     // oxlint-disable-next-line react/set-state-in-effect -- Reset the update status before polling for the new payload.
@@ -567,6 +591,8 @@ function RevisionViewerPage({ payload }: { payload: PublicSharePayload }) {
                   <FileArtifact
                     key={payload.resolution.revision.revisionId}
                     payload={payload}
+                    onDownload={download}
+                    onLoadFailed={checkAfterFailedLoad}
                     onOpenSidebar={() => setDiscussionVisibility(!discussionOpen)}
                     review={{
                       canCreateThread: review.writable,
@@ -620,11 +646,18 @@ function RevisionViewerPage({ payload }: { payload: PublicSharePayload }) {
           ) : payload.kind === 'live' ? (
             <LazyLiveShareView payload={payload} />
           ) : (
-            <FileArtifact key={payload.resolution.revision.revisionId} payload={payload} />
+            <FileArtifact
+              key={payload.resolution.revision.revisionId}
+              payload={payload}
+              onDownload={download}
+              onLoadFailed={checkAfterFailedLoad}
+            />
           )
         ) : (
           <FolderArtifact
             payload={payload}
+            onDownload={download}
+            onLoadFailed={checkAfterFailedLoad}
             review={
               review.enabled
                 ? {
@@ -635,6 +668,9 @@ function RevisionViewerPage({ payload }: { payload: PublicSharePayload }) {
                     focusLine: focusedLine,
                     focusRequestId,
                     loading: review.loading,
+                    loadingOlder: review.loadingOlder,
+                    nextCursor: review.nextCursor,
+                    onLoadOlder: review.loadOlder,
                     saving: review.saving,
                     error: review.error,
                     mode: folderMode,

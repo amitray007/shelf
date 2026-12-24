@@ -122,8 +122,8 @@ describe('anonymous viewer architecture', () => {
       'utf8',
     );
     expect(source).toContain("authority.accessType === 'protected' ? 'post' : 'get'");
-    expect(source).toContain("input.name = 'token'");
-    expect(source).not.toContain("input.name = 'secret'");
+    expect(source).toContain("addField('token'");
+    expect(source).not.toContain("addField('secret'");
     expect(source).toContain('form.remove()');
     expect(source).not.toContain('URL.createObjectURL');
   });

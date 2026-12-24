@@ -314,7 +314,7 @@ describe('viewer content boundary', () => {
       'docs/report.pdf',
     );
     expect(protectedUrl).toBe(
-      `/api/v1/public/shares/${SHARE_ID}/tree/content/preview?path=docs%2Freport.pdf`,
+      `/api/v1/public/shares/${SHARE_ID}/tree/content/preview?revisionId=${REVISION_ID}&path=docs%2Freport.pdf`,
     );
     expect(protectedUrl).not.toContain(TOKEN);
     expect(protectedUrl).not.toContain(SECRET);
@@ -331,7 +331,9 @@ describe('viewer content boundary', () => {
         { accessType: 'public', publicCode: PUBLIC_CODE },
         'a.wav',
       ),
-    ).toBe(`/api/v1/public/links/${PUBLIC_CODE}/tree/content/preview?path=a.wav`);
+    ).toBe(
+      `/api/v1/public/links/${PUBLIC_CODE}/tree/content/preview?revisionId=${REVISION_ID}&path=a.wav`,
+    );
   });
 
   it('carries shared-history revision selection without putting capabilities in URLs', () => {
@@ -678,7 +680,7 @@ describe('viewer content boundary', () => {
     ).resolves.toMatchObject({
       kind: 'file',
       needsBytes: false,
-      previewUrl: `/api/v1/public/shares/${SHARE_ID}/content/preview`,
+      previewUrl: `/api/v1/public/shares/${SHARE_ID}/content/preview?revisionId=${REVISION_ID}`,
     });
     expect(fetch).toHaveBeenCalledOnce();
   });
@@ -1048,7 +1050,7 @@ describe('viewer content boundary', () => {
     };
     const fetch = vi
       .fn<typeof globalThis.fetch>()
-      .mockResolvedValueOnce(new Response('', { status: 404 }))
+      .mockResolvedValueOnce(Response.json({ error: { retryable: false } }, { status: 404 }))
       .mockResolvedValueOnce(Response.json(established))
       .mockRejectedValue(new Error('stop after establishment'));
     vi.stubGlobal('fetch', fetch);
@@ -1138,7 +1140,9 @@ describe('viewer content boundary', () => {
     });
     vi.stubGlobal(
       'fetch',
-      vi.fn<typeof globalThis.fetch>(async () => new Response('', { status: 404 })),
+      vi.fn<typeof globalThis.fetch>(async () =>
+        Response.json({ error: { retryable: false } }, { status: 404 }),
+      ),
     );
 
     await expect(
