@@ -281,6 +281,11 @@ export function createPublishService(dependencies: PublishServiceDependencies) {
       ) {
         throw new ArtifactNotFoundError();
       }
+      if (artifact.kind !== undefined && artifact.kind !== 'file') {
+        throw new InvalidPublishRequestError([
+          { field: 'artifactId', reason: 'must identify a file artifact' },
+        ]);
+      }
       throwIfCancelled(request.signal);
     }
 
