@@ -87,13 +87,20 @@ export type PublicSharePayload = PublicFilePayload | PublicFolderPayload | Publi
 
 export type PublicShareFailure = 'terminal' | 'transient';
 
+export interface ShelfServerError {
+  readonly code: string;
+  readonly message: string;
+}
+
 export class PublicShareUnavailableError extends Error {
   readonly failure: PublicShareFailure;
+  readonly serverError: ShelfServerError | undefined;
 
-  constructor(options: { failure?: PublicShareFailure } = {}) {
+  constructor(options: { failure?: PublicShareFailure; serverError?: ShelfServerError } = {}) {
     super('Public artifact unavailable');
     this.name = 'PublicShareUnavailableError';
     this.failure = options.failure ?? 'transient';
+    this.serverError = options.serverError;
   }
 }
 
@@ -173,6 +180,15 @@ function envelopeRetryable(body: unknown): boolean | undefined {
   return typeof error.retryable === 'boolean' ? error.retryable : undefined;
 }
 
+function envelopeServerError(body: unknown): ShelfServerError | undefined {
+  if (typeof body !== 'object' || body === null || !('error' in body)) return undefined;
+  const error = body.error;
+  if (typeof error !== 'object' || error === null) return undefined;
+  if (!('code' in error) || !('message' in error)) return undefined;
+  const { code, message } = error;
+  return typeof code === 'string' && typeof message === 'string' ? { code, message } : undefined;
+}
+
 async function responseJson(response: Response): Promise<unknown> {
   if (!response.ok) {
     let errorBody: unknown;
@@ -205,10 +221,12 @@ async function responseJson(response: Response): Promise<unknown> {
     ) {
       throw new ViewerCommentRevisionMismatchError();
     }
+    const serverError = envelopeServerError(errorBody);
     throw new PublicShareUnavailableError({
       // Only Shelf's own refusal erases a visitor's link, never a proxy's 4xx or a server fault.
       failure:
         response.status < 500 && envelopeRetryable(errorBody) === false ? 'terminal' : 'transient',
+      ...(serverError === undefined ? {} : { serverError }),
     });
   }
   try {
@@ -679,6 +697,23 @@ function viewerCommentInit(
   };
 }
 
+function commentFailureMessage(serverError: ShelfServerError | undefined): string {
+  if (serverError === undefined) return 'Could not reach the discussion. Try again.';
+  return serverError.code === 'SHARE_NOT_FOUND'
+    ? 'This shared link or comment is unavailable.'
+    : serverError.message;
+}
+
+/** A failed comment request says why; the file on screen stays available. */
+async function commentRequest(url: string, init: RequestInit): Promise<unknown> {
+  try {
+    return await responseJson(await anonymousFetch(url, init));
+  } catch (error) {
+    if (!(error instanceof PublicShareUnavailableError)) throw error;
+    throw new Error(commentFailureMessage(error.serverError), { cause: error });
+  }
+}
+
 function requireCommentThread(value: unknown): CommentThread {
   if (!isCommentThread(value)) throw new PublicShareUnavailableError();
   return value;
@@ -707,19 +742,17 @@ export async function loadViewerComments(
 ): Promise<CommentThreadPage> {
   viewerShareActionUrl(context.resolution, context.authority);
   const currentRevisionId = context.resolution.revision.revisionId;
-  const value = await responseJson(
-    await anonymousFetch(
-      `${viewerCommentPrefix(context.authority)}/comments/query`,
-      viewerCommentInit(
-        context.authority,
-        {
-          ...(context.visitorToken === undefined ? {} : { visitorToken: context.visitorToken }),
-          currentRevisionId,
-          ...(context.cursor === undefined ? {} : { cursor: context.cursor }),
-          ...(context.limit === undefined ? {} : { limit: context.limit }),
-        },
-        signal,
-      ),
+  const value = await commentRequest(
+    `${viewerCommentPrefix(context.authority)}/comments/query`,
+    viewerCommentInit(
+      context.authority,
+      {
+        ...(context.visitorToken === undefined ? {} : { visitorToken: context.visitorToken }),
+        currentRevisionId,
+        ...(context.cursor === undefined ? {} : { cursor: context.cursor }),
+        ...(context.limit === undefined ? {} : { limit: context.limit }),
+      },
+      signal,
     ),
   );
   return requireCommentPage(value);
@@ -736,20 +769,18 @@ export async function createViewerCommentThread(
   if (context.visitorToken === undefined || context.displayName === undefined) {
     throw new PublicShareUnavailableError({ failure: 'terminal' });
   }
-  const value = await responseJson(
-    await anonymousFetch(
-      `${viewerCommentPrefix(context.authority)}/comments/threads`,
-      viewerCommentInit(
-        context.authority,
-        {
-          visitorToken: context.visitorToken,
-          displayName: context.displayName,
-          revisionId: context.anchor.revisionId,
-          anchor: context.anchor,
-          body: context.body,
-        },
-        signal,
-      ),
+  const value = await commentRequest(
+    `${viewerCommentPrefix(context.authority)}/comments/threads`,
+    viewerCommentInit(
+      context.authority,
+      {
+        visitorToken: context.visitorToken,
+        displayName: context.displayName,
+        revisionId: context.anchor.revisionId,
+        anchor: context.anchor,
+        body: context.body,
+      },
+      signal,
     ),
   );
   return requireCommentThread(value);
@@ -763,18 +794,16 @@ export async function createViewerCommentReply(
   if (context.visitorToken === undefined || context.displayName === undefined) {
     throw new PublicShareUnavailableError({ failure: 'terminal' });
   }
-  const value = await responseJson(
-    await anonymousFetch(
-      `${viewerCommentPrefix(context.authority)}/comments/threads/${encodeURIComponent(context.threadId)}/replies`,
-      viewerCommentInit(
-        context.authority,
-        {
-          visitorToken: context.visitorToken,
-          displayName: context.displayName,
-          body: context.body,
-        },
-        signal,
-      ),
+  const value = await commentRequest(
+    `${viewerCommentPrefix(context.authority)}/comments/threads/${encodeURIComponent(context.threadId)}/replies`,
+    viewerCommentInit(
+      context.authority,
+      {
+        visitorToken: context.visitorToken,
+        displayName: context.displayName,
+        body: context.body,
+      },
+      signal,
     ),
   );
   if (!isCommentPost(value)) throw new PublicShareUnavailableError();
@@ -792,19 +821,17 @@ export async function updateViewerCommentThread(
   if (context.visitorToken === undefined || context.displayName === undefined) {
     throw new PublicShareUnavailableError({ failure: 'terminal' });
   }
-  const value = await responseJson(
-    await anonymousFetch(
-      `${viewerCommentPrefix(context.authority)}/comments/threads/${encodeURIComponent(context.threadId)}`,
-      viewerCommentInit(
-        context.authority,
-        {
-          visitorToken: context.visitorToken,
-          displayName: context.displayName,
-          status: context.status,
-        },
-        signal,
-        'PATCH',
-      ),
+  const value = await commentRequest(
+    `${viewerCommentPrefix(context.authority)}/comments/threads/${encodeURIComponent(context.threadId)}`,
+    viewerCommentInit(
+      context.authority,
+      {
+        visitorToken: context.visitorToken,
+        displayName: context.displayName,
+        status: context.status,
+      },
+      signal,
+      'PATCH',
     ),
   );
   return requireCommentThread(value);
@@ -822,22 +849,18 @@ export async function updateViewerCommentPost(
   if (context.visitorToken === undefined) {
     throw new PublicShareUnavailableError({ failure: 'terminal' });
   }
-  const value = await responseJson(
-    await anonymousFetch(
-      `${viewerCommentPrefix(context.authority)}/comments/posts/${encodeURIComponent(context.postId)}`,
-      viewerCommentInit(
-        context.authority,
-        {
-          visitorToken: context.visitorToken,
-          ...(context.displayName === undefined ? {} : { displayName: context.displayName }),
-          action: context.action,
-          ...(context.action === 'edit' && context.body !== undefined
-            ? { body: context.body }
-            : {}),
-        },
-        signal,
-        'PATCH',
-      ),
+  const value = await commentRequest(
+    `${viewerCommentPrefix(context.authority)}/comments/posts/${encodeURIComponent(context.postId)}`,
+    viewerCommentInit(
+      context.authority,
+      {
+        visitorToken: context.visitorToken,
+        ...(context.displayName === undefined ? {} : { displayName: context.displayName }),
+        action: context.action,
+        ...(context.action === 'edit' && context.body !== undefined ? { body: context.body } : {}),
+      },
+      signal,
+      'PATCH',
     ),
   );
   if (!isCommentPost(value)) throw new PublicShareUnavailableError();
