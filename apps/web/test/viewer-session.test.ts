@@ -1,6 +1,10 @@
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest';
 import { establishProtectedSession, loadViewerComments } from '../src/api.js';
-import { onViewerSessionRefused, viewerSessionToken } from '../src/viewer-session.js';
+import {
+  dueViewerRenewal,
+  onViewerSessionRefused,
+  viewerSessionToken,
+} from '../src/viewer-session.js';
 
 const HOUR = 60 * 60 * 1000;
 const sessionId = '00000000-0000-4000-8000-000000000000';
@@ -71,6 +75,16 @@ describe('Protected viewer session renewal', () => {
     }).catch(() => undefined);
     expect(sent.map((request) => request.split(' ')[0])).toEqual(['sessions', 'query']);
     expect(sent[1]).toContain(second);
+  });
+
+  it('does not hold requests while the old token still works', async () => {
+    const { fetch } = await open('g');
+    fetch.mockImplementation(() => Promise.withResolvers<Response>().promise);
+    vi.setSystemTime(Date.now() + 23.5 * HOUR);
+    expect(dueViewerRenewal()).toBeUndefined();
+    vi.setSystemTime(Date.now() + HOUR);
+    expect(dueViewerRenewal()).toBeInstanceOf(Promise);
+    expect(fetch).toHaveBeenCalledOnce();
   });
 
   it('retries a network failure', async () => {

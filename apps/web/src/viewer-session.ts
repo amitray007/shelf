@@ -11,6 +11,8 @@ export type RenewViewerSession = (token: string) => Promise<void>;
 interface ViewerSession {
   readonly token: string;
   readonly renew: RenewViewerSession;
+  /** When the token stops working, by local elapsed time. */
+  readonly endsAt: number;
   dueAt: number;
   retryDelay: number;
   timer?: ReturnType<typeof setTimeout> | undefined;
@@ -29,11 +31,13 @@ export function onViewerSessionRefused(handler: () => void): void {
 
 // Local elapsed time decides, so a wrong device clock cannot move the renewal. A lifetime of
 // an hour or less means the share itself is ending, and a new token could not last longer.
-function renewalDueAt(authority: ProtectedSessionAuthority): number {
+function sessionTimes(authority: ProtectedSessionAuthority) {
   const lifetime = Date.parse(authority.expiresAt) - Date.parse(authority.issuedAt);
-  return lifetime > RENEW_EARLY_MS
-    ? Date.now() + lifetime - RENEW_EARLY_MS
-    : Number.POSITIVE_INFINITY;
+  const endsAt = Date.now() + lifetime;
+  return {
+    endsAt,
+    dueAt: lifetime > RENEW_EARLY_MS ? endsAt - RENEW_EARLY_MS : Number.POSITIVE_INFINITY,
+  };
 }
 
 export function trackViewerSession(
@@ -45,7 +49,7 @@ export function trackViewerSession(
   const session: ViewerSession = {
     token: authority.token,
     renew,
-    dueAt: renewalDueAt(authority),
+    ...sessionTimes(authority),
     retryDelay: FIRST_RETRY_MS,
   };
   sessions.set(key, session);
@@ -91,12 +95,17 @@ async function renewSession(session: ViewerSession): Promise<void> {
 }
 
 /**
- * Renews every due session, or returns nothing when none is due so that requests leave at once.
- * A timer can be late after the device sleeps.
+ * Renews every due session. Returns a promise only when a token has already ended, so that other
+ * requests leave at once. A timer can be late after the device sleeps.
  */
 export function dueViewerRenewal(): Promise<unknown> | undefined {
-  const due = [...sessions.values()].filter((session) => Date.now() >= session.dueAt);
-  return due.length === 0 ? undefined : Promise.all(due.map(renewIfDue));
+  const ended: Promise<void>[] = [];
+  for (const session of sessions.values()) {
+    if (Date.now() < session.dueAt) continue;
+    const renewal = renewIfDue(session);
+    if (Date.now() >= session.endsAt) ended.push(renewal);
+  }
+  return ended.length === 0 ? undefined : Promise.all(ended);
 }
 
 /** The newest token for this session, or the caller's own when none was tracked. */
