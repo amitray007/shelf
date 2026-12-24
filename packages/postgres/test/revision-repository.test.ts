@@ -8,7 +8,8 @@ import type {
   StoredPublish,
   StoredRestore,
 } from '@shelf/core';
-import { createRevisionComparisonService } from '@shelf/core';
+import { createArtifactCatalogService, createRevisionComparisonService } from '@shelf/core';
+import { sql } from 'kysely';
 import { Pool } from 'pg';
 import { afterAll, beforeAll, describe, expect, it } from 'vitest';
 
@@ -752,6 +753,62 @@ describePostgres('PostgresRevisionRepository', () => {
     ]);
     await database.destroy();
   });
+
+  it.each(['asc', 'desc'] as const)(
+    'pages artifacts that share a millisecond once each in %s order',
+    async (order) => {
+      const database = createPostgresDatabase({ connectionString });
+      const repository = new PostgresRevisionRepository(database);
+      const workspaceId = `workspace-paging-${order}`;
+      const times = ['.123001Z', '.123002Z', '.123002Z', '.123999Z'];
+      const artifactIds = times.map(
+        (_time, index) => `art_${order.padEnd(4, '_')}${String(index).padStart(18, '0')}`,
+      );
+      for (const [index, time] of times.entries()) {
+        const artifactId = artifactIds[index] as string;
+        const input = commitInput(
+          { ...stored(artifactId.replace('art_', 'rev_'), artifactId), workspaceId },
+          `paging-${order}-${index}`,
+        );
+        await repository.commitPublish({
+          ...input,
+          namespace: { ...input.namespace, workspaceId },
+        });
+        await sql`
+          update shelf_artifacts
+          set created_at = ${`2026-08-18T12:00:00${time}`}::timestamptz
+          where artifact_id = ${artifactId}
+        `.execute(database);
+      }
+      const catalog = createArtifactCatalogService({
+        artifacts: repository,
+        authorizer: { async authorize() {} },
+      });
+
+      const seen: string[] = [];
+      let cursor: string | undefined;
+      do {
+        const result = await catalog.listArtifacts({
+          installationId: 'installation-main',
+          workspaceId,
+          actorId: 'actor-agent',
+          limit: 1,
+          sort: 'created',
+          order,
+          ...(cursor === undefined ? {} : { cursor }),
+        });
+        seen.push(...result.items.map((item) => item.artifactId));
+        cursor = result.nextCursor ?? undefined;
+      } while (cursor !== undefined && seen.length < times.length);
+
+      const [first, second, third, last] = artifactIds;
+      expect(seen).toEqual(
+        order === 'asc' ? [first, second, third, last] : [last, second, third, first],
+      );
+      expect(cursor).toBeUndefined();
+      await database.destroy();
+    },
+  );
 
   it('queues a permanently deleted folder manifest and every file entry', async () => {
     const database = createPostgresDatabase({ connectionString });

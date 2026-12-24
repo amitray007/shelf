@@ -1203,6 +1203,9 @@ export class PostgresRevisionRepository
         'artifact.updated_at as artifact_updated_at',
         'artifact.retention_mode as artifact_retention_mode',
         'artifact.auto_trash_at as artifact_auto_trash_at',
+        sql<string>`to_char(${sql.ref(sortColumn)} at time zone 'UTC', 'YYYY-MM-DD"T"HH24:MI:SS.US"Z"')`.as(
+          'cursor_timestamp',
+        ),
       ])
       .where('artifact.installation_id', '=', request.installationId)
       .where('artifact.workspace_id', '=', request.workspaceId);
@@ -1230,7 +1233,8 @@ export class PostgresRevisionRepository
     }
     if (request.after !== undefined) {
       const after = request.after;
-      const timestamp = new Date(after.timestamp);
+      // A JavaScript Date would drop the microseconds that PostgreSQL sorts by.
+      const timestamp = sql<Date>`${after.timestamp}::timestamptz`;
       query = query.where((expressions) =>
         expressions.or([
           expressions(sortColumn, request.order === 'asc' ? '>' : '<', timestamp),
@@ -1248,14 +1252,14 @@ export class PostgresRevisionRepository
       .execute();
     const hasMore = rows.length > request.limit;
     const items = rows.slice(0, request.limit).map(storedArtifact);
-    const last = items.at(-1);
+    const last = rows[items.length - 1];
     return {
       items,
       ...(hasMore && last !== undefined
         ? {
             next: {
-              timestamp: request.sort === 'created' ? last.createdAt : last.updatedAt,
-              artifactId: last.artifactId,
+              timestamp: last.cursor_timestamp,
+              artifactId: last.artifact_id,
             },
           }
         : {}),
