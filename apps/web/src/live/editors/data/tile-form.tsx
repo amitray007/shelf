@@ -36,12 +36,14 @@ function settings(tile: DataTile): unknown {
 }
 
 export function TileForm({
+  editable,
   tile,
   slot,
   onSlot,
   onClose,
   onSave,
 }: {
+  editable: boolean;
   tile: DataTile | undefined;
   slot: SlotState | undefined;
   onSlot(name: string): void;
@@ -62,6 +64,10 @@ export function TileForm({
   }, []);
   function submit(event: FormEvent<HTMLFormElement>) {
     event.preventDefault();
+    if (!editable) {
+      setError('Reconnect to save this tile.');
+      return;
+    }
     if (slot?.state !== 'ready') {
       setError('Enter a declared slot name and wait for it to load.');
       return;
