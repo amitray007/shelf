@@ -130,3 +130,20 @@ it('imports exported slides as the same deck', () => {
   ];
   expect(blocks('slides', renderSlidesMarkdown({ type: 'doc', content }))).toEqual(content);
 });
+
+const longLine = `a${' '.repeat(64_000)}b`;
+
+function elapsed(run: () => unknown) {
+  const started = performance.now();
+  run();
+  return performance.now() - started;
+}
+
+it('imports a long run of spaces in linear time', () => {
+  expect(elapsed(() => importMarkdown('slides', longLine))).toBeLessThan(2_000);
+});
+
+it('exports a long run of spaces in linear time', () => {
+  const heading = { type: 'heading', attrs: { level: 1 }, content: [text(longLine)] };
+  expect(elapsed(() => exported([paragraph(longLine), heading]))).toBeLessThan(2_000);
+});

@@ -53,5 +53,6 @@ export function parseLiveMarkdown(content: string): JSONContent[] {
   return (liveMarkdown().parse(content).content ?? []).flatMap(fitDocSchema);
 }
 
+export { trimEndOf } from './markdown.js';
 export { generateUniqueIds } from '@tiptap/extension-unique-id';
 export { Image as LiveImage } from '@tiptap/extension-image';

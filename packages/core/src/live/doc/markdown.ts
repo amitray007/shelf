@@ -91,18 +91,47 @@ function linkBareUrls(node: JSONContent): JSONContent[] {
   return parts;
 }
 
+// An end-anchored pattern such as /[ \n]+$/ takes quadratic time on a long run that text follows.
+export function trimEndOf(text: string, characters: string): string {
+  let end = text.length;
+  while (end > 0 && characters.includes(text.charAt(end - 1))) end -= 1;
+  return text.slice(0, end);
+}
+
+const blockStart = /^(?:#{1,6}(?:\s|$)|[-+](?:\s|$)|=+\s*$|[|:\s]*-[-|:\s]*$)/u;
+
 function escapeBlockStart(line: string): string {
-  return line
-    .replace(/^(\s*)(?=#{1,6}(?:\s|$)|[-+](?:\s|$)|=+\s*$|[|:\s]*-[-|:\s]*$)/u, '$1\\')
-    .replace(/^(\s*(?:\d+|[a-z]{1,2}|[ivxlcdm]+))(?=[.)](?:\s|$))/iu, '$1\\');
+  const text = line.trimStart();
+  const indent = line.slice(0, line.length - text.length);
+  return (blockStart.test(text) ? `${indent}\\${text}` : line).replace(
+    /^(\s*(?:\d+|[a-z]{1,2}|[ivxlcdm]+))(?=[.)](?:\s|$))/iu,
+    '$1\\',
+  );
+}
+
+// A blank line would end the block, so blank lines become line breaks on the lines around them.
+function joinBlankLines(markdown: string): string[] {
+  const lines: string[][] = [];
+  let blanks = 0;
+  for (const line of markdown.split('\n')) {
+    if (!trimEndOf(line, ' ')) {
+      blanks += 1;
+      continue;
+    }
+    const previous = lines.at(-1);
+    if (blanks === 0) lines.push([line]);
+    else if (previous === undefined) lines.push(['<br>'.repeat(blanks), line]);
+    else {
+      previous.push(trimEndOf(previous.pop() ?? '', ' '), '<br>'.repeat(blanks + 1), line);
+    }
+    blanks = 0;
+  }
+  return lines.map((parts) => parts.join(''));
 }
 
 function renderParagraph(markdown: string): string {
   if (!markdown.trim()) return EMPTY_PARAGRAPH;
-  return markdown
-    .replace(/[ \n]+$/u, '')
-    .replace(/^(?: *\n)+| *\n(?: *\n)+/gu, (breaks) => '<br>'.repeat(breaks.split('\n').length - 1))
-    .split('\n')
+  return joinBlankLines(trimEndOf(markdown, ' \n'))
     .map(escapeBlockStart)
     .join('\n')
     .replace(/^(?: {4}|\t)/u, (indent) => `&#${indent.codePointAt(0)};${indent.slice(1)}`);
@@ -111,7 +140,9 @@ function renderParagraph(markdown: string): string {
 function renderHeading(markdown: string): string {
   return markdown
     .trimEnd()
-    .replace(/ *\n/gu, '<br>')
+    .split('\n')
+    .map((line) => trimEndOf(line, ' '))
+    .join('<br>')
     .replace(/(\s)(#+)$/u, '$1\\$2');
 }
 
@@ -123,8 +154,7 @@ function renderCode(node: JSONContent): string {
 }
 
 function renderImage({ attrs }: JSONContent): string {
-  const alt = String(attrs?.alt ?? '')
-    .replace(/\\+$/u, '')
+  const alt = trimEndOf(String(attrs?.alt ?? ''), '\\')
     .replace(/[[\]]/gu, '\\$&')
     .replace(/\s+/gu, ' ');
   const src = String(attrs?.src ?? '');

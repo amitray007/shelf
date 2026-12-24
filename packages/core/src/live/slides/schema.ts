@@ -1,12 +1,7 @@
 import { getSchema, type JSONContent, Node, mergeAttributes } from '@tiptap/core';
 import type { UniqueID } from '@tiptap/extension-unique-id';
 
-import {
-  liveDocExtensions,
-  type LiveImage,
-  liveMarkdown,
-  parseLiveMarkdown,
-} from '../doc/schema.js';
+import { liveDocExtensions, type LiveImage, liveMarkdown, trimEndOf } from '../doc/schema.js';
 import { SlotChartNode } from '../doc/chart-node.js';
 
 export { SlotChartNode as SlideChartNode } from '../doc/chart-node.js';
@@ -73,19 +68,15 @@ export function liveSlidesSchema() {
   return getSchema(liveSlidesExtensions());
 }
 
-export function parseSlideMarkdown(markdown: string): JSONContent[] {
-  return parseLiveMarkdown(markdown);
-}
+export { parseLiveMarkdown as parseSlideMarkdown } from '../doc/schema.js';
 
 function renderSlideMarkdown(slide: JSONContent): string {
   const markdown = liveMarkdown().serialize({ type: 'doc', content: slide.content ?? [] });
   // Blank lines beside a separator are not content, so edge paragraphs need a marker.
-  return (
-    markdown
-      .replace(/^(?:\n\n)+/u, (blank) => '&nbsp;\n\n'.repeat(blank.length / 2))
-      .replace(/(?:\n\n)+$/u, (blank) => '\n\n&nbsp;'.repeat(blank.length / 2))
-      .trim() || '&nbsp;'
-  );
+  const led = markdown.replace(/^(?:\n\n)+/u, (blank) => '&nbsp;\n\n'.repeat(blank.length / 2));
+  const body = trimEndOf(led, '\n');
+  const trailing = '\n\n&nbsp;'.repeat(Math.floor((led.length - body.length) / 2));
+  return `${body}${trailing}`.trim() || '&nbsp;';
 }
 
 export function renderSlidesMarkdown(deck: JSONContent): string {

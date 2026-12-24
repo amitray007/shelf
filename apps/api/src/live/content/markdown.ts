@@ -7,6 +7,7 @@ import {
   liveDocField,
   liveMarkdown,
   parseLiveMarkdown,
+  trimEndOf,
 } from '@shelf/core/live/doc';
 import { type JSONContent, liveSlidesExtensions, liveSlidesField } from '@shelf/core/live/slides';
 import { prosemirrorToYDoc } from '@tiptap/y-tiptap';
@@ -31,7 +32,7 @@ function excerpt(text: string): string {
 }
 
 function trimBlankLines(body: string): string {
-  return body.replace(/^(?:[ \t]*\n)+/u, '').replace(/[ \t\n]+$/u, '');
+  return trimEndOf(body.replace(/^(?:[ \t]*\n)+/u, ''), ' \t\n');
 }
 
 function blockText(node: JSONContent): string {
