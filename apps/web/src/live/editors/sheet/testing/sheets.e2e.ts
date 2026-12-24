@@ -408,6 +408,14 @@ for (const restored of [false, true]) {
       await expect(page.getByRole('textbox', { name: 'Formula bar' })).toHaveValue('Draft');
       await cell(3, 2).click();
       await expect(cell(1, 1)).toHaveText('Draft');
+      // Leaving now would lose the held text, so the page asks first.
+      expect(
+        await page.evaluate(() => {
+          const leave = new Event('beforeunload', { cancelable: true });
+          window.dispatchEvent(leave);
+          return leave.defaultPrevented;
+        }),
+      ).toBe(true);
       if (restored) expect((await request.post('/test/restore')).ok()).toBe(true);
     } finally {
       resumed.resolve(undefined);

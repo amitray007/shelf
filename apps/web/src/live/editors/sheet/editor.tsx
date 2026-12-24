@@ -1048,23 +1048,25 @@ function SheetEditor(props: LiveEditorProps) {
     lostInput?: string | undefined;
   }>();
   const pendingInput = useRef<string>(undefined);
+  const [holdsInput, setHoldsInput] = useState(false);
   const trackPendingInput = useCallback((input: string | undefined) => {
     pendingInput.current = input;
+    setHoldsInput(input !== undefined);
   }, []);
   const [state, setState] = useState<LiveSyncState>();
   const sync = props.sync;
   const shouldEdit = props.permission === 'edit';
-  const report = useEffectEvent((next: LiveSyncState) => {
-    setState(next);
-    props.onSync?.(next);
-  });
+  const report = useEffectEvent((next: LiveSyncState) => props.onSync?.(next));
+  useEffect(() => {
+    if (state) report({ ...state, pendingInput: holdsInput });
+  }, [holdsInput, state]);
   useEffect(() => {
     if (!sync) return;
     return connectLiveYjs({
       source: sync,
       artifactId: props.artifactId,
       edit: shouldEdit,
-      onState: (next) => report(next),
+      onState: setState,
       onDocument(provider, restored) {
         const lostInput = pendingInput.current;
         setSession((prior) =>

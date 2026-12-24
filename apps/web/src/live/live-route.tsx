@@ -80,7 +80,9 @@ export function LiveArtifactRoute() {
         ) : null
       }
       connection="offline"
-      onSync={({ save }) => setUnsaved(save.editedThrough !== null)}
+      onSync={({ save, pendingInput }) =>
+        setUnsaved(save.editedThrough !== null || pendingInput === true)
+      }
       permission={editable ? 'edit' : 'read-only'}
       {...(editable ? { sync: member } : {})}
       presence={[]}
