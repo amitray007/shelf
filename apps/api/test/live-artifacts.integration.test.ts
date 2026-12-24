@@ -280,10 +280,17 @@ suite('live artifact HTTP routes with PostgreSQL', () => {
   });
 
   it('keeps the slot limits that a new declaration omits', async () => {
-    const artifactId = await create();
+    const { schema, mode } = declaration;
+    const artifactId = await create({ slots: [{ slotName: 'declared', schema, mode }] });
+    const reader = new Pool({ connectionString: target.toString() });
+    const { rows } = await reader.query(
+      'select row_cap, retain_versions from shelf_live_slots where artifact_id = $1',
+      [artifactId],
+    );
+    await reader.end();
+    expect(rows).toEqual([{ row_cap: 10_000, retain_versions: 50 }]);
     const url = `${createPath}/${artifactId}/slots/limits`;
     const set = async (limits: { rowCap?: number; retainVersions?: number }) => {
-      const { schema, mode } = declaration;
       const response = await app.inject({
         method: 'PUT',
         url,

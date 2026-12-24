@@ -1,3 +1,4 @@
+import { LIVE_LIMITS } from '@shelf/contracts';
 import {
   LIVE_SNAPSHOT_PAYLOAD_FILE_LIMIT,
   type LiveSlot,
@@ -207,7 +208,7 @@ export function liveSlots(database: ShelfPostgresDatabase, leaseReads = false): 
         const result = await sql<LiveSlot>`
           insert into shelf_live_slots
             (artifact_id, slot_name, schema, mode, row_cap, retain_versions, stale_after_seconds)
-          values (${artifactId}, ${slotName}, ${JSON.stringify(schema)}::jsonb, ${mode}, ${rowCap ?? 10_000}, ${retainVersions ?? 50}, ${staleAfter ?? null})
+          values (${artifactId}, ${slotName}, ${JSON.stringify(schema)}::jsonb, ${mode}, ${rowCap ?? LIVE_LIMITS.defaultSlotRowCap}, ${retainVersions ?? LIVE_LIMITS.defaultSlotRetainVersions}, ${staleAfter ?? null})
           on conflict (artifact_id, slot_name) do update
           set schema = excluded.schema, mode = excluded.mode
             ${rowCap === undefined ? sql`` : sql`, row_cap = excluded.row_cap`}
