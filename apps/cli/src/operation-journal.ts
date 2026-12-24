@@ -11,7 +11,7 @@ import {
   type PublishResult,
 } from '@shelf/contracts';
 
-import { failure, usageFailure } from './output.js';
+import { failure, isDefinitiveRejection, usageFailure } from './output.js';
 import { ensurePrivateDirectory, writePrivateFileAtomically } from './secure-state.js';
 
 const MAX_JOURNAL_BYTES = 2 * 1024 * 1024;
@@ -198,6 +198,7 @@ export function publishOperationFingerprint(value: unknown): string {
 export async function openPublishOperation(
   env: Readonly<Record<string, string | undefined>>,
   fingerprint: string,
+  keyPrefix = 'publish',
 ): Promise<PublishOperationJournal> {
   const directory = join(dataDirectory(env), 'operations');
   await ensurePrivateDirectory(
@@ -211,7 +212,7 @@ export async function openPublishOperation(
     const created: PublishOperationRecord = {
       version: 1,
       fingerprint,
-      publishIdempotencyKey: `publish-${randomUUID()}`,
+      publishIdempotencyKey: `${keyPrefix}-${randomUUID()}`,
       shareIdempotencyKey: `share-${randomUUID()}`,
       publish: null,
     };
@@ -253,4 +254,41 @@ export async function openPublishOperation(
       });
     },
   };
+}
+
+export interface KeyedOperation<T> {
+  readonly output: T;
+  readonly finalize: (() => Promise<void>) | undefined;
+}
+
+/** Runs one request with the supplied key, or with a journaled key that a retry reuses. */
+export async function runKeyedOperation<T>(
+  env: Readonly<Record<string, string | undefined>>,
+  options: {
+    readonly idempotencyKey: string | undefined;
+    readonly keyPrefix: string;
+    readonly identity: unknown;
+  },
+  operation: (idempotencyKey: string) => Promise<T>,
+): Promise<KeyedOperation<T>> {
+  if (options.idempotencyKey !== undefined) {
+    if (options.idempotencyKey.length === 0 || options.idempotencyKey.length > 128) {
+      throw usageFailure('The idempotency key is invalid.');
+    }
+    return { output: await operation(options.idempotencyKey), finalize: undefined };
+  }
+  const journal = await openPublishOperation(
+    env,
+    publishOperationFingerprint([options.keyPrefix, options.identity]),
+    options.keyPrefix,
+  );
+  try {
+    return {
+      output: await operation(journal.record.publishIdempotencyKey),
+      finalize: journal.complete,
+    };
+  } catch (error) {
+    if (isDefinitiveRejection(error)) await journal.complete();
+    throw error;
+  }
 }

@@ -276,6 +276,7 @@ export interface ArtifactCommentMutationOptions {
 export interface ReplyArtifactCommentOptions extends ArtifactCommentMutationOptions {
   body: string;
   displayName?: string;
+  idempotencyKey: string;
 }
 
 export interface CreateArtifactCommentOptions {
@@ -286,6 +287,7 @@ export interface CreateArtifactCommentOptions {
   anchor: CommentAnchor;
   body: string;
   displayName?: string;
+  idempotencyKey: string;
   token: string;
   allowInsecureLoopback?: boolean;
 }
@@ -1208,6 +1210,7 @@ export async function replyArtifactComment(
         ...(options.displayName === undefined ? {} : { displayName: options.displayName }),
       }),
       expectedStatus: 201,
+      idempotencyKey: options.idempotencyKey,
     },
     dependencies,
     isCommentPost,
@@ -1234,6 +1237,7 @@ export async function createArtifactComment(
         ...(options.displayName === undefined ? {} : { displayName: options.displayName }),
       }),
       expectedStatus: 201,
+      idempotencyKey: options.idempotencyKey,
     },
     dependencies,
     isCommentThread,

@@ -48,7 +48,7 @@ async function run(
   let stdout = '';
   let stderr = '';
   const code = await runCli(['node', 'shelf', 'live', ...args, '--url', origin], {
-    env: { SHELF_TOKEN: 'token-secret', SHELF_DATA_DIR: dataDirectory },
+    env: { SHELF_TOKEN: 'token-secret', SHELF_DATA_DIR: dataDirectory ?? (await temporaryDir()) },
     ...(input === undefined ? {} : { stdin: Readable.from([Buffer.from(input)]) }),
     fetch,
     stdout: (text) => {
@@ -96,9 +96,35 @@ describe('shelf live', () => {
       new URL(base),
       expect.objectContaining({
         method: 'POST',
-        body: JSON.stringify(payload),
+        body: expect.any(String),
       }),
     );
+    expect(JSON.parse(String(fetch.mock.calls[0]?.[1]?.body))).toEqual({
+      ...payload,
+      idempotencyKey: expect.any(String),
+    });
+  });
+
+  it('reuses the generated create key after a lost reply, with a new key after success', async () => {
+    const directory = await temporaryDir();
+    const bodies: { idempotencyKey: string }[] = [];
+    const fetch = vi.fn<typeof globalThis.fetch>().mockImplementation(async (_url, request) => {
+      bodies.push(JSON.parse(String(request?.body)));
+      if (bodies.length === 1) throw new Error('reply lost');
+      return Response.json(
+        { ...common, workspaceId, kind: 'live', liveType: 'doc', editMode: 'open', epoch: 1 },
+        { status: 201 },
+      );
+    });
+    const text = ['--title', 'Report', '--description', 'Revenue'];
+    const args = ['create', '--workspace', workspaceId, '--type', 'doc', ...text];
+    expect((await run(fetch, args, directory)).code).toBe(6);
+    expect((await run(fetch, args, directory)).code).toBe(0);
+    expect((await run(fetch, args, directory)).code).toBe(0);
+    expect((await run(fetch, [...args, '--idempotency-key', 'mine'], directory)).code).toBe(0);
+    expect(bodies[1]).toEqual(bodies[0]);
+    expect(bodies[2]?.idempotencyKey).not.toBe(bodies[0]?.idempotencyKey);
+    expect(bodies[3]?.idempotencyKey).toBe('mine');
   });
 
   it.each([
@@ -370,6 +396,7 @@ describe('live imports and exports', () => {
       title: 'Draft',
       description: 'Agenda',
       importContent: { format: 'markdown', content },
+      idempotencyKey: expect.any(String),
     });
   });
 

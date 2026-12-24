@@ -52,7 +52,7 @@ import {
   resolveRemoteContext,
   resolveWorkspaceContext,
 } from '../context.js';
-import { openPublishOperation } from '../operation-journal.js';
+import { openPublishOperation, runKeyedOperation } from '../operation-journal.js';
 import { failure, isDefinitiveRejection, usageFailure } from '../output.js';
 import type { CliRuntime } from '../runtime.js';
 
@@ -382,6 +382,7 @@ export function registerLiveCommands(
     .requiredOption('--description <description>', 'artifact description')
     .option('--from <file>', 'import Markdown into a doc or slides, or CSV or XLSX into a sheet')
     .option('--slots <file>', 'JSON array of slot declarations, or - for stdin')
+    .option('--idempotency-key <key>', 'stable operation key for retries')
     .action(
       async (
         options: RemoteContextOptions & {
@@ -390,6 +391,7 @@ export function registerLiveCommands(
           description: string;
           slots?: string;
           from?: string;
+          idempotencyKey?: string;
         },
       ) => {
         validateLiveType(options.type);
@@ -406,14 +408,27 @@ export function registerLiveCommands(
         };
         if (!Value.Check(LiveCreateRequestSchema, body))
           throw usageFailure('The live create options are invalid.');
-        finish(
-          await requestLiveArtifact(
-            context,
-            { path: '', method: 'POST', body, expectedStatus: 201 },
-            LiveCreateResultSchema,
-            runtime.fetch,
-          ),
+        const { output, finalize } = await runKeyedOperation(
+          runtime.env,
+          {
+            idempotencyKey: options.idempotencyKey,
+            keyPrefix: 'live-create',
+            identity: [context.installationUrl, options.profile, body],
+          },
+          (idempotencyKey) =>
+            requestLiveArtifact(
+              context,
+              {
+                path: '',
+                method: 'POST',
+                body: { ...body, idempotencyKey },
+                expectedStatus: 201,
+              },
+              LiveCreateResultSchema,
+              runtime.fetch,
+            ),
         );
+        finish(output, finalize);
       },
     );
 

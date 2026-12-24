@@ -1,4 +1,7 @@
-import { describe, expect, it, vi } from 'vitest';
+import { mkdtempSync, rmSync } from 'node:fs';
+import { tmpdir } from 'node:os';
+import { join } from 'node:path';
+import { afterEach, describe, expect, it, vi } from 'vitest';
 
 import { runCli } from '../src/index.js';
 
@@ -39,19 +42,31 @@ const thread = {
   ],
 };
 
+const directories: string[] = [];
+
+afterEach(() => {
+  for (const path of directories.splice(0)) rmSync(path, { recursive: true, force: true });
+});
+
+function temporaryDirectory(): string {
+  const directory = mkdtempSync(join(tmpdir(), 'shelf-comments-cli-'));
+  directories.push(directory);
+  return directory;
+}
+
 function capture() {
   let value = '';
   return { write: (chunk: string) => (value += chunk), value: () => value };
 }
 
-function runtime(fetch: typeof globalThis.fetch) {
+function runtime(fetch: typeof globalThis.fetch, dataDirectory = temporaryDirectory()) {
   const stdout = capture();
   const stderr = capture();
   return {
     stdout,
     stderr,
     value: {
-      env: { SHELF_TOKEN: 'secret-token' },
+      env: { SHELF_TOKEN: 'secret-token', SHELF_DATA_DIR: dataDirectory },
       stdout: stdout.write,
       stderr: stderr.write,
       fetch,
@@ -339,6 +354,35 @@ describe('shelf comments', () => {
     expect(fetch).not.toHaveBeenCalled();
     expect(JSON.parse(output.stderr.value())).toMatchObject({ error: { code: 'INVALID_REQUEST' } });
   });
+
+  it.each([
+    ['reply', ['--thread', ids.thread], thread.posts[0]],
+    ['create', ['--share', ids.share, '--revision', ids.revision], thread],
+  ] as const)(
+    'reuses the generated %s key after a lost reply, with a new key after success',
+    async (command, target, result) => {
+      const directory = temporaryDirectory();
+      const keys: (string | null)[] = [];
+      const fetch = vi.fn<typeof globalThis.fetch>(async (_url, request) => {
+        keys.push(new Headers(request?.headers).get('idempotency-key'));
+        if (keys.length === 1) throw new Error('reply lost');
+        return Response.json(result, { status: 201 });
+      });
+      const context = ['--url', 'https://shelf.example', '--workspace', 'workspace-main'];
+      const comment = ['--artifact', ids.artifact, ...target, '--body', 'Done.'];
+      const args = ['node', 'shelf', 'comments', command, ...context, ...comment];
+      expect(await runCli(args, runtime(fetch, directory).value)).toBe(6);
+      expect(await runCli(args, runtime(fetch, directory).value)).toBe(0);
+      expect(await runCli(args, runtime(fetch, directory).value)).toBe(0);
+      expect(
+        await runCli([...args, '--idempotency-key', 'mine'], runtime(fetch, directory).value),
+      ).toBe(0);
+      expect(keys[0]).toMatch(new RegExp(`^comment-${command}-[0-9a-f-]{36}$`, 'u'));
+      expect(keys[1]).toBe(keys[0]);
+      expect(keys[2]).not.toBe(keys[0]);
+      expect(keys[3]).toBe('mine');
+    },
+  );
 
   it('summarizes comment activity for a batch of artifacts', async () => {
     const summaries = {
