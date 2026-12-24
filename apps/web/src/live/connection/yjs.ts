@@ -19,6 +19,8 @@ const MAX_DELAY = 15_000;
 const MAX_EPOCH_RETRIES = 5;
 const EPOCH_STABILITY_MS = 30_000;
 const SAVE_ACK_TIMEOUT_MS = 15_000;
+// Edits and carets each send one frame per window, which stays under the server's 32 per second.
+const FLUSH_DELAY_MS = 100;
 const DISCARDED_EDITS_NOTICE =
   'Some of your last edits were not saved because the artifact was locked or restored. Check the content before you continue.';
 const SYNC_STEP_TWO = 1;
@@ -231,7 +233,8 @@ export function connectLiveYjs(options: YjsConnectionOptions): () => void {
     address.protocol = address.protocol === 'https:' ? 'wss:' : 'ws:';
     const tracker = createLiveSaveTracker(saveIds);
     const queuedEdits = new Set<Uint8Array>();
-    const saveProgress = () => tracker.progress(queuedEdits.size > 0);
+    let bufferedEdit = false;
+    const saveProgress = () => tracker.progress(bufferedEdit || queuedEdits.size > 0);
     let ended = false;
     let readyAt: number | undefined;
     let publishQueued = false;
@@ -266,6 +269,7 @@ export function connectLiveYjs(options: YjsConnectionOptions): () => void {
           super.send(bytes);
           return;
         }
+        if (frame === 'edit') bufferedEdit = false;
         const edit = frame === 'edit' || replay;
         // Hocuspocus calls send again when it flushes its queue. Assign IDs in wire order.
         if (this.webSocket?.readyState !== WebSocket.OPEN) {
@@ -306,6 +310,7 @@ export function connectLiveYjs(options: YjsConnectionOptions): () => void {
           token: ticket,
           document: new Doc(),
           websocketProvider: socket,
+          flushDelay: FLUSH_DELAY_MS,
         }),
       };
     }
@@ -361,6 +366,12 @@ export function connectLiveYjs(options: YjsConnectionOptions): () => void {
       if (previous !== undefined && previous !== current) retireSession(previous);
       publish();
     }
+    function edited(_update: Uint8Array, origin: unknown) {
+      if (origin === provider) return;
+      bufferedEdit = true;
+      publish();
+    }
+    if (editable) provider.document.on('update', edited);
     provider.on('synced', synced);
     provider.on('authenticationFailed', authenticationFailed);
     provider.on('awarenessUpdate', publish);
@@ -369,6 +380,7 @@ export function connectLiveYjs(options: YjsConnectionOptions): () => void {
       ended = true;
       clearTimeout(deadline);
       clearTimeout(saveDeadline);
+      provider.document.off('update', edited);
       provider.off('synced', synced);
       provider.off('authenticationFailed', authenticationFailed);
       provider.off('awarenessUpdate', publish);
@@ -384,6 +396,7 @@ export function connectLiveYjs(options: YjsConnectionOptions): () => void {
   report('connecting');
   void connect();
   return () => {
+    session?.provider.flushPendingUpdates();
     controller.abort();
     clearTimeout(timeout);
     disconnect?.();

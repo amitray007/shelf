@@ -12,7 +12,7 @@ import { expect, it, vi } from 'vitest';
 
 import { connectLiveYjs, decodeOutgoingFrame, type YjsConnectionOptions } from './yjs.js';
 
-it('counts an edit queued during reconnect only once when the socket flushes it', async () => {
+function openTransport() {
   const sockets: TestSocket[] = [];
   class TestSocket extends EventTarget {
     static readonly OPEN = 1;
@@ -75,6 +75,24 @@ it('counts an edit queued during reconnect only once when the socket flushes it'
     onState,
     onDocument,
   });
+  return {
+    sockets,
+    onState,
+    onDocument,
+    stop,
+    close() {
+      stop();
+      vi.useRealTimers();
+      vi.unstubAllGlobals();
+    },
+  };
+}
+
+const editFrames = (sent: readonly Uint8Array[]) =>
+  sent.map(decodeOutgoingFrame).filter((type) => type === 'edit').length;
+
+it('counts an edit queued during reconnect only once when the socket flushes it', async () => {
+  const { sockets, onState, onDocument, close } = openTransport();
   try {
     await vi.advanceTimersByTimeAsync(0);
     const first = sockets[0];
@@ -88,12 +106,11 @@ it('counts an edit queued during reconnect only once when the socket flushes it'
     const reconnecting = sockets[1];
     assert.ok(reconnecting);
     provider.document.getMap('doc').set('during-reconnect', true);
+    await vi.advanceTimersByTimeAsync(100);
     expect(reconnecting.sent).toEqual([]);
 
     await reconnecting.sync();
-    expect(
-      reconnecting.sent.map(decodeOutgoingFrame).filter((type) => type === 'edit'),
-    ).toHaveLength(1);
+    expect(editFrames(reconnecting.sent)).toBe(1);
     reconnecting.receive(MessageType.Stateless, (encoder) => writeVarString(encoder, 'saved: 1'));
     await vi.advanceTimersByTimeAsync(0);
     expect(onState.mock.lastCall?.[0]).toMatchObject({
@@ -101,8 +118,41 @@ it('counts an edit queued during reconnect only once when the socket flushes it'
       save: { editedThrough: null, persistedThrough: 1 },
     });
   } finally {
+    close();
+  }
+});
+
+it('sends rapid edits in one frame and reports them unsaved from the first change', async () => {
+  const { sockets, onState, onDocument, stop, close } = openTransport();
+  try {
+    await vi.advanceTimersByTimeAsync(0);
+    const socket = sockets[0];
+    assert.ok(socket);
+    await socket.sync();
+    await vi.advanceTimersByTimeAsync(0);
+    const map = onDocument.mock.lastCall?.[0].document.getMap('doc');
+    assert.ok(map);
+
+    for (let index = 0; index < 20; index += 1) map.set('value', index);
+    await vi.advanceTimersByTimeAsync(0);
+    expect(editFrames(socket.sent)).toBe(0);
+    expect(onState.mock.lastCall?.[0].save.editedThrough).toBe(1);
+    await vi.advanceTimersByTimeAsync(100);
+    expect(editFrames(socket.sent)).toBe(1);
+    socket.receive(MessageType.Stateless, (encoder) => writeVarString(encoder, 'saved: 1'));
+    await vi.advanceTimersByTimeAsync(0);
+    expect(onState.mock.lastCall?.[0].save).toEqual({ editedThrough: null, persistedThrough: 1 });
+
+    map.set('value', 'saved but not the next change');
+    await vi.advanceTimersByTimeAsync(100);
+    map.set('value', 'buffered');
+    socket.receive(MessageType.Stateless, (encoder) => writeVarString(encoder, 'saved: 2'));
+    await vi.advanceTimersByTimeAsync(0);
+    expect(onState.mock.lastCall?.[0].save).toEqual({ editedThrough: 3, persistedThrough: 2 });
+
     stop();
-    vi.useRealTimers();
-    vi.unstubAllGlobals();
+    expect(editFrames(socket.sent)).toBe(3);
+  } finally {
+    close();
   }
 });

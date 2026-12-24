@@ -73,6 +73,7 @@ const mocks = vi.hoisted(() => {
     attach = vi.fn();
     detach = vi.fn();
     onClose = vi.fn();
+    flushPendingUpdates = vi.fn();
     destroy = vi.fn();
   }
 
