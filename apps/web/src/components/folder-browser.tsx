@@ -64,6 +64,8 @@ interface FolderBrowserProps {
   readonly loadFile: (path: string, signal: AbortSignal) => Promise<ArrayBuffer>;
   readonly loadPreviewUrl?: ((path: string) => string) | undefined;
   readonly downloadFile?: ((path: string) => void) | undefined;
+  /** Called when a file may not have loaded, including previews that fail without saying so. */
+  readonly onLoadFailed?: (() => void) | undefined;
   readonly rendererOrigin?: string | undefined;
   readonly resolution?: FolderShareResolution | undefined;
   readonly review?: FolderBrowserReview | undefined;
@@ -147,6 +149,7 @@ export function FolderBrowser({
   loadFile,
   loadPreviewUrl,
   downloadFile,
+  onLoadFailed,
   navigation,
   rendererOrigin,
   resolution,
@@ -452,6 +455,8 @@ export function FolderBrowser({
         path: selected.path,
         content: { status: 'ready', previewUrl: remote },
       });
+      // The browser loads this URL itself and does not report a refusal.
+      onLoadFailed?.();
       return () => controller.abort();
     }
     if (!requiresClientBytes(renderer) && renderer.kind !== 'image' && !sourceView) {
@@ -473,11 +478,12 @@ export function FolderBrowser({
       () => {
         if (!controller.signal.aborted) {
           setLoadedFile({ path: selected.path, content: { status: 'failed' } });
+          onLoadFailed?.();
         }
       },
     );
     return () => controller.abort();
-  }, [loadFile, loadPreviewUrl, rendererOrigin, selected]);
+  }, [loadFile, loadPreviewUrl, onLoadFailed, rendererOrigin, selected]);
 
   const fileContent: ArtifactFileContent =
     loadedFile.path === selected?.path ? loadedFile.content : { status: 'loading' };
@@ -578,6 +584,7 @@ export function FolderBrowser({
                                       : undefined
                                   }
                                   onOpenPath={openLinkedPath}
+                                  onUnavailable={onLoadFailed}
                                   path={selected.path}
                                   renderer={renderer}
                                   resolution={resolution}

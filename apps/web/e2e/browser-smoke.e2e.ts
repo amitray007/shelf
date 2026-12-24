@@ -1278,7 +1278,11 @@ test('rich protected and public media shares expose inline preview controls and 
   const publicPreviewUrls = requests.filter((url) =>
     url.includes(`/public/links/${publicPdfCode}`),
   );
-  expect(publicPreviewUrls.every((url) => new URL(url).search === '')).toBe(true);
+  expect(
+    publicPreviewUrls.every((url) =>
+      [...new URL(url).searchParams.keys()].every((key) => key === 'revisionId'),
+    ),
+  ).toBe(true);
   expect(requests.some((url) => url.includes(shareSecret))).toBe(false);
   expect(previewResponses.some((response) => [200, 206].includes(response.status))).toBe(true);
   await expectNoHorizontalOverflow(page, [page.locator('.artifact-surface')]);

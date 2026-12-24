@@ -31,7 +31,6 @@ import {
   type FolderShareResolution,
   isFileShareResolution,
   isFolderShareResolution,
-  shareRevisionAccess,
 } from './share-types.js';
 import { retryViewerRequest } from './viewer-retry.js';
 
@@ -399,10 +398,8 @@ export function viewerShareActionUrl(
     throw new PublicShareUnavailableError();
   }
   const query = new URLSearchParams();
-  if (
-    authority.accessType === 'public' &&
-    (resolution.target.mode === 'pinned' || shareRevisionAccess(resolution) === 'shared-history')
-  ) {
+  // Every read names the shown revision, so an advanced Latest link is refused, not substituted.
+  if (authority.accessType === 'public') {
     query.set('revisionId', resolution.revision.revisionId);
   }
   if (cursor !== undefined) {
@@ -410,14 +407,6 @@ export function viewerShareActionUrl(
     query.set('cursor', cursor);
   }
   return query.size === 0 ? resolution.action.path : `${resolution.action.path}?${query}`;
-}
-
-function selectedRevisionId(
-  resolution: FileShareResolution | FolderShareResolution,
-): string | undefined {
-  return resolution.target.mode === 'pinned' || shareRevisionAccess(resolution) === 'shared-history'
-    ? resolution.revision.revisionId
-    : undefined;
 }
 
 /**
@@ -432,12 +421,9 @@ export function viewerSharePreviewUrl(
   const action = viewerShareActionUrl(resolution, authority);
   const url = new URL(action, 'https://shelf.invalid');
   url.pathname += resolution.action.type === 'content' ? '/preview' : '/content/preview';
-  const revisionId = selectedRevisionId(resolution);
-  if (revisionId !== undefined) url.searchParams.set('revisionId', revisionId);
+  url.searchParams.set('revisionId', resolution.revision.revisionId);
   if (resolution.action.type === 'content') return `${url.pathname}${url.search}`;
   if (path === undefined || path.length === 0) throw new PublicShareUnavailableError();
-  if (resolution.artifact.kind === 'folder' && resolution.artifact.liveType !== undefined)
-    url.searchParams.set('revisionId', resolution.revision.revisionId);
   url.searchParams.set('path', path);
   return `${url.pathname}${url.search}`;
 }
@@ -484,20 +470,6 @@ async function resolveViewerShareOnce(
   throw new PublicShareUnavailableError();
 }
 
-// Cached bytes must come from the resolved revision, including target-only Latest links.
-// The server rejects the request if Latest advanced; this does not grant historical access.
-function cachedContentActionUrl(
-  resolution: FileShareResolution | FolderShareResolution,
-  authority: ViewerAuthority,
-  cursor?: string,
-): string {
-  const action = viewerShareActionUrl(resolution, authority, cursor);
-  if (authority.accessType === 'protected') return action;
-  const url = new URL(action, 'https://shelf.invalid');
-  url.searchParams.set('revisionId', resolution.revision.revisionId);
-  return `${url.pathname}${url.search}`;
-}
-
 export function seedViewerInlineContent(
   resolution: FileShareResolution | FolderShareResolution,
   authority: ViewerAuthority,
@@ -534,7 +506,7 @@ async function loadViewerFileBytesOnce(
   authority: ViewerAuthority,
   signal?: AbortSignal,
 ): Promise<ArrayBuffer> {
-  const url = cachedContentActionUrl(resolution, authority);
+  const url = viewerShareActionUrl(resolution, authority);
   const key = {
     accessScope: viewerAccessScope(authority),
     revisionId: resolution.revision.revisionId,
@@ -567,7 +539,7 @@ async function loadViewerFolderPageOnce(
   signal?: AbortSignal,
   cursor?: string,
 ): Promise<FolderTreePage> {
-  const url = cachedContentActionUrl(resolution, authority, cursor);
+  const url = viewerShareActionUrl(resolution, authority, cursor);
   const parsePage = (bytes: ArrayBuffer): FolderTreePage => {
     const value: unknown = JSON.parse(new TextDecoder().decode(bytes));
     if (!isFolderTreePage(value) || value.revisionId !== resolution.revision.revisionId) {
@@ -640,7 +612,7 @@ async function loadViewerFolderEntryBytesOnce(
   path: string,
   signal?: AbortSignal,
 ): Promise<ArrayBuffer> {
-  cachedContentActionUrl(resolution, authority);
+  viewerShareActionUrl(resolution, authority);
   const key = {
     accessScope: viewerAccessScope(authority),
     revisionId: resolution.revision.revisionId,
