@@ -291,5 +291,9 @@ export function createPostgresDatabase(options: PostgresDatabaseOptions): ShelfP
       : { idleTimeoutMillis: options.idleTimeoutMillis }),
     ...(options.ssl === undefined ? {} : { ssl: options.ssl }),
   });
+  // Without a listener, losing an idle connection is an uncaught exception that kills the process.
+  pool.on('error', (error: Error & { code?: string }) => {
+    console.error('Shelf lost an idle PostgreSQL connection.', error.code ?? 'no error code');
+  });
   return new Kysely<ShelfPostgresSchema>({ dialect: new PostgresDialect({ pool }) });
 }

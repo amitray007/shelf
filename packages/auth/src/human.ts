@@ -1,10 +1,18 @@
 import { betterAuth } from 'better-auth';
 import { Pool } from 'pg';
 
+/** Set only by the server, which must remove any copy a client sends. */
+export const CLIENT_ADDRESS_HEADER = 'x-shelf-client-address';
+
 export interface HumanIdentity {
   userId: string;
   email: string;
   name: string;
+}
+
+export interface AuthenticatedHuman extends HumanIdentity {
+  /** `Set-Cookie` values that extend the browser's cookie after a session refresh. */
+  refreshedCookies?: string[];
 }
 
 export interface HumanSessionIdentity {
@@ -18,7 +26,7 @@ export interface HumanAuth {
   readonly baseUrl: string;
   handle(request: Request): Promise<Response>;
   bootstrapOwner(input: BootstrapOwnerInput): Promise<HumanIdentity>;
-  authenticate(headers: Headers): Promise<HumanIdentity | undefined>;
+  authenticate(headers: Headers): Promise<AuthenticatedHuman | undefined>;
   authenticateSession?(headers: Headers): Promise<HumanSessionIdentity | undefined>;
   revokeCurrentSession(headers: Headers): Promise<void>;
   close(): Promise<void>;
@@ -78,26 +86,31 @@ export function createHumanAuth(options: CreateHumanAuthOptions): HumanAuth {
     connectionString: options.connectionString,
     options: '-c search_path=auth',
   });
+  // Without a listener, losing an idle connection is an uncaught exception that kills the process.
+  pool.on('error', (error: Error & { code?: string }) => {
+    console.error('Shelf lost an idle authentication connection.', error.code ?? 'no error code');
+  });
   const shared = {
     database: pool,
     baseURL: options.baseUrl,
     secret: options.secret,
     session: { cookieCache: { enabled: false } },
     trustedOrigins: trustedOriginsFor(options.baseUrl),
-    // `Secure` is required by both `SameSite=None` and `Partitioned`, and
-    // browsers drop the cookie without it. Shelf already refuses to serve
-    // plaintext outside loopback, so a framed deployment is always HTTPS.
-    ...(options.framed === true
-      ? {
-          advanced: {
+    advanced: {
+      ipAddress: { ipAddressHeaders: [CLIENT_ADDRESS_HEADER, 'x-forwarded-for'] },
+      // `Secure` is required by both `SameSite=None` and `Partitioned`, and
+      // browsers drop the cookie without it. Shelf already refuses to serve
+      // plaintext outside loopback, so a framed deployment is always HTTPS.
+      ...(options.framed === true
+        ? {
             defaultCookieAttributes: {
               sameSite: 'none' as const,
               secure: true,
               partitioned: true,
             },
-          },
-        }
-      : {}),
+          }
+        : {}),
+    },
   };
   const auth = betterAuth({
     ...shared,
@@ -133,12 +146,17 @@ export function createHumanAuth(options: CreateHumanAuthOptions): HumanAuth {
       };
     },
     async authenticate(headers) {
-      const session = await auth.api.getSession({ headers });
+      const { headers: responseHeaders, response: session } = await auth.api.getSession({
+        headers,
+        returnHeaders: true,
+      });
       if (session === null) return undefined;
+      const refreshedCookies = responseHeaders.getSetCookie();
       return {
         userId: session.user.id,
         email: session.user.email,
         name: session.user.name,
+        ...(refreshedCookies.length === 0 ? {} : { refreshedCookies }),
       };
     },
     async authenticateSession(headers) {

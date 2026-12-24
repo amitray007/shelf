@@ -1,9 +1,16 @@
-import type { AccessCredentialService, HumanActorResolver, HumanAuth } from '@shelf/auth';
+import {
+  type AccessCredentialService,
+  CLIENT_ADDRESS_HEADER,
+  type HumanActorResolver,
+  type HumanAuth,
+} from '@shelf/auth';
 import { AuthorizationDeniedError, type Authorizer } from '@shelf/core';
 import type { FastifyInstance, FastifyRequest } from 'fastify';
 
 import { type Authenticator, requestCredentialFor } from '../authenticate.js';
 import type { LiveRevocations } from '../live/revocations.js';
+
+const refreshedSessionCookies = new WeakMap<FastifyRequest, string[]>();
 
 function requestHeaders(request: FastifyRequest): Headers {
   const headers = new Headers();
@@ -13,6 +20,12 @@ function requestHeaders(request: FastifyRequest): Headers {
     } else if (value !== undefined) {
       headers.set(name, String(value));
     }
+  }
+  headers.delete(CLIENT_ADDRESS_HEADER);
+  // Fastify sets `ips` only when proxy trust is configured, so `ip` is then the verified client.
+  if (request.ips !== undefined) {
+    headers.delete('x-forwarded-for');
+    headers.set(CLIENT_ADDRESS_HEADER, request.ip);
   }
   return headers;
 }
@@ -44,6 +57,8 @@ export function createHybridAuthenticator(options: {
       }
       const human = await options.humanAuth.authenticate(requestHeaders(request));
       if (human === undefined) return undefined;
+      if (human.refreshedCookies !== undefined)
+        refreshedSessionCookies.set(request, human.refreshedCookies);
       const actor = await options.actors.findHumanActorByAuthUserId(human.userId);
       return actor === undefined ? undefined : { ...actor, authenticationMethod: 'human-session' };
     },
@@ -113,6 +128,10 @@ export async function registerHumanAuthRoutes(
   humanAuth: HumanAuth,
   revocations?: LiveRevocations,
 ): Promise<void> {
+  app.addHook('onSend', async (request, reply) => {
+    const cookies = refreshedSessionCookies.get(request);
+    if (cookies !== undefined) reply.header('set-cookie', cookies);
+  });
   app.route({
     method: ['GET', 'POST'],
     url: '/api/auth/*',
