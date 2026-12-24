@@ -1,6 +1,9 @@
 import { betterAuth } from 'better-auth';
 import { Pool } from 'pg';
 
+/** Set only by the server, which must remove any copy a client sends. */
+export const CLIENT_ADDRESS_HEADER = 'x-shelf-client-address';
+
 export interface HumanIdentity {
   userId: string;
   email: string;
@@ -88,20 +91,21 @@ export function createHumanAuth(options: CreateHumanAuthOptions): HumanAuth {
     secret: options.secret,
     session: { cookieCache: { enabled: false } },
     trustedOrigins: trustedOriginsFor(options.baseUrl),
-    // `Secure` is required by both `SameSite=None` and `Partitioned`, and
-    // browsers drop the cookie without it. Shelf already refuses to serve
-    // plaintext outside loopback, so a framed deployment is always HTTPS.
-    ...(options.framed === true
-      ? {
-          advanced: {
+    advanced: {
+      ipAddress: { ipAddressHeaders: [CLIENT_ADDRESS_HEADER, 'x-forwarded-for'] },
+      // `Secure` is required by both `SameSite=None` and `Partitioned`, and
+      // browsers drop the cookie without it. Shelf already refuses to serve
+      // plaintext outside loopback, so a framed deployment is always HTTPS.
+      ...(options.framed === true
+        ? {
             defaultCookieAttributes: {
               sameSite: 'none' as const,
               secure: true,
               partitioned: true,
             },
-          },
-        }
-      : {}),
+          }
+        : {}),
+    },
   };
   const auth = betterAuth({
     ...shared,

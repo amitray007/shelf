@@ -1,4 +1,9 @@
-import type { AccessCredentialService, HumanActorResolver, HumanAuth } from '@shelf/auth';
+import {
+  type AccessCredentialService,
+  CLIENT_ADDRESS_HEADER,
+  type HumanActorResolver,
+  type HumanAuth,
+} from '@shelf/auth';
 import { AuthorizationDeniedError, type Authorizer } from '@shelf/core';
 import type { FastifyInstance, FastifyRequest } from 'fastify';
 
@@ -13,6 +18,12 @@ function requestHeaders(request: FastifyRequest): Headers {
     } else if (value !== undefined) {
       headers.set(name, String(value));
     }
+  }
+  headers.delete(CLIENT_ADDRESS_HEADER);
+  // Fastify sets `ips` only when proxy trust is configured, so `ip` is then the verified client.
+  if (request.ips !== undefined) {
+    headers.delete('x-forwarded-for');
+    headers.set(CLIENT_ADDRESS_HEADER, request.ip);
   }
   return headers;
 }
