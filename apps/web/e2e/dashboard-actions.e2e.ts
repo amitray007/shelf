@@ -19,6 +19,32 @@ async function deleteArtifact(page: Page, name: string): Promise<void> {
     .click();
 }
 
+test('an undone deletion returns only to the page that holds the artifact', async ({
+  context,
+  page,
+}, testInfo) => {
+  await isolateFixtureState(context, `undo-${testInfo.project.name}`);
+  await page.route(`**/api/v1/workspaces/${workspaceId}/artifacts?*`, async (route) => {
+    const url = new URL(route.request().url());
+    url.searchParams.set('limit', '1');
+    await route.continue({ url: url.href });
+  });
+  await page.goto(artifactsPath);
+  const rows = page.getByRole('table', { name: 'Artifacts' }).locator('tbody tr');
+  await expect(rows).toHaveCount(1);
+  const firstName = ((await rows.getByRole('link').first().textContent()) ?? '').trim();
+  await deleteArtifact(page, firstName);
+  await expect(page.getByRole('link', { name: firstName, exact: true })).toHaveCount(0);
+  await page.getByRole('button', { name: 'Undo deletion' }).click();
+  await expect(page.getByRole('link', { name: firstName, exact: true })).toBeVisible();
+  await expect(rows).toHaveCount(1);
+
+  await page.getByRole('link', { name: /Next/u }).click();
+  await expect(page).toHaveURL(/cursor=/u);
+  await expect(page.getByRole('link', { name: firstName, exact: true })).toHaveCount(0);
+  await expect(rows).toHaveCount(1);
+});
+
 test('the Trash recovery link includes the server address', async ({
   baseURL,
   context,
