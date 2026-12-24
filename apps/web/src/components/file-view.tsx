@@ -641,6 +641,7 @@ export function SourceView({
   const handleKeyboardNavigation = (event: ReactKeyboardEvent<HTMLElement>) => {
     if (!sourceLineSelectionEnabled(settings) || !settings.keyboardNavigation) return;
     if (event.metaKey || event.ctrlKey || event.altKey) return;
+    if (event.target instanceof Element && event.target.closest('input, textarea') !== null) return;
     const currentLine = selectedLines?.end ?? 1;
     let nextLine: number | undefined;
     if (event.key === 'ArrowUp') nextLine = Math.max(1, currentLine - 1);
