@@ -33,7 +33,6 @@ import type {
   ShareIdGenerator,
   ShareRepository,
   StoredShare,
-  StoredShareRevision,
   StoredShareRevisionNumber,
 } from './ports.js';
 
@@ -412,6 +411,17 @@ function encodeCursor(value: { createdAt: string; shareId: string }): string {
   return Buffer.from(JSON.stringify({ v: 1, ...value }), 'utf8').toString('base64url');
 }
 
+function matchesArtifactScope(
+  artifact: StoredArtifact | undefined,
+  request: { installationId: string; workspaceId: string; artifactId: string },
+): artifact is StoredArtifact {
+  return (
+    artifact?.artifactId === request.artifactId &&
+    artifact.installationId === request.installationId &&
+    artifact.workspaceId === request.workspaceId
+  );
+}
+
 export function createShareLifecycleService(dependencies: {
   authorizer: Authorizer;
   shares: ShareRepository;
@@ -423,6 +433,36 @@ export function createShareLifecycleService(dependencies: {
   const clock = dependencies.clock ?? defaultClock;
   const generateShareId = dependencies.generateShareId ?? defaultShareId;
   const generatePublicCode = dependencies.generatePublicCode ?? defaultPublicCode;
+  const managedRevisionNumbers = async (
+    scope: { installationId: string; workspaceId: string },
+    revisionIds: readonly string[],
+  ): Promise<StoredShareRevisionNumber[]> => {
+    try {
+      return await dependencies.shares.findManagedRevisionNumbers({
+        installationId: scope.installationId,
+        workspaceId: scope.workspaceId,
+        revisionIds,
+      });
+    } catch (error) {
+      throw boundaryFailure('SERVICE_UNAVAILABLE', 'Pinned share revision lookup failed.', error);
+    }
+  };
+  const findShareArtifact = async (request: {
+    installationId: string;
+    workspaceId: string;
+    artifactId: string;
+    signal?: AbortSignal;
+  }): Promise<StoredArtifact> => {
+    let artifact: StoredArtifact | undefined;
+    try {
+      request.signal?.throwIfAborted();
+      artifact = await dependencies.shares.findArtifactForShare(request.artifactId);
+    } catch (error) {
+      throw boundaryFailure('SERVICE_UNAVAILABLE', 'Artifact lookup failed.', error);
+    }
+    if (!matchesArtifactScope(artifact, request)) throw new ArtifactNotFoundError();
+    return artifact;
+  };
   const pinnedRevisionNumbers = async (
     scope: { installationId: string; workspaceId: string },
     shares: readonly StoredShare[],
@@ -431,16 +471,9 @@ export function createShareLifecycleService(dependencies: {
       target.mode === 'pinned' ? [{ shareId, artifactId, revisionId: target.revisionId }] : [],
     );
     if (pins.length === 0) return new Map();
-    let revisions: StoredShareRevisionNumber[];
-    try {
-      revisions = await dependencies.shares.findManagedRevisionNumbers({
-        installationId: scope.installationId,
-        workspaceId: scope.workspaceId,
-        revisionIds: [...new Set(pins.map((pin) => pin.revisionId))],
-      });
-    } catch (error) {
-      throw boundaryFailure('SERVICE_UNAVAILABLE', 'Pinned share revision lookup failed.', error);
-    }
+    const revisions = await managedRevisionNumbers(scope, [
+      ...new Set(pins.map((pin) => pin.revisionId)),
+    ]);
     const byRevisionId = new Map(revisions.map((revision) => [revision.revisionId, revision]));
     return new Map(
       pins.flatMap(({ shareId, artifactId, revisionId }) => {
@@ -466,6 +499,8 @@ export function createShareLifecycleService(dependencies: {
     purpose?: 'artifact-default' | 'artifact-recovery';
     commentPolicy?: CommentPolicy;
     revisionAccess?: RevisionAccess;
+    /** An artifact in Trash. It is recovered only when this request will create a new share. */
+    trashed?: { artifact: StoredArtifact; recover: () => Promise<unknown> };
   }): Promise<ShareCreateResult> => {
     validateIdentity(request, { requestId: true, idempotencyKey: true });
     const target = request.target ?? { mode: 'latest' as const };
@@ -538,21 +573,8 @@ export function createShareLifecycleService(dependencies: {
           })
         : undefined;
 
-    let artifact: StoredArtifact | undefined;
-    try {
-      request.signal?.throwIfAborted();
-      artifact = await dependencies.shares.findArtifactForShare(request.artifactId);
-    } catch (error) {
-      throw boundaryFailure('SERVICE_UNAVAILABLE', 'Artifact lookup failed.', error);
-    }
-    if (
-      artifact === undefined ||
-      artifact.artifactId !== request.artifactId ||
-      artifact.installationId !== request.installationId ||
-      artifact.workspaceId !== request.workspaceId
-    ) {
-      throw new ArtifactNotFoundError();
-    }
+    let artifact = request.trashed?.artifact ?? (await findShareArtifact(request));
+    if (!matchesArtifactScope(artifact, request)) throw new ArtifactNotFoundError();
 
     await dependencies.authorizer.authorize(
       {
@@ -575,20 +597,8 @@ export function createShareLifecycleService(dependencies: {
     request.signal?.throwIfAborted();
 
     if (target.mode === 'pinned') {
-      let pinned: StoredShareRevision | undefined;
-      try {
-        pinned = await dependencies.shares.findRevisionForShare(target.revisionId);
-      } catch (error) {
-        throw boundaryFailure('SERVICE_UNAVAILABLE', 'Revision lookup failed.', error);
-      }
-      if (
-        pinned === undefined ||
-        pinned.revision.revisionId !== target.revisionId ||
-        pinned.installationId !== request.installationId ||
-        pinned.workspaceId !== request.workspaceId ||
-        pinned.artifactId !== request.artifactId ||
-        (pinned.revision.kind ?? 'file') !== (artifact.kind ?? 'file')
-      ) {
+      const [pinned] = await managedRevisionNumbers(request, [target.revisionId]);
+      if (pinned?.revisionId !== target.revisionId || pinned.artifactId !== request.artifactId) {
         throw new RevisionNotFoundError();
       }
     }
@@ -657,6 +667,11 @@ export function createShareLifecycleService(dependencies: {
       throw new InvalidShareRequestError([
         { field: 'expiresAt', reason: 'finite Public shares cannot exceed 30 days' },
       ]);
+    }
+
+    if (request.trashed !== undefined) {
+      await request.trashed.recover();
+      artifact = await findShareArtifact(request);
     }
 
     const shareId = generateShareId();
@@ -770,21 +785,7 @@ export function createShareLifecycleService(dependencies: {
           { field: 'artifactId', reason: 'must be a valid opaque artifact ID' },
         ]);
       }
-      let artifact: StoredArtifact | undefined;
-      try {
-        request.signal?.throwIfAborted();
-        artifact = await dependencies.shares.findArtifactForShare(request.artifactId);
-      } catch (error) {
-        throw boundaryFailure('SERVICE_UNAVAILABLE', 'Artifact lookup failed.', error);
-      }
-      if (
-        artifact === undefined ||
-        artifact.artifactId !== request.artifactId ||
-        artifact.installationId !== request.installationId ||
-        artifact.workspaceId !== request.workspaceId
-      ) {
-        throw new ArtifactNotFoundError();
-      }
+      await findShareArtifact(request);
       await dependencies.authorizer.authorize(
         {
           installationId: request.installationId,

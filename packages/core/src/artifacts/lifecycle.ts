@@ -418,6 +418,15 @@ export function createArtifactLifecycleService(dependencies: {
     }): Promise<Artifact> {
       validateRecoveryRequest(request);
       const state = await deletionState(request);
+      await dependencies.authorizer.authorize(
+        {
+          installationId: request.installationId,
+          workspaceId: state.artifact.workspaceId,
+          actorId: request.actorId,
+          action: READ_REVISION_OPERATION,
+        },
+        request.signal,
+      );
       const namespace: ArtifactRecoveryIdempotencyNamespace = {
         installationId: request.installationId,
         workspaceId: state.artifact.workspaceId,

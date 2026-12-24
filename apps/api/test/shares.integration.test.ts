@@ -393,6 +393,40 @@ describe('share HTTP boundary', () => {
     expect((await establishSession(app, shareId, secret)).statusCode).toBe(404);
   });
 
+  it('takes an artifact out of Trash only when a share request creates a link', async () => {
+    const app = await fixture();
+    const published = await publishFile(app, 'trashed', 'publish-trashed-share');
+    const artifactId = published.json().artifactId as string;
+    const headers = { authorization: 'Bearer test' };
+    const status = async () =>
+      (await app.inject({ url: `/api/v1/artifacts/${artifactId}`, headers })).statusCode;
+    const original = await createShare(app, artifactId, 'share-before-delete');
+    await app.inject({ method: 'DELETE', url: `/api/v1/artifacts/${artifactId}`, headers });
+
+    const expired = await createShare(
+      app,
+      artifactId,
+      'share-expired',
+      latestTarget(),
+      '2020-01-01T00:00:00.000Z',
+    );
+    expect(expired.statusCode).toBe(400);
+    expect(await status()).toBe(404);
+
+    const replayed = await createShare(app, artifactId, 'share-before-delete');
+    expect(replayed.json()).toMatchObject({
+      shareId: original.json().shareId,
+      status: 'revoked',
+      replayed: true,
+    });
+    expect(await status()).toBe(404);
+
+    const created = await createShare(app, artifactId, 'share-after-delete');
+    expect(created.statusCode, created.body).toBe(201);
+    expect(created.json()).toMatchObject({ status: 'active', replayed: false });
+    expect(await status()).toBe(200);
+  });
+
   it('linearizes concurrent share creation retries into one canonical capability', async () => {
     const app = await fixture();
     const published = await publishFile(app, 'concurrent', 'publish-concurrent');
