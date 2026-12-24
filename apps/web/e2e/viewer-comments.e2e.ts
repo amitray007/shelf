@@ -1,6 +1,6 @@
 import { expect, type Page, test } from '@playwright/test';
 
-import { shareSecret, xlsxShareId, yamlShareId } from './fixtures.js';
+import { folderShareId, shareSecret, xlsxShareId, yamlShareId } from './fixtures.js';
 
 async function allowSharedComments(page: Page, shareId: string): Promise<void> {
   await page.route(`**/api/v1/public/shares/${shareId}/sessions`, async (route) => {
@@ -17,6 +17,29 @@ async function allowSharedComments(page: Page, shareId: string): Promise<void> {
     });
   });
 }
+
+test('a folder comment draft stays with the file it was written on', async ({ page }) => {
+  await allowSharedComments(page, folderShareId);
+  await page.goto(`/s/${folderShareId}#${shareSecret}`);
+  await expect(page.getByRole('region', { name: 'Folder browser' })).toBeVisible();
+  const draft = page.getByRole('textbox', { name: 'Start a discussion…' });
+  const context = page.locator('.review-composer-context');
+  const openFile = async (name: string) => {
+    await page.getByRole('tab', { name: 'Show file tree' }).click();
+    await page.getByRole('treeitem', { name }).click();
+    await page.getByRole('tab', { name: 'Show discussion', exact: true }).click();
+    await expect(context).toContainText(name);
+  };
+  await openFile('README.md');
+  await draft.fill('About the README.');
+  await openFile('checksums.txt');
+  await expect(draft).toHaveValue('');
+  await draft.fill('About the checksums.');
+  await openFile('README.md');
+  await expect(draft).toHaveValue('About the README.');
+  await openFile('checksums.txt');
+  await expect(draft).toHaveValue('About the checksums.');
+});
 
 test('arrow, Home, and End keys move the caret inside a line comment', async ({ page }) => {
   await allowSharedComments(page, yamlShareId);
