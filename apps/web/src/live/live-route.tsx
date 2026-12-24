@@ -1,3 +1,4 @@
+import { useState } from 'react';
 import type { LoaderFunctionArgs } from 'react-router';
 import { useLoaderData, useParams } from 'react-router';
 
@@ -6,6 +7,7 @@ import { PhoneBackLink } from '../dashboard/phone-navigation.js';
 import { isLiveType } from './editor-host.js';
 import type { LiveType } from './editor-module.js';
 import { LiveViewer } from './live-viewer.js';
+import { useUnsavedEditsGuard } from './unsaved-edits-guard.js';
 
 interface LiveArtifact {
   readonly artifactId: string;
@@ -57,6 +59,8 @@ export function LiveArtifactRoute() {
   const artifact = useLoaderData<typeof liveArtifactLoader>();
   const { workspaceId = '' } = useParams();
   const phone = usePhone();
+  const [unsaved, setUnsaved] = useState(false);
+  useUnsavedEditsGuard(unsaved);
 
   const editable =
     artifact.liveType === 'doc' ||
@@ -76,6 +80,7 @@ export function LiveArtifactRoute() {
         ) : null
       }
       connection="offline"
+      onSync={({ save }) => setUnsaved(save.editedThrough !== null)}
       permission={editable ? 'edit' : 'read-only'}
       {...(editable ? { sync: member } : {})}
       presence={[]}

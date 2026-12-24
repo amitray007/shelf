@@ -19,6 +19,8 @@ const MAX_DELAY = 15_000;
 const MAX_EPOCH_RETRIES = 5;
 const EPOCH_STABILITY_MS = 30_000;
 const SAVE_ACK_TIMEOUT_MS = 15_000;
+const DISCARDED_EDITS_NOTICE =
+  'Some of your last edits were not saved because the artifact was locked or restored. Check the content before you continue.';
 const SYNC_STEP_TWO = 1;
 const SYNC_UPDATE = 2;
 
@@ -169,7 +171,7 @@ export function connectLiveYjs(options: YjsConnectionOptions): () => void {
     options.onState({
       connection,
       presence: [],
-      save: { editedThrough: null, persistedThrough: null },
+      save: { editedThrough: lostEdits ? 1 : null, persistedThrough: null },
       permission: 'read-only',
       lostEdits,
       editNotice,
@@ -348,8 +350,10 @@ export function connectLiveYjs(options: YjsConnectionOptions): () => void {
       clearTimeout(deadline);
       readyAt = Date.now();
       delay = INITIAL_DELAY;
-      if (saveProgress().editedThrough === null) lostEdits = false;
       const previous = displayed;
+      if (lostEdits && previous !== undefined && previous !== current)
+        editNotice = DISCARDED_EDITS_NOTICE;
+      if (saveProgress().editedThrough === null) lostEdits = false;
       displayed = current;
       options.onDocument(provider, restorePending, editable);
       restorePending = false;

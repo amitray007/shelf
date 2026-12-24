@@ -253,7 +253,11 @@ describe('connectLiveYjs', () => {
     sockets[0]?.close(1012);
     await vi.advanceTimersByTimeAsync(499);
     expect(onState).toHaveBeenLastCalledWith(
-      expect.objectContaining({ connection: 'offline', lostEdits: true }),
+      expect.objectContaining({
+        connection: 'offline',
+        lostEdits: true,
+        save: { editedThrough: 1, persistedThrough: null },
+      }),
     );
     await vi.advanceTimersByTimeAsync(1);
     sockets[1]?.send(frame(MessageType.Sync, 1, [1, 2]));
@@ -277,7 +281,15 @@ describe('connectLiveYjs', () => {
     providers[1]?.emit('synced');
     await vi.advanceTimersByTimeAsync(0);
     expect(onDocument).toHaveBeenLastCalledWith(providers[1], true, true);
-    expect(onState).toHaveBeenLastCalledWith(expect.objectContaining({ lostEdits: false }));
+    const discarded = {
+      lostEdits: false,
+      editNotice: expect.stringContaining('were not saved'),
+      save: { editedThrough: null, persistedThrough: null },
+    };
+    expect(onState).toHaveBeenLastCalledWith(expect.objectContaining(discarded));
+    providers[1]?.emit('awarenessUpdate');
+    await vi.advanceTimersByTimeAsync(60_000);
+    expect(onState).toHaveBeenLastCalledWith(expect.objectContaining(discarded));
     expect(original?.destroy).toHaveBeenCalled();
     stop();
   });
