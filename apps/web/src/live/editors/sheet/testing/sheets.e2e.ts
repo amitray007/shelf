@@ -3,7 +3,13 @@ import { randomUUID } from 'node:crypto';
 import { readFile, writeFile } from 'node:fs/promises';
 import { fileURLToPath } from 'node:url';
 import { promisify } from 'node:util';
-import { expect, test, type APIRequestContext, type Page } from '@playwright/test';
+import {
+  expect,
+  test,
+  type APIRequestContext,
+  type Page,
+  type WebSocketRoute,
+} from '@playwright/test';
 
 const artifact = 'art_0000000000000000000000';
 const path = `/app/w/workspace/artifacts/${artifact}/live/sheet`;
@@ -185,6 +191,59 @@ test('Delete clears every cell in the selected rectangle', async ({ page, reques
   await expect(cell(2, 3).locator('.sheet-value')).toHaveText('5');
 });
 
+async function paste(page: Page, text: string) {
+  await page.getByRole('grid').evaluate((element, value) => {
+    const clipboardData = new DataTransfer();
+    clipboardData.setData('text/plain', value);
+    element.dispatchEvent(
+      new ClipboardEvent('paste', { clipboardData, bubbles: true, cancelable: true }),
+    );
+  }, text);
+}
+
+test('paste starts at the top left, keeps line breaks, grows the sheet or changes nothing', async ({
+  page,
+  request,
+}) => {
+  expect((await request.post('/test/restore')).ok()).toBe(true);
+  await page.setExtraHTTPHeaders({ 'x-fixture-actor': 'Mira' });
+  await page.goto(path);
+  const grid = page.getByRole('grid');
+  await expect(grid).toHaveAttribute('aria-readonly', 'false');
+  const cell = (row: number, column: number) =>
+    grid.locator(`[aria-rowindex="${row + 1}"] [role="gridcell"][aria-colindex="${column + 1}"]`);
+  await cell(2, 2).click();
+  await page.keyboard.press('Shift+ArrowRight');
+  await page.keyboard.press('Shift+ArrowDown');
+  const rows = Array.from({ length: 499 }, (_, index) => `row ${index}\t${index}`);
+  await paste(page, ['"two\nlines"\t+1 (555) 123-4567', ...rows].join('\r\n'));
+  await expect(cell(2, 2)).toHaveText('two\nlines');
+  await expect(cell(2, 3)).toHaveText('+1 (555) 123-4567');
+  await expect(cell(3, 2)).toHaveText('row 0');
+  await expect(grid).toHaveAttribute('aria-rowcount', '502');
+  await expect(page.getByLabel('Connection and save status')).toHaveText('Saved');
+  const saved = async () =>
+    (await (await request.get(`${live}/content`, { headers: agent })).json()).content;
+  const content = await saved();
+  expect(content.rows).toHaveLength(501);
+  expect(content.cells).toHaveLength(1000);
+  expect(content.cells.at(-1)).toMatchObject({ row: 501, column: 3, input: '498' });
+
+  await paste(page, Array.from({ length: 20_001 }, () => '1').join('\n'));
+  await expect(page.getByRole('alert')).toHaveText(
+    'A sheet can contain at most 20,000 populated cells.',
+  );
+  await expect(grid).toHaveAttribute('aria-rowcount', '502');
+
+  await paste(page, Array.from({ length: 600 }, () => 'x'.repeat(2000)).join('\n'));
+  await expect(page.getByRole('alert').filter({ hasText: 'Edit not saved' })).toContainText(
+    'The edit exceeds 1 MiB. Paste a smaller section.',
+  );
+  await expect(grid).toHaveAttribute('aria-rowcount', '502');
+  await expect(grid).toHaveAttribute('aria-readonly', 'false');
+  expect(await saved()).toEqual(content);
+});
+
 test('row insertion keeps formula references and column width supports pointer and keyboard', async ({
   page,
   request,
@@ -312,3 +371,61 @@ test('remembers the selected cell and sheet scroll on reload', async ({ page, re
     )
     .toEqual(initial);
 });
+
+for (const restored of [false, true]) {
+  test(`typed text ${restored ? 'is reported when a restore replaces the sheet' : 'is saved after a reconnect'}`, async ({
+    page,
+    request,
+  }) => {
+    expect((await request.post('/test/restore')).ok()).toBe(true);
+    const connected = Promise.withResolvers<WebSocketRoute>();
+    const resumed = Promise.withResolvers<undefined>();
+    let connections = 0;
+    await page.routeWebSocket('**/api/v1/live/connect', async (socket) => {
+      connections++;
+      if (connections > 1) await resumed.promise;
+      socket.connectToServer();
+      connected.resolve(socket);
+    });
+    await page.setExtraHTTPHeaders({ 'x-fixture-actor': 'Mira' });
+    await page.goto(path);
+    const grid = page.getByRole('grid');
+    await expect(grid).toHaveAttribute('aria-readonly', 'false');
+    const cell = (row: number, column: number) =>
+      grid
+        .getByRole('row')
+        .nth(row)
+        .getByRole('gridcell')
+        .nth(column - 1);
+    await cell(1, 1).click();
+    await page.keyboard.type('Draft');
+    await (await connected.promise).close({ code: 1012, reason: 'Test restart' });
+    const alert = page.getByRole('alert');
+    try {
+      await expect(alert).toHaveText(
+        'The sheet is offline. Your text will be saved when it reconnects.',
+      );
+      await expect(page.getByRole('textbox', { name: 'Formula bar' })).toHaveValue('Draft');
+      await cell(3, 2).click();
+      await expect(cell(1, 1)).toHaveText('Draft');
+      if (restored) expect((await request.post('/test/restore')).ok()).toBe(true);
+    } finally {
+      resumed.resolve(undefined);
+    }
+    await expect(grid).toHaveAttribute('aria-readonly', 'false', { timeout: 20_000 });
+    if (restored) {
+      await expect(alert).toHaveText('The sheet was replaced before this text was saved: Draft');
+      await expect(cell(1, 1)).toHaveText('');
+      await enter(page, 1, 1, 'Next');
+      await expect(alert).toHaveCount(0);
+    } else {
+      await expect(alert).toHaveCount(0);
+      await expect
+        .poll(async () => {
+          const content = await request.get(`${live}/content`, { headers: agent });
+          return (await content.json()).content.cells;
+        })
+        .toEqual([{ row: 1, column: 1, input: 'Draft', value: 'Draft' }]);
+    }
+  });
+}
