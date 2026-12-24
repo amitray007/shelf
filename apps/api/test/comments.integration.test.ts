@@ -182,6 +182,21 @@ describe('comment HTTP boundary', () => {
         });
         expectAnonymousHeaders(blocked);
       }
+      const memberUrl = `/api/v1/workspaces/workspace-main/artifacts/${artifactId}/comments/threads`;
+      for (const request of [
+        {
+          url: memberUrl,
+          payload: { shareId, anchor: { kind: 'file', revisionId }, body: 'Owner note' },
+        },
+        { url: `${memberUrl}/${threadId}/replies`, payload: { body: 'Owner reply' } },
+      ]) {
+        const accepted = await app.inject({
+          method: 'POST',
+          headers: { authorization: 'Bearer test' },
+          ...request,
+        });
+        expect(accepted.statusCode, accepted.body).toBe(201);
+      }
       const history = await app.inject({
         method: 'POST',
         url: `${prefix}/comments/query`,
@@ -192,8 +207,11 @@ describe('comment HTTP boundary', () => {
       expect(
         history
           .json()
-          .items.every((thread: { posts: Array<{ author: { displayName: string } }> }) =>
-            thread.posts.every((post) => post.author.displayName === 'Ada'),
+          .items.every(
+            (thread: { posts: Array<{ author: { kind: string; displayName?: string } }> }) =>
+              thread.posts.every(
+                ({ author }) => author.kind === 'actor' || author.displayName === 'Ada',
+              ),
           ),
       ).toBe(true);
     },

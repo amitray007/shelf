@@ -591,6 +591,30 @@ describePostgres('PostgresCommentRepository', () => {
           .where('share_id', '=', shareId)
           .executeTakeFirstOrThrow(),
       ).toEqual({ comment_post_count: 100 });
+      for (const index of [105, 106]) {
+        const post = {
+          ...capPost(index),
+          author: {
+            kind: 'actor' as const,
+            participantId: commentParticipantId('actor', ids.main.actor),
+            actorId: ids.main.actor,
+          },
+          visitorKey: null,
+          actorId: ids.main.actor,
+        };
+        await expect(
+          index === 105
+            ? repository.createThread({ ...capThread(index, shareId), post })
+            : repository.createReply({ ...scope, threadId: 'thread-share-cap-105', post }),
+        ).resolves.toBeDefined();
+      }
+      expect(
+        await database
+          .selectFrom('shelf_shares')
+          .select('comment_post_count')
+          .where('share_id', '=', shareId)
+          .executeTakeFirstOrThrow(),
+      ).toEqual({ comment_post_count: 100 });
       const otherShare = 'shr_FFFFFFFFFFFFFFFFFFFFFF';
       await createCommentShare(database, otherShare);
       await expect(other.createThread(capThread(104, otherShare))).resolves.toMatchObject({

@@ -229,10 +229,16 @@ async function upsertVisitor(
   return storedVisitor(row);
 }
 
-async function reserveSharePost(
+async function reserveVisitorPost(
   database: DatabaseExecutor,
-  scope: { installationId: string; workspaceId: string; shareId: string },
+  scope: {
+    installationId: string;
+    workspaceId: string;
+    shareId: string;
+    post: Pick<StoredCommentPost, 'author'>;
+  },
 ): Promise<void> {
+  if (scope.post.author.kind !== 'visitor') return;
   const share = await database
     .updateTable('shelf_shares')
     .set((expression) => ({ comment_post_count: expression('comment_post_count', '+', 1) }))
@@ -303,7 +309,7 @@ export class PostgresCommentRepository implements CommentRepository {
   async createThread(input: CreateCommentThreadInput): Promise<StoredCommentThread> {
     const { anchor } = input;
     const inserted = await this.#database.transaction().execute(async (transaction) => {
-      await reserveSharePost(transaction, input);
+      await reserveVisitorPost(transaction, input);
       await preparePostVisitor(transaction, input);
       const thread = await transaction
         .insertInto('shelf_comment_threads')
@@ -362,7 +368,7 @@ export class PostgresCommentRepository implements CommentRepository {
         .executeTakeFirstOrThrow();
       if (Number(postCount.count) >= THREAD_COMMENT_POST_LIMIT)
         throw new CommentThreadPostLimitError();
-      await reserveSharePost(transaction, { ...input, shareId: thread.share_id });
+      await reserveVisitorPost(transaction, { ...input, shareId: thread.share_id });
       await preparePostVisitor(transaction, input);
       const inserted = await transaction
         .insertInto('shelf_comment_posts')

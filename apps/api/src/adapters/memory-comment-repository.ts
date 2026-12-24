@@ -78,10 +78,11 @@ export class MemoryCommentRepository implements CommentRepository {
     return `${input.installationId}\u0000${input.workspaceId}\u0000${input.shareId}`;
   }
 
-  #checkShareLimit(key: string): void {
-    if ((this.#sharePostCounts.get(key) ?? 0) >= SHARE_COMMENT_POST_LIMIT) {
-      throw new CommentSharePostLimitError();
-    }
+  #reserveVisitorPost(key: string, post: Pick<StoredCommentPost, 'author'>): void {
+    if (post.author.kind !== 'visitor') return;
+    const count = this.#sharePostCounts.get(key) ?? 0;
+    if (count >= SHARE_COMMENT_POST_LIMIT) throw new CommentSharePostLimitError();
+    this.#sharePostCounts.set(key, count + 1);
   }
 
   #preparePostVisitor(installationId: string, post: Omit<StoredCommentPost, 'threadId'>): void {
@@ -97,8 +98,7 @@ export class MemoryCommentRepository implements CommentRepository {
 
   async createThread(input: CreateCommentThreadInput): Promise<StoredCommentThread> {
     if (this.#threads.has(input.threadId)) throw new Error('Comment thread ID collision.');
-    const key = this.#shareKey(input);
-    this.#checkShareLimit(key);
+    this.#reserveVisitorPost(this.#shareKey(input), input.post);
     this.#preparePostVisitor(input.installationId, input.post);
     const thread: StoredCommentThread = {
       installationId: input.installationId,
@@ -118,7 +118,6 @@ export class MemoryCommentRepository implements CommentRepository {
       posts: [{ ...copy(input.post), threadId: input.threadId }],
     };
     this.#threads.set(input.threadId, thread);
-    this.#sharePostCounts.set(key, (this.#sharePostCounts.get(key) ?? 0) + 1);
     return copy(thread);
   }
 
@@ -133,13 +132,11 @@ export class MemoryCommentRepository implements CommentRepository {
       return Promise.reject(new Error('Comment thread not found.'));
     }
     if (thread.posts.length >= THREAD_COMMENT_POST_LIMIT) throw new CommentThreadPostLimitError();
-    const key = this.#shareKey(thread);
-    this.#checkShareLimit(key);
+    this.#reserveVisitorPost(this.#shareKey(thread), input.post);
     this.#preparePostVisitor(input.installationId, input.post);
     const post = { ...copy(input.post), threadId: input.threadId };
     thread.posts.push(post);
     thread.updatedAt = post.createdAt;
-    this.#sharePostCounts.set(key, (this.#sharePostCounts.get(key) ?? 0) + 1);
     return copy(post);
   }
 
