@@ -241,6 +241,30 @@ describe('shelf shares', () => {
     });
   });
 
+  it.each([
+    ['2026-12-30T00:00:00Z', '2026-12-30T00:00:00.000Z'],
+    ['2026-12-30T00:00:00.5Z', '2026-12-30T00:00:00.500Z'],
+    ['2026-12-30T00:00:00.123456Z', '2026-12-30T00:00:00.123Z'],
+    ['2026-02-30T00:00:00Z', undefined],
+    ['2026-12-30', undefined],
+    ['2026-12-30T00:00:00', undefined],
+    ['2026-12-30T00:00:00+05:30', undefined],
+  ])('sends the --expires-at instant %s as %s', async (value, sent) => {
+    const fetch = vi.fn<typeof globalThis.fetch>(async () => new Response('{}', { status: 201 }));
+    const context = ['--url', 'https://shelf.example', '--workspace', 'workspace-main'];
+    const share = ['--artifact', ids.artifact, '--expires-at', value, '--idempotency-key', 'key'];
+    const exitCode = await runCli(
+      ['node', 'shelf', 'shares', 'create', ...context, ...share],
+      runtime(fetch).value,
+    );
+    if (sent === undefined) {
+      expect(exitCode).toBe(2);
+      expect(fetch).not.toHaveBeenCalled();
+    } else {
+      expect(JSON.parse(String(fetch.mock.calls[0]?.[1]?.body)).expiresAt).toBe(sent);
+    }
+  });
+
   it('creates a permanent public share by default', async () => {
     const result = {
       apiVersion: 'v1' as const,

@@ -1,4 +1,4 @@
-import type { CommentPost, CommentSummary, CommentThread } from '@shelf/contracts';
+import type { CommentAnchor, CommentPost, CommentSummary, CommentThread } from '@shelf/contracts';
 
 import {
   createArtifactComment,
@@ -10,6 +10,7 @@ import {
   summarizeArtifactComments,
 } from '../client.js';
 import { resolveWorkspaceContext, transportFields } from '../context.js';
+import { type KeyedOperation, runKeyedOperation } from '../operation-journal.js';
 import { usageFailure } from '../output.js';
 import type { CliRuntime } from '../runtime.js';
 
@@ -31,6 +32,7 @@ export interface ReplyCommentCommandOptions extends ArtifactCommentsCommandOptio
   thread: string;
   body: string;
   displayName?: string;
+  idempotencyKey?: string;
 }
 
 export interface CreateCommentCommandOptions extends ArtifactCommentsCommandOptions {
@@ -43,6 +45,7 @@ export interface CreateCommentCommandOptions extends ArtifactCommentsCommandOpti
   endLine?: string;
   quotedText?: string;
   contentHash?: string;
+  idempotencyKey?: string;
 }
 
 export interface ThreadStatusCommandOptions extends ArtifactCommentsCommandOptions {
@@ -174,26 +177,61 @@ export async function executeListComments(
   );
 }
 
+function runCommentOperation<T, Request extends object>(
+  options: ArtifactCommentsCommandOptions & { idempotencyKey?: string },
+  runtime: CliRuntime,
+  keyPrefix: string,
+  target: Awaited<ReturnType<typeof transport>>,
+  request: Request,
+  send: (
+    request: Awaited<ReturnType<typeof transport>> & Request & { idempotencyKey: string },
+    dependencies: { fetch: typeof globalThis.fetch } | undefined,
+  ) => Promise<T>,
+): Promise<KeyedOperation<T>> {
+  return runKeyedOperation(
+    runtime.env,
+    {
+      idempotencyKey: options.idempotencyKey,
+      keyPrefix,
+      identity: [
+        target.installationUrl,
+        target.workspaceId,
+        target.artifactId,
+        options.profile,
+        request,
+      ],
+    },
+    (idempotencyKey) =>
+      send(
+        { ...target, ...request, idempotencyKey },
+        runtime.fetch === undefined ? undefined : { fetch: runtime.fetch },
+      ),
+  );
+}
+
 export async function executeReplyComment(
   options: ReplyCommentCommandOptions,
   runtime: CliRuntime,
-): Promise<CommentPost> {
+): Promise<KeyedOperation<CommentPost>> {
   const name = displayName(options.displayName);
-  return replyArtifactComment(
+  return runCommentOperation(
+    options,
+    runtime,
+    'comment-reply',
+    await transport(options, runtime),
     {
-      ...(await transport(options, runtime)),
       threadId: commentId(options.thread, 'thread'),
       body: body(options.body),
       ...(name === undefined ? {} : { displayName: name }),
     },
-    runtime.fetch === undefined ? undefined : { fetch: runtime.fetch },
+    replyArtifactComment,
   );
 }
 
 export async function executeCreateComment(
   options: CreateCommentCommandOptions,
   runtime: CliRuntime,
-): Promise<CommentThread> {
+): Promise<KeyedOperation<CommentThread>> {
   const selectedRevision = revisionId(options.revision) as string;
   const startLine = line(options.startLine, 'start line');
   const endLine = line(options.endLine, 'end line');
@@ -204,9 +242,12 @@ export async function executeCreateComment(
     throw usageFailure('The start line cannot be after the end line.');
   }
   const name = displayName(options.displayName);
-  return createArtifactComment(
+  return runCommentOperation(
+    options,
+    runtime,
+    'comment-create',
+    await transport(options, runtime),
     {
-      ...(await transport(options, runtime)),
       shareId: shareId(options.share),
       anchor: {
         revisionId: selectedRevision,
@@ -215,11 +256,11 @@ export async function executeCreateComment(
         ...(startLine === undefined ? {} : { startLine, endLine: endLine as number }),
         ...(options.quotedText === undefined ? {} : { quotedText: options.quotedText }),
         ...(options.contentHash === undefined ? {} : { contentHash: options.contentHash }),
-      },
+      } satisfies CommentAnchor,
       body: body(options.body),
       ...(name === undefined ? {} : { displayName: name }),
     },
-    runtime.fetch === undefined ? undefined : { fetch: runtime.fetch },
+    createArtifactComment,
   );
 }
 

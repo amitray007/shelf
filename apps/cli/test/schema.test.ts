@@ -332,6 +332,15 @@ describe('shelf <command> --schema', () => {
     expect(optionAt(command, '--display-name').required).toBeUndefined();
   });
 
+  it.each([
+    ['live', 'create'],
+    ['comments', 'create'],
+    ['comments', 'reply'],
+  ])('lists the optional idempotency key for %s %s', async (...path) => {
+    const command = await commandDocument(...path, '--schema');
+    expect(optionAt(command, '--idempotency-key').required).toBeUndefined();
+  });
+
   it('succeeds for a command with a required positional argument', async () => {
     // <name> is required on "profiles set" and is not supplied here.
     const command = await commandDocument('profiles', 'set', '--schema');
