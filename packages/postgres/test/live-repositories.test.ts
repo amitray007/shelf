@@ -76,6 +76,7 @@ describePostgres('live repositories', () => {
       { migrationName: '0028_credential_grants', status: 'Success' },
       { migrationName: '0029_human_live_grants', status: 'Success' },
       { migrationName: '0030_content_purge_indexes', status: 'Success' },
+      { migrationName: '0031_comment_idempotency', status: 'Success' },
     ]);
   });
 
@@ -124,6 +125,7 @@ describePostgres('live repositories', () => {
       const down = await migrator.migrateTo('0026_live_frozen_slots');
       expect(down.error).toBeUndefined();
       expect(down.results).toEqual([
+        { migrationName: '0031_comment_idempotency', status: 'Success', direction: 'Down' },
         { migrationName: '0030_content_purge_indexes', status: 'Success', direction: 'Down' },
         { migrationName: '0029_human_live_grants', status: 'Success', direction: 'Down' },
         { migrationName: '0028_credential_grants', status: 'Success', direction: 'Down' },
@@ -148,6 +150,7 @@ describePostgres('live repositories', () => {
         { migrationName: '0028_credential_grants', status: 'Success' },
         { migrationName: '0029_human_live_grants', status: 'Success' },
         { migrationName: '0030_content_purge_indexes', status: 'Success' },
+        { migrationName: '0031_comment_idempotency', status: 'Success' },
       ]);
     }
     await expect(repos.getSlot(slot)).resolves.toMatchObject({ ...slot, staleAfter: null });

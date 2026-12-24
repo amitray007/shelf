@@ -3,10 +3,12 @@ import {
   type CommentSummary,
   type CreateCommentReplyInput,
   type CreateCommentThreadInput,
+  type FindIdempotentCommentRequest,
   type StoredCommentPost,
   type StoredCommentThread,
   type StoredCommentVisitor,
   type UpsertCommentVisitorInput,
+  CommentIdempotencyKeyUsedError,
   CommentResolvedThreadEditError,
   CommentSharePostLimitError,
   type CommentThreadCursor,
@@ -15,6 +17,7 @@ import {
   commentParticipantId,
   encodeCommentThreadCursor,
   SHARE_COMMENT_POST_LIMIT,
+  THREAD_COMMENT_POST_LIMIT,
 } from '@shelf/core';
 import { type Kysely, sql, type Transaction } from 'kysely';
 
@@ -175,6 +178,7 @@ function postValues(
   input: Omit<StoredCommentPost, 'threadId'>,
   tenant: Pick<CreateCommentThreadInput, 'installationId' | 'workspaceId' | 'threadId'>,
   abuse?: CreateCommentThreadInput['abuse'] | CreateCommentReplyInput['abuse'],
+  idempotency?: CreateCommentThreadInput['idempotency'],
 ): CommentPostTable {
   return {
     post_id: input.postId,
@@ -194,6 +198,8 @@ function postValues(
     abuse_browser: abuse?.browser ?? null,
     abuse_operating_system: abuse?.operatingSystem ?? null,
     abuse_expires_at: abuse?.expiresAt === undefined ? null : new Date(abuse.expiresAt),
+    idempotency_key: idempotency?.key ?? null,
+    idempotency_fingerprint: idempotency?.fingerprint ?? null,
   };
 }
 
@@ -228,10 +234,57 @@ async function upsertVisitor(
   return storedVisitor(row);
 }
 
-async function reserveSharePost(
+async function idempotentPost(
   database: DatabaseExecutor,
-  scope: { installationId: string; workspaceId: string; shareId: string },
+  request: FindIdempotentCommentRequest,
+): Promise<{ post: StoredCommentPost; fingerprint: string } | undefined> {
+  const { visitorKey, actorId } = request.author;
+  const row = await database
+    .selectFrom('shelf_comment_posts')
+    .selectAll()
+    .where('installation_id', '=', request.installationId)
+    .where('workspace_id', '=', request.workspaceId)
+    .where('author_kind', '=', visitorKey === null ? 'actor' : 'visitor')
+    // Match the expression in shelf_comment_posts_idempotency_idx.
+    .where(sql`coalesce(visitor_key, actor_id)`, '=', visitorKey ?? actorId)
+    .where('idempotency_key', '=', request.key)
+    .executeTakeFirst();
+  return row === undefined
+    ? undefined
+    : { post: storedPost(row), fingerprint: row.idempotency_fingerprint as string };
+}
+
+async function claimIdempotencyKey(
+  database: DatabaseExecutor,
+  input: Pick<CreateCommentReplyInput, 'installationId' | 'workspaceId' | 'post' | 'idempotency'>,
 ): Promise<void> {
+  if (input.idempotency === undefined) return;
+  const { installationId, workspaceId, post } = input;
+  const { key } = input.idempotency;
+  const scope = JSON.stringify([
+    'comment-create',
+    installationId,
+    workspaceId,
+    post.visitorKey,
+    post.actorId,
+    key,
+  ]);
+  // Wait for a concurrent duplicate to commit before anything is charged to the share.
+  await sql`select pg_advisory_xact_lock(hashtextextended(${scope}, 0))`.execute(database);
+  const used = await idempotentPost(database, { installationId, workspaceId, author: post, key });
+  if (used !== undefined) throw new CommentIdempotencyKeyUsedError();
+}
+
+async function reserveVisitorPost(
+  database: DatabaseExecutor,
+  scope: {
+    installationId: string;
+    workspaceId: string;
+    shareId: string;
+    post: Pick<StoredCommentPost, 'author'>;
+  },
+): Promise<void> {
+  if (scope.post.author.kind !== 'visitor') return;
   const share = await database
     .updateTable('shelf_shares')
     .set((expression) => ({ comment_post_count: expression('comment_post_count', '+', 1) }))
@@ -302,7 +355,8 @@ export class PostgresCommentRepository implements CommentRepository {
   async createThread(input: CreateCommentThreadInput): Promise<StoredCommentThread> {
     const { anchor } = input;
     const inserted = await this.#database.transaction().execute(async (transaction) => {
-      await reserveSharePost(transaction, input);
+      await claimIdempotencyKey(transaction, input);
+      await reserveVisitorPost(transaction, input);
       await preparePostVisitor(transaction, input);
       const thread = await transaction
         .insertInto('shelf_comment_threads')
@@ -329,7 +383,7 @@ export class PostgresCommentRepository implements CommentRepository {
         })
         .returningAll()
         .executeTakeFirstOrThrow();
-      const values = postValues(input.post, input, input.abuse);
+      const values = postValues(input.post, input, input.abuse, input.idempotency);
       const post = await transaction
         .insertInto('shelf_comment_posts')
         .values(values)
@@ -341,8 +395,9 @@ export class PostgresCommentRepository implements CommentRepository {
   }
 
   async createReply(input: CreateCommentReplyInput): Promise<StoredCommentPost> {
-    const values = postValues(input.post, input, input.abuse);
+    const values = postValues(input.post, input, input.abuse, input.idempotency);
     const row = await this.#database.transaction().execute(async (transaction) => {
+      await claimIdempotencyKey(transaction, input);
       const thread = await transaction
         .selectFrom('shelf_comment_threads')
         .select(['thread_id', 'share_id'])
@@ -359,8 +414,9 @@ export class PostgresCommentRepository implements CommentRepository {
         .where('workspace_id', '=', input.workspaceId)
         .where('thread_id', '=', input.threadId)
         .executeTakeFirstOrThrow();
-      if (Number(postCount.count) >= 100) throw new CommentThreadPostLimitError();
-      await reserveSharePost(transaction, { ...input, shareId: thread.share_id });
+      if (Number(postCount.count) >= THREAD_COMMENT_POST_LIMIT)
+        throw new CommentThreadPostLimitError();
+      await reserveVisitorPost(transaction, { ...input, shareId: thread.share_id });
       await preparePostVisitor(transaction, input);
       const inserted = await transaction
         .insertInto('shelf_comment_posts')
@@ -377,6 +433,12 @@ export class PostgresCommentRepository implements CommentRepository {
       return inserted;
     });
     return storedPost(row);
+  }
+
+  findIdempotentPost(
+    request: FindIdempotentCommentRequest,
+  ): Promise<{ post: StoredCommentPost; fingerprint: string } | undefined> {
+    return idempotentPost(this.#database, request);
   }
 
   findThread(request: {

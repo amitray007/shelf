@@ -182,6 +182,21 @@ describe('comment HTTP boundary', () => {
         });
         expectAnonymousHeaders(blocked);
       }
+      const memberUrl = `/api/v1/workspaces/workspace-main/artifacts/${artifactId}/comments/threads`;
+      for (const request of [
+        {
+          url: memberUrl,
+          payload: { shareId, anchor: { kind: 'file', revisionId }, body: 'Owner note' },
+        },
+        { url: `${memberUrl}/${threadId}/replies`, payload: { body: 'Owner reply' } },
+      ]) {
+        const accepted = await app.inject({
+          method: 'POST',
+          headers: { authorization: 'Bearer test' },
+          ...request,
+        });
+        expect(accepted.statusCode, accepted.body).toBe(201);
+      }
       const history = await app.inject({
         method: 'POST',
         url: `${prefix}/comments/query`,
@@ -192,10 +207,155 @@ describe('comment HTTP boundary', () => {
       expect(
         history
           .json()
-          .items.every((thread: { posts: Array<{ author: { displayName: string } }> }) =>
-            thread.posts.every((post) => post.author.displayName === 'Ada'),
+          .items.every(
+            (thread: { posts: Array<{ author: { kind: string; displayName?: string } }> }) =>
+              thread.posts.every(
+                ({ author }) => author.kind === 'actor' || author.displayName === 'Ada',
+              ),
           ),
       ).toBe(true);
+    },
+  );
+
+  it('keeps comments open for admitted sessions after the session limit is used', async () => {
+    const app = await fixture();
+    const { artifactId, revisionId } = (await publish(app)).json();
+    const authorization = 'Bearer test';
+    const shared = await app.inject({
+      method: 'POST',
+      url: `/api/v1/workspaces/workspace-main/artifacts/${artifactId}/shares`,
+      headers: { authorization, 'idempotency-key': 'limited-share' },
+      payload: {
+        accessType: 'protected',
+        target: latestTarget(),
+        commentPolicy: 'shared',
+        maxSessions: 1,
+      },
+    });
+    expect(shared.statusCode, shared.body).toBe(201);
+    const { shareId, url } = shared.json();
+    const publicUrl = `/api/v1/public/shares/${shareId}`;
+    const establish = (sessionId: string) =>
+      app.inject({
+        method: 'POST',
+        url: `${publicUrl}/sessions`,
+        payload: { sessionId, secret: url.split('#')[1] },
+      });
+    const session = await establish('11111111-1111-4111-8111-111111111111');
+    expect(session.statusCode, session.body).toBe(200);
+    expect((await establish('22222222-2222-4222-8222-222222222222')).statusCode).toBe(404);
+
+    const { token } = session.json();
+    const anchor = { kind: 'file', revisionId };
+    const thread = { token, visitorToken, displayName: 'Ada', revisionId, anchor, body: 'Review' };
+    const created = await app.inject({
+      method: 'POST',
+      url: `${publicUrl}/comments/threads`,
+      payload: thread,
+    });
+    expect(created.statusCode, created.body).toBe(201);
+    const { threadId } = created.json();
+    const history = await app.inject({
+      method: 'POST',
+      url: `${publicUrl}/comments/query`,
+      payload: { token, visitorToken },
+    });
+    expect(history.statusCode, history.body).toBe(200);
+    expect(history.json().items).toHaveLength(1);
+
+    const memberUrl = `/api/v1/workspaces/workspace-main/artifacts/${artifactId}/comments/threads`;
+    for (const request of [
+      { url: memberUrl, payload: { shareId, anchor, body: 'Owner note' } },
+      { url: `${memberUrl}/${threadId}/replies`, payload: { body: 'Owner reply' } },
+    ]) {
+      const response = await app.inject({
+        method: 'POST',
+        headers: { authorization },
+        ...request,
+      });
+      expect(response.statusCode, response.body).toBe(201);
+    }
+
+    const revoked = await app.inject({
+      method: 'DELETE',
+      url: `/api/v1/workspaces/workspace-main/shares/${shareId}`,
+      headers: { authorization },
+    });
+    expect(revoked.statusCode, revoked.body).toBeLessThan(300);
+    const refused = await app.inject({
+      method: 'POST',
+      url: `${publicUrl}/comments/threads`,
+      payload: thread,
+    });
+    expect(refused.statusCode, refused.body).toBe(404);
+  });
+
+  it.each(['visitor', 'member'] as const)(
+    'returns the first %s comment when a create is repeated with its key',
+    async (author) => {
+      const app = await fixture();
+      const { artifactId, revisionId } = (await publish(app)).json();
+      const shared = (await createShare(app, artifactId, 'public', 'retry-share')).json();
+      const anchor = { kind: 'file', revisionId };
+      const memberUrl = `/api/v1/workspaces/workspace-main/artifacts/${artifactId}/comments/threads`;
+      const publicUrl = `/api/v1/public/links/${shared.publicCode}/comments/threads`;
+      const url = author === 'visitor' ? publicUrl : memberUrl;
+      const identity = author === 'visitor' ? { visitorToken, displayName: 'Ada' } : {};
+      const target = author === 'visitor' ? { revisionId } : { shareId: shared.shareId };
+      const post = (path: string, key: string, payload: object) =>
+        app.inject({
+          method: 'POST',
+          url: path,
+          headers: { authorization: 'Bearer test', 'idempotency-key': key },
+          payload: { ...identity, ...payload },
+        });
+      const createThread = (body: string) => post(url, 'thread-key', { ...target, anchor, body });
+
+      const [first, duplicate] = await Promise.all([createThread('Note'), createThread('Note')]);
+      expect(first.statusCode, first.body).toBe(201);
+      expect(duplicate.statusCode, duplicate.body).toBe(201);
+      expect(duplicate.json()).toEqual(first.json());
+      const conflict = await createThread('Another note');
+      expect(conflict.statusCode, conflict.body).toBe(409);
+      expect(conflict.json().error).toMatchObject({
+        code: 'IDEMPOTENCY_CONFLICT',
+        retryable: false,
+      });
+
+      const { threadId } = first.json();
+      const createReply = () => post(`${url}/${threadId}/replies`, 'reply-key', { body: 'Reply' });
+      const reply = await createReply();
+      expect(reply.statusCode, reply.body).toBe(201);
+      const crossed = await post(`${url}/${threadId}/replies`, 'thread-key', { body: 'Note' });
+      expect(crossed.statusCode, crossed.body).toBe(409);
+      const resolved = await app.inject({
+        method: 'PATCH',
+        url: `${memberUrl}/${threadId}`,
+        headers: { authorization: 'Bearer test' },
+        payload: { status: 'resolve' },
+      });
+      expect(resolved.statusCode, resolved.body).toBe(200);
+      const repeated = await createReply();
+      expect(repeated.statusCode, repeated.body).toBe(201);
+      expect(repeated.json().postId).toBe(reply.json().postId);
+      const policy = await app.inject({
+        method: 'PATCH',
+        url: `/api/v1/workspaces/workspace-main/shares/${shared.shareId}/comment-policy`,
+        headers: { authorization: 'Bearer test' },
+        payload: { commentPolicy: 'off' },
+      });
+      expect(policy.statusCode, policy.body).toBe(200);
+      const repeatedThread = await createThread('Note');
+      expect(repeatedThread.statusCode, repeatedThread.body).toBe(201);
+      expect(repeatedThread.json().threadId).toBe(threadId);
+
+      const history = await app.inject({
+        method: 'GET',
+        url: memberUrl.replace(/\/threads$/u, ''),
+        headers: { authorization: 'Bearer test' },
+      });
+      expect(history.json().items).toHaveLength(1);
+      expect(history.json().items[0].posts).toHaveLength(2);
     },
   );
 

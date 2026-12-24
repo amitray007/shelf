@@ -34,6 +34,7 @@ import { liveSlotFreshnessMigration } from './migrations/0027_live_slot_freshnes
 import { credentialGrantsMigration } from './migrations/0028_credential_grants.js';
 import { humanLiveGrantsMigration } from './migrations/0029_human_live_grants.js';
 import { contentPurgeIndexesMigration } from './migrations/0030_content_purge_indexes.js';
+import { commentIdempotencyMigration } from './migrations/0031_comment_idempotency.js';
 
 const migrations = Object.freeze<Record<string, Migration>>({
   '0001_initial': initialMigration,
@@ -66,6 +67,7 @@ const migrations = Object.freeze<Record<string, Migration>>({
   '0028_credential_grants': credentialGrantsMigration,
   '0029_human_live_grants': humanLiveGrantsMigration,
   '0030_content_purge_indexes': contentPurgeIndexesMigration,
+  '0031_comment_idempotency': commentIdempotencyMigration,
 });
 
 const provider: MigrationProvider = {

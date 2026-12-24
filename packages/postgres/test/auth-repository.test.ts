@@ -71,6 +71,7 @@ describePostgres('PostgresAuthRepository', () => {
       { migrationName: '0028_credential_grants', status: 'Success' },
       { migrationName: '0029_human_live_grants', status: 'Success' },
       { migrationName: '0030_content_purge_indexes', status: 'Success' },
+      { migrationName: '0031_comment_idempotency', status: 'Success' },
     ]);
     await firstDatabase.destroy();
 
@@ -188,6 +189,7 @@ describePostgres('PostgresAuthRepository', () => {
       await expect(migratePostgresToLatest(database)).resolves.toEqual([
         { migrationName: '0029_human_live_grants', status: 'Success' },
         { migrationName: '0030_content_purge_indexes', status: 'Success' },
+        { migrationName: '0031_comment_idempotency', status: 'Success' },
       ]);
       const humanGrants = [
         { ...publish, grantedAt: createdAt },
