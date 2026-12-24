@@ -8275,7 +8275,7 @@
               ]
             },
             "minItems": 2,
-            "maxItems": 2,
+            "maxItems": 4,
             "uniqueItems": true
           }
         },
