@@ -805,6 +805,39 @@ describe('folder sessions', () => {
     expect(script.headers['content-type']).toBe('text/javascript');
   });
 
+  it('does not let browsers cache a temporary folder file failure', async () => {
+    const app = await createRendererApp({
+      appOrigin,
+      resolver: {
+        async resolveHtml() {
+          return {
+            status: 'folder',
+            authority: { type: 'public', publicCode: 'AbCdEf0123_-' },
+            revisionId: 'rev_AAAAAAAAAAAAAAAAAAAAAA',
+            path: 'index.html',
+          };
+        },
+        async readFolderFile() {
+          return {
+            kind: 'file',
+            mediaType: 'text/css',
+            byteCount: 6,
+            async read() {
+              throw new Error('storage unavailable');
+            },
+          };
+        },
+      },
+    });
+    apps.push(app);
+    const { sessionPath } = await openSession(app, 'index.html', 'AbCdEf0123_-');
+
+    const response = await get(app, `${sessionPath}site.css`);
+
+    expect(response.statusCode).toBe(503);
+    expect(response.headers['cache-control']).toBe('no-store, no-transform');
+  });
+
   it('streams a slow file past the handler deadline', async () => {
     const chunks = ['one ', 'two ', 'three'];
     const app = await createRendererApp({

@@ -471,7 +471,11 @@ export async function createRendererApp(options: CreateRendererAppOptions): Prom
     try {
       content = await file.read(range);
     } catch {
-      return reply.status(503).removeHeader('Content-Length').send();
+      return reply
+        .status(503)
+        .removeHeader('Content-Length')
+        .header('Cache-Control', 'no-store, no-transform')
+        .send();
     }
     const encoding = selectResponseEncoding(request, reply, file.byteCount);
     if (encoding !== undefined) markEncodedResponse(reply, encoding);
