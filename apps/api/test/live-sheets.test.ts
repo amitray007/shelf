@@ -279,6 +279,43 @@ describe('sheet state', () => {
     }
   });
 
+  it.each(['A', '[', '"a', "'a", 'é.'])(
+    'stores long formulas made of %s without blocking',
+    (unit) => {
+      const doc = new Y.Doc();
+      try {
+        const model = initializeSheet(doc, 5, 1);
+        const input = `=${unit.repeat(32_000 / unit.length)}`;
+        const cells = model.rows.map(
+          (row) => [sheetCellId(row, model.columns.get(0)), { input }] as const,
+        );
+        const start = performance.now();
+        setSheetCells(doc, model, new Map(cells));
+        expect(performance.now() - start).toBeLessThan(1000);
+        expect(model.cells.size).toBe(5);
+      } finally {
+        doc.destroy();
+      }
+    },
+  );
+
+  it('moves only local references among names, strings and other sheets', () => {
+    const doc = new Y.Doc();
+    try {
+      const model = initializeSheet(doc, 5, 3);
+      const id = sheetCellId(model.rows.get(0), model.columns.get(2));
+      const formula = (row: number, range: string) =>
+        `=LOG10(A${row})+A2B+x.A2+Tax_A2+"A2 ""A2"""+Other!A2:A3+'My A2'!A2+Other!rate:A${row}+[A2]+[1]Sheet!A2+Sheet!A${row}+SUM(${range})+A${row}`;
+      setSheetCells(doc, model, new Map([[id, { input: formula(2, '2:3') }]]));
+      insertSheetAxis(model, 'rows', 1, [crypto.randomUUID()]);
+      expect(
+        sheetInputs(model.rows.toArray(), model.columns.toArray(), model.cells)[0]?.input,
+      ).toBe(formula(3, '3:4'));
+    } finally {
+      doc.destroy();
+    }
+  });
+
   it('moves references in signed formulas and leaves signed numbers alone', async () => {
     const doc = new Y.Doc();
     const candidate = new Y.Doc();
