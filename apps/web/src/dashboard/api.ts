@@ -102,8 +102,22 @@ async function dashboardFetch(input: RequestInfo | URL, init: RequestInit = {}):
   }
 }
 
+const sessionExpiredListeners = new Set<() => void>();
+
+/** Reports every request the server rejects because the session ended. Returns the unsubscribe. */
+export function onDashboardSessionExpired(listener: () => void): () => void {
+  sessionExpiredListeners.add(listener);
+  return () => sessionExpiredListeners.delete(listener);
+}
+
+function assertSessionActive(response: Response): void {
+  if (response.status !== 401) return;
+  for (const listener of sessionExpiredListeners) listener();
+  throw new DashboardAuthenticationError();
+}
+
 async function responseValue(response: Response): Promise<unknown> {
-  if (response.status === 401) throw new DashboardAuthenticationError();
+  assertSessionActive(response);
   let value: unknown;
   try {
     value = await response.json();
@@ -578,7 +592,7 @@ export async function loadFolderEntryBytes(
     `/api/v1/revisions/${encodeURIComponent(revisionId)}/tree/content?${query}`,
     requestOptions(signal === undefined ? undefined : { signal }),
   );
-  if (response.status === 401) throw new DashboardAuthenticationError();
+  assertSessionActive(response);
   if (!response.ok) {
     throw new DashboardApiError('CONTENT_UNAVAILABLE', 'The folder file is unavailable.');
   }
@@ -607,7 +621,7 @@ export async function loadRevisionBytes(
     `/api/v1/revisions/${encodeURIComponent(revisionId)}/content`,
     requestOptions(signal === undefined ? undefined : { signal }),
   );
-  if (response.status === 401) throw new DashboardAuthenticationError();
+  assertSessionActive(response);
   if (!response.ok) {
     throw new DashboardApiError('CONTENT_UNAVAILABLE', 'The revision content is unavailable.');
   }

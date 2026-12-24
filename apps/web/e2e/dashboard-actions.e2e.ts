@@ -1,6 +1,6 @@
 import { type BrowserContext, expect, type Page, test } from '@playwright/test';
 
-import { workspaceId } from './fixtures.js';
+import { longArtifactName, workspaceId } from './fixtures.js';
 
 const artifactsPath = `/app/w/${workspaceId}/artifacts`;
 
@@ -57,4 +57,15 @@ test('the Trash recovery link includes the server address', async ({
   await page.goto(`/app/w/${workspaceId}/trash`);
   await page.getByRole('button', { name: 'Recover', exact: true }).click();
   await expect(page.locator('.artifact-deletion-toast')).toContainText(`${baseURL}/s/shr_`);
+});
+
+test('an action after the session ends goes to sign-in and keeps the return path', async ({
+  page,
+}) => {
+  const path = `${artifactsPath}?sort=created&order=desc`;
+  await page.goto(path);
+  await expect(page.getByRole('link', { name: longArtifactName, exact: true })).toBeVisible();
+  await page.route('**/api/v1/**', (route) => route.fulfill({ status: 401, json: {} }));
+  await deleteArtifact(page, longArtifactName);
+  await expect(page).toHaveURL(`/signin?returnTo=${encodeURIComponent(path)}`);
 });

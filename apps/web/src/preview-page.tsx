@@ -10,11 +10,13 @@ import {
 } from './components/viewer-shell.js';
 import { ManagedArtifactContent } from './dashboard/managed-artifact-content.js';
 import type { ArtifactPreviewPayload } from './dashboard/routes.js';
+import { useSessionExpiryRedirect } from './dashboard/session-expiry.js';
 import './dashboard/artifact.css';
 
 export function PreviewPage() {
   const payload = useLoaderData() as ArtifactPreviewPayload;
   const { artifact, revision, revisions } = payload;
+  useSessionExpiryRedirect();
   const artifactTitle = revision.publisherMetadata.title?.trim() || artifact.name;
   const navigation = useNavigation();
   const revalidator = useRevalidator();

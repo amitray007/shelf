@@ -30,6 +30,7 @@ import {
   PhoneTabBar,
   useRestoredScroll,
 } from './phone-navigation.js';
+import { useSessionExpiryRedirect } from './session-expiry.js';
 import { CreateWorkspaceDialog } from './workspace-dialog.js';
 import './shell.css';
 import './responsive.css';
@@ -37,6 +38,7 @@ import './responsive.css';
 export function DashboardLayout() {
   const session = useLoaderData() as DashboardSession;
   const params = useParams();
+  useSessionExpiryRedirect();
   // Warm the sibling route chunks while the browser is idle so in-app
   // navigation resolves from cache instead of the network.
   useEffect(() => {
