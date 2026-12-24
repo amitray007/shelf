@@ -1,5 +1,3 @@
-import { randomUUID } from 'node:crypto';
-
 import {
   ArtifactListKindSchema,
   LiveTypeSchema,
@@ -33,6 +31,7 @@ import {
   setArtifactRetention,
 } from '../client.js';
 import { resolveRemoteContext, resolveWorkspaceContext, transportFields } from '../context.js';
+import { type KeyedOperation, runKeyedOperation } from '../operation-journal.js';
 import { usageFailure } from '../output.js';
 import type { CliRuntime } from '../runtime.js';
 
@@ -257,18 +256,21 @@ export async function executeDeleteArtifact(
 export async function executeRecoverArtifact(
   options: RecoverArtifactCommandOptions,
   runtime: CliRuntime,
-): Promise<ArtifactRecoveryResult> {
-  const recoveryIdempotencyKey = idempotencyKey(
-    options.idempotencyKey ?? `artifact-recover-${randomUUID()}`,
-  );
+): Promise<KeyedOperation<ArtifactRecoveryResult>> {
+  const recoveredArtifactId = artifactId(options.artifact);
   const context = await resolveRemoteContext(options, runtime);
-  return recoverArtifact(
+  return runKeyedOperation(
+    runtime.env,
     {
-      ...transportFields(context),
-      artifactId: artifactId(options.artifact),
-      idempotencyKey: recoveryIdempotencyKey,
+      idempotencyKey: options.idempotencyKey,
+      keyPrefix: 'artifact-recover',
+      identity: [context.installationUrl, options.profile, recoveredArtifactId],
     },
-    runtime.fetch === undefined ? undefined : { fetch: runtime.fetch },
+    (key) =>
+      recoverArtifact(
+        { ...transportFields(context), artifactId: recoveredArtifactId, idempotencyKey: key },
+        runtime.fetch === undefined ? undefined : { fetch: runtime.fetch },
+      ),
   );
 }
 

@@ -630,7 +630,7 @@ Example:
     .requiredOption('--artifact <artifact-id>', 'soft-deleted artifact to recover')
     .option(
       '--idempotency-key <key>',
-      'stable key that makes retries safe (1-128 characters); a fresh key is generated when omitted',
+      'stable key that makes retries safe (1-128 characters); derived from the operation journal when omitted',
     )
     .option('--allow-insecure-loopback', 'allow HTTP only for loopback development')
     .addHelpText(
@@ -640,15 +640,17 @@ Recovery only succeeds while the artifact is inside its recovery window. Shares 
 delete are not restored.
 
 Idempotency:
-  --idempotency-key is optional. Omitted, the CLI generates a fresh key per invocation. Pass your
-  own stable key and reuse it verbatim to make retries of the SAME recovery safe.
+  --idempotency-key is optional. When you omit it, the CLI saves a key until the recovery finishes,
+  so running the identical command after exit 6 repeats the SAME recovery.
 
 Example:
   shelf artifacts recover --profile default --artifact art_<id>
 `,
     )
     .action(async (options: RecoverArtifactCommandOptions) => {
-      result = await executeRecoverArtifact(options, runtime);
+      const execution = await executeRecoverArtifact(options, runtime);
+      result = execution.output;
+      finalizeResult = execution.finalize;
     });
 
   const artifactRetention = artifacts
@@ -718,10 +720,15 @@ Examples:
     .option('--profile <name>', 'use one configured profile instead of --url')
     .option('--url <url>', 'installation origin to write to; conflicts with --profile')
     .requiredOption('--artifact <artifact-id>', 'trashed artifact to recover')
-    .option('--idempotency-key <key>', 'stable retry key (1-128 characters)')
+    .option(
+      '--idempotency-key <key>',
+      'stable retry key (1-128 characters); derived from the operation journal when omitted',
+    )
     .option('--allow-insecure-loopback', 'allow HTTP only for loopback development')
     .action(async (options: RecoverArtifactCommandOptions) => {
-      result = await executeRecoverArtifact(options, runtime);
+      const execution = await executeRecoverArtifact(options, runtime);
+      result = execution.output;
+      finalizeResult = execution.finalize;
     });
   trash
     .command('delete')
