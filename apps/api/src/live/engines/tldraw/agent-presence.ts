@@ -1,3 +1,5 @@
+import './animation-frame.js';
+
 import { atom } from '@tldraw/state';
 import { Store } from '@tldraw/store';
 import { TLSyncClient, type TLPersistentClientSocket } from '@tldraw/sync-core';
