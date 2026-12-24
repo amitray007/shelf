@@ -166,10 +166,6 @@ function adoptEarlyResponse(
   });
 }
 
-function definitiveClientFailure(status: number): boolean {
-  return status >= 400 && status < 500 && ![408, 425, 429, 499].includes(status);
-}
-
 function envelopeRetryable(body: unknown): boolean | undefined {
   if (typeof body !== 'object' || body === null || !('error' in body)) return undefined;
   const error = body.error;
@@ -210,13 +206,9 @@ async function responseJson(response: Response): Promise<unknown> {
       throw new ViewerCommentRevisionMismatchError();
     }
     throw new PublicShareUnavailableError({
-      // A server fault never erases a visitor's link, even when its envelope is not retryable.
+      // Only Shelf's own refusal erases a visitor's link, never a proxy's 4xx or a server fault.
       failure:
-        response.status >= 500 || envelopeRetryable(errorBody) === true
-          ? 'transient'
-          : envelopeRetryable(errorBody) === false || definitiveClientFailure(response.status)
-            ? 'terminal'
-            : 'transient',
+        response.status < 500 && envelopeRetryable(errorBody) === false ? 'terminal' : 'transient',
     });
   }
   try {

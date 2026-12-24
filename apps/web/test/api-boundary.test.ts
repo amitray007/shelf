@@ -1048,7 +1048,7 @@ describe('viewer content boundary', () => {
     };
     const fetch = vi
       .fn<typeof globalThis.fetch>()
-      .mockResolvedValueOnce(new Response('', { status: 404 }))
+      .mockResolvedValueOnce(Response.json({ error: { retryable: false } }, { status: 404 }))
       .mockResolvedValueOnce(Response.json(established))
       .mockRejectedValue(new Error('stop after establishment'));
     vi.stubGlobal('fetch', fetch);
@@ -1138,7 +1138,9 @@ describe('viewer content boundary', () => {
     });
     vi.stubGlobal(
       'fetch',
-      vi.fn<typeof globalThis.fetch>(async () => new Response('', { status: 404 })),
+      vi.fn<typeof globalThis.fetch>(async () =>
+        Response.json({ error: { retryable: false } }, { status: 404 }),
+      ),
     );
 
     await expect(
