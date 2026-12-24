@@ -185,6 +185,59 @@ test('Delete clears every cell in the selected rectangle', async ({ page, reques
   await expect(cell(2, 3).locator('.sheet-value')).toHaveText('5');
 });
 
+async function paste(page: Page, text: string) {
+  await page.getByRole('grid').evaluate((element, value) => {
+    const clipboardData = new DataTransfer();
+    clipboardData.setData('text/plain', value);
+    element.dispatchEvent(
+      new ClipboardEvent('paste', { clipboardData, bubbles: true, cancelable: true }),
+    );
+  }, text);
+}
+
+test('paste starts at the top left, keeps line breaks, grows the sheet or changes nothing', async ({
+  page,
+  request,
+}) => {
+  expect((await request.post('/test/restore')).ok()).toBe(true);
+  await page.setExtraHTTPHeaders({ 'x-fixture-actor': 'Mira' });
+  await page.goto(path);
+  const grid = page.getByRole('grid');
+  await expect(grid).toHaveAttribute('aria-readonly', 'false');
+  const cell = (row: number, column: number) =>
+    grid.locator(`[aria-rowindex="${row + 1}"] [role="gridcell"][aria-colindex="${column + 1}"]`);
+  await cell(2, 2).click();
+  await page.keyboard.press('Shift+ArrowRight');
+  await page.keyboard.press('Shift+ArrowDown');
+  const rows = Array.from({ length: 499 }, (_, index) => `row ${index}\t${index}`);
+  await paste(page, ['"two\nlines"\t+1 (555) 123-4567', ...rows].join('\r\n'));
+  await expect(cell(2, 2)).toHaveText('two\nlines');
+  await expect(cell(2, 3)).toHaveText('+1 (555) 123-4567');
+  await expect(cell(3, 2)).toHaveText('row 0');
+  await expect(grid).toHaveAttribute('aria-rowcount', '502');
+  await expect(page.getByLabel('Connection and save status')).toHaveText('Saved');
+  const saved = async () =>
+    (await (await request.get(`${live}/content`, { headers: agent })).json()).content;
+  const content = await saved();
+  expect(content.rows).toHaveLength(501);
+  expect(content.cells).toHaveLength(1000);
+  expect(content.cells.at(-1)).toMatchObject({ row: 501, column: 3, input: '498' });
+
+  await paste(page, Array.from({ length: 20_001 }, () => '1').join('\n'));
+  await expect(page.getByRole('alert')).toHaveText(
+    'A sheet can contain at most 20,000 populated cells.',
+  );
+  await expect(grid).toHaveAttribute('aria-rowcount', '502');
+
+  await paste(page, Array.from({ length: 600 }, () => 'x'.repeat(2000)).join('\n'));
+  await expect(page.getByRole('alert').filter({ hasText: 'Edit not saved' })).toContainText(
+    'The edit exceeds 1 MiB. Paste a smaller section.',
+  );
+  await expect(grid).toHaveAttribute('aria-rowcount', '502');
+  await expect(grid).toHaveAttribute('aria-readonly', 'false');
+  expect(await saved()).toEqual(content);
+});
+
 test('row insertion keeps formula references and column width supports pointer and keyboard', async ({
   page,
   request,

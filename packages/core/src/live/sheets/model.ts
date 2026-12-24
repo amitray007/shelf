@@ -234,6 +234,37 @@ export function setSheetCells(
   });
 }
 
+/** Writes records from a start cell and adds the rows and columns they need, or changes nothing. */
+export function pasteSheetCells(
+  doc: Y.Doc,
+  model: SheetModel,
+  start: { row: number; column: number },
+  records: readonly (readonly string[])[],
+) {
+  const { rows, columns } = sheetAxes(model);
+  let width = 0;
+  for (const record of records) width = Math.max(width, record.length);
+  const newRows = Math.max(0, start.row + records.length - rows.length);
+  const newColumns = Math.max(0, start.column + width - columns.length);
+  validateAxisInsertion(model, 'rows', rows.length, newRows);
+  validateAxisInsertion(model, 'columns', columns.length, newColumns);
+  const rowIds = Array.from({ length: newRows }, () => crypto.randomUUID());
+  const columnIds = Array.from({ length: newColumns }, () => crypto.randomUUID());
+  const axes = { rows: [...rows, ...rowIds], columns: [...columns, ...columnIds] };
+  const changes = new Map<string, SheetInput>();
+  for (const [r, record] of records.entries())
+    for (const [c, input] of record.entries()) {
+      const row = axes.rows[start.row + r];
+      const column = axes.columns[start.column + c];
+      if (row && column) changes.set(sheetCellId(row, column), { input });
+    }
+  doc.transact(() => {
+    setSheetCells(doc, model, changes, axes);
+    insertSheetAxis(model, 'rows', rows.length, rowIds);
+    insertSheetAxis(model, 'columns', columns.length, columnIds);
+  });
+}
+
 export function sheetAxes(model: SheetModel): SheetAxes {
   return { rows: model.rows.toArray(), columns: model.columns.toArray() };
 }

@@ -10,6 +10,7 @@ import {
   boundCells,
   columnName,
   insertSheetAxis,
+  pasteSheetCells,
   projectSheetBindings,
   setSheetCells,
   sheetCellId,
@@ -49,6 +50,7 @@ import {
   type ScrollPosition,
   viewStateWriter,
 } from '../../view-state.js';
+import { formatClipboard, parseClipboard } from './clipboard.js';
 import './sheet.css';
 import {
   fetchLiveRead,
@@ -461,14 +463,18 @@ function Grid({
       });
   }
 
-  function apply(changes: ReadonlyMap<string, SheetInput>, axes?: SheetAxes) {
-    if (!document || !model) return;
+  function attempt(change: () => void, fallback: string) {
     try {
-      setSheetCells(document, model, changes, axes);
+      change();
       setIssue('');
     } catch (error) {
-      setIssue(error instanceof Error ? error.message : 'The cells could not be updated.');
+      setIssue(error instanceof Error ? error.message : fallback);
     }
+  }
+
+  function apply(changes: ReadonlyMap<string, SheetInput>, axes?: SheetAxes) {
+    if (!document || !model) return;
+    attempt(() => setSheetCells(document, model, changes, axes), 'The cells could not be updated.');
   }
 
   function commit() {
@@ -558,46 +564,35 @@ function Grid({
   }
   function copy(event: ClipboardEvent<HTMLDivElement>) {
     if (event.target !== event.currentTarget) return;
-    const lines: string[] = [];
+    const records: string[][] = [];
     for (let row = range.top; row <= range.bottom; row++) {
       const line: string[] = [];
       for (let column = range.left; column <= range.right; column++) {
         const id = cellKey(rows, columns, { row, column });
         line.push(raw.get(id) ?? values.get(id) ?? '');
       }
-      lines.push(line.join('\t'));
+      records.push(line);
     }
-    event.clipboardData.setData('text/plain', lines.join('\n'));
+    event.clipboardData.setData('text/plain', formatClipboard(records));
     event.preventDefault();
   }
 
   function paste(event: ClipboardEvent<HTMLDivElement>) {
-    if (readonly || event.target !== event.currentTarget) return;
+    if (!editable || !document || !model || event.target !== event.currentTarget) return;
     event.preventDefault();
-    const changes = new Map<string, SheetInput>();
-    const lines = event.clipboardData
-      .getData('text/plain')
-      .replace(/\r?\n$/u, '')
-      .split(/\r?\n/u);
-    for (const [row, line] of lines.entries()) {
-      for (const [column, input] of line.split('\t').entries()) {
-        const r = active.row + row;
-        const c = active.column + column;
-        if (r < rows.length && c < columns.length)
-          changes.set(cellKey(rows, columns, { row: r, column: c }), { input });
-      }
-    }
-    apply(changes);
+    const records = parseClipboard(event.clipboardData.getData('text/plain'));
+    attempt(
+      () => pasteSheetCells(document, model, { row: range.top, column: range.left }, records),
+      'The cells could not be pasted.',
+    );
   }
 
   function add(axis: 'rows' | 'columns') {
     if (!model) return;
-    try {
-      insertSheetAxis(model, axis, model[axis].length, [crypto.randomUUID()]);
-      setIssue('');
-    } catch (error) {
-      setIssue(error instanceof Error ? error.message : 'The grid could not expand.');
-    }
+    attempt(
+      () => insertSheetAxis(model, axis, model[axis].length, [crypto.randomUUID()]),
+      'The grid could not expand.',
+    );
   }
 
   const startRow = Math.max(0, Math.floor(view.top / rowHeight) - 2);

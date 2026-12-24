@@ -2,6 +2,7 @@ import { readFile } from 'node:fs/promises';
 import {
   type EngineCell,
   initializeSheet,
+  pasteSheetCells,
   insertSheetAxis,
   setSheetCells,
   sheetCellId,
@@ -480,6 +481,40 @@ describe('sheet state', () => {
       expect(model.cells.has(extra)).toBe(false);
     } finally {
       doc.destroy();
+    }
+  });
+
+  it('grows the sheet for a paste, or refuses it and changes nothing', () => {
+    const doc = new Y.Doc();
+    const candidate = new Y.Doc();
+    try {
+      initializeSheet(doc, 2, 2);
+      Y.applyUpdate(candidate, Y.encodeStateAsUpdate(doc));
+      const model = sheetModel(candidate);
+      pasteSheetCells(candidate, model, { row: 1, column: 1 }, [['1', '=B4'], ['2'], ['3']]);
+      expect(() => validateSheetTransition(doc, candidate, true)).not.toThrow();
+      expect(
+        sheetInputs(model.rows.toArray(), model.columns.toArray(), model.cells, model.inserted),
+      ).toEqual([
+        { row: 2, column: 2, input: '1' },
+        { row: 2, column: 3, input: '=B4' },
+        { row: 3, column: 2, input: '2' },
+        { row: 4, column: 2, input: '3' },
+      ]);
+
+      const before = Y.encodeStateAsUpdate(candidate);
+      for (const records of [
+        Array.from({ length: 100_000 }, () => ['']),
+        [Array.from({ length: 512 }, () => '')],
+        Array.from({ length: 20_001 }, () => ['1']),
+      ])
+        expect(() => pasteSheetCells(candidate, model, { row: 1, column: 1 }, records)).toThrow(
+          expect.objectContaining({ code: 'LIVE_STATE_TOO_LARGE' }),
+        );
+      expect(Y.encodeStateAsUpdate(candidate)).toEqual(before);
+    } finally {
+      doc.destroy();
+      candidate.destroy();
     }
   });
 
