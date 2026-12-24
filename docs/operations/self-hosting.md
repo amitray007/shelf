@@ -104,6 +104,7 @@ as `1` for exactly one proxy. A hop count requires every request to take that pa
 to set or append the actual client IP in `X-Forwarded-For`. The default is `false`, which uses
 the connection's peer IP. With the default behind a reverse proxy, all visitors through that
 proxy share one rate-limit bucket.
+Live connection caps per visitor also need this setting behind a reverse proxy.
 
 Route WebSocket upgrades on `/api/v1/live/connect` to the Shelf API. Preserve the browser's
 `Origin` header. It must match the origin in `SHELF_AUTH_BASE_URL`. Use `wss:` on HTTPS

@@ -311,6 +311,16 @@ function mintPublic(app: FastifyInstance) {
   return app.inject({ method: 'POST', url: publicPath, payload: visitorRequest });
 }
 
+async function joinAsVisitor(app: FastifyInstance, headers: Record<string, string>) {
+  const { ticket } = (await mintPublic(app)).json<{ ticket: string }>();
+  const socket = await connect(app, origin, headers);
+  const joined = Promise.withResolvers<undefined>();
+  socket.once('message', () => joined.resolve(undefined));
+  socket.once('close', () => joined.reject(new Error('The gateway closed the socket.')));
+  socket.send(JSON.stringify({ ...ticketRequest, ticket }));
+  await joined.promise;
+}
+
 async function authenticateSocket(app: FastifyInstance, ticket: string, permission: string) {
   const socket = await connect(app);
   const result = once(socket, 'message');
@@ -431,15 +441,40 @@ describe('live gateway', () => {
     await connect(app, origin, agentPeerHeaders);
   });
 
-  it('leaves guest seats for others when one visitor opens many connections', async () => {
-    const { app } = await fixture(undefined, undefined, 8, 60);
-    const ticket = async () => (await mintPublic(app)).json<{ ticket: string }>().ticket;
-    for (let seat = 0; seat < 24; seat += 1) await authenticateSocket(app, await ticket(), 'view');
-    const extra = await connect(app);
-    const closed = once(extra, 'close');
-    extra.send(JSON.stringify({ ...ticketRequest, ticket: await ticket() }));
-    await closed;
-    await authenticateSocket(app, await mintMember(app, true, 'view'), 'view');
+  it('caps unauthenticated sockets of a direct client', async () => {
+    const { app } = await fixture(undefined, undefined, 8);
+    await connect(app);
+    await connect(app);
+    await expect(connect(app)).rejects.toThrow('503');
+  });
+
+  it.each(['x-forwarded-for', 'forwarded'])(
+    'applies only the global caps behind an undeclared proxy that sends %s',
+    async (header) => {
+      const { app } = await fixture(undefined, undefined, 8, 60);
+      const headers = { [header]: '203.0.113.1' };
+      for (let seat = 0; seat < 48; seat += 1) await joinAsVisitor(app, headers);
+      await expect(joinAsVisitor(app, headers)).rejects.toThrow('closed');
+      for (let socket = 0; socket < 8; socket += 1) await connect(app, origin, headers);
+      await expect(connect(app, origin, headers)).rejects.toThrow('503');
+    },
+  );
+
+  it.each([
+    { client: 'direct', trustProxy: undefined, headers: {}, other: undefined },
+    {
+      client: 'proxied',
+      trustProxy: true,
+      headers: { 'x-forwarded-for': '203.0.113.1' },
+      other: { 'x-forwarded-for': '203.0.113.2' },
+    },
+  ])('caps the guest seats of one $client visitor', async ({ trustProxy, headers, other }) => {
+    const { app } = await fixture(trustProxy, undefined, 8, 60);
+    for (let seat = 0; seat < 24; seat += 1) await joinAsVisitor(app, headers);
+    await expect(joinAsVisitor(app, headers)).rejects.toThrow('closed');
+    await (other === undefined
+      ? authenticateSocket(app, await mintMember(app, true, 'view'), 'view')
+      : joinAsVisitor(app, other));
   });
 
   it('requires read access for a credential edit ticket', async () => {

@@ -7,7 +7,7 @@ import type { LiveEngine, LiveFirstMessage } from './engines.js';
 import { isAgentPeer } from './engines/agent-peer.js';
 import { type LiveRevocations, matchesRevocation } from './revocations.js';
 import { watchStalledWrites } from './stalled-writes.js';
-import { liveVisitorBucket } from './visitor-limits.js';
+import { distinctLiveVisitor } from './visitor-limits.js';
 
 const FIRST_FRAME_LIMIT = 4 * 1024;
 const AUTH_TIMEOUT_MS = 5_000;
@@ -61,24 +61,28 @@ export async function registerLiveGateway(
     if (options.admissions?.accepting === false) return true;
     // Shelf opens its own agent connections, so a flood of visitors must not block them.
     if (isAgentPeer(request.headers)) return false;
+    const visitor = distinctLiveVisitor(request);
     return (
       pending >= options.preAuthConnectionLimit ||
-      (pendingByVisitor.get(liveVisitorBucket(request)) ?? 0) >= visitorPendingLimit
+      (visitor !== undefined && (pendingByVisitor.get(visitor) ?? 0) >= visitorPendingLimit)
     );
   }
 
   function holdPending(request: FastifyRequest): () => void {
     if (isAgentPeer(request.headers)) return () => undefined;
-    const visitor = liveVisitorBucket(request);
+    const visitor = distinctLiveVisitor(request);
     pending += 1;
-    changeCount(pendingByVisitor, visitor, 1);
+    if (visitor !== undefined) changeCount(pendingByVisitor, visitor, 1);
     return () => {
       pending -= 1;
-      changeCount(pendingByVisitor, visitor, -1);
+      if (visitor !== undefined) changeCount(pendingByVisitor, visitor, -1);
     };
   }
 
-  function takeSeat(claims: LiveTicketClaims, address: string): (() => void) | undefined {
+  function takeSeat(
+    claims: LiveTicketClaims,
+    address: string | undefined,
+  ): (() => void) | undefined {
     const id = claims.artifactId;
     const owner =
       claims.authority.kind === 'human-session' ||
@@ -141,7 +145,7 @@ export async function registerLiveGateway(
       return;
     }
     const releasePending = holdPending(request);
-    const address = liveVisitorBucket(request);
+    const address = distinctLiveVisitor(request);
     const stopStallWatch = watchStalledWrites(request.raw.socket, disconnect);
 
     let preAuth = true;
