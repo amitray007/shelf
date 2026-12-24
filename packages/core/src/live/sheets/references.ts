@@ -96,6 +96,8 @@ export function formulaProjection(axes: SheetAxes, legacy: SheetAxes) {
   };
   return (input: string, references: FormulaReferences | undefined) => {
     if (!mayBeFormula(input)) return input;
+    // Signed text stored without references is from an older release that never moved it.
+    if (!references && !input.startsWith('=')) return input;
     if (!references && axes.rows === legacy.rows && axes.columns === legacy.columns) return input;
     const links = references && {
       rows: new Map(references.rows),

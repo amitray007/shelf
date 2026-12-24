@@ -339,7 +339,7 @@ describe('sheet state', () => {
       expect(next.cells.get(cell(0, 4))).toEqual({ input: '-5' });
       insertSheetAxis(next, 'rows', 1, [crypto.randomUUID()]);
       insertSheetAxis(next, 'columns', 0, [crypto.randomUUID()]);
-      // Older clients stored signed formulas without references.
+      // Older releases stored signed text without references and never moved it.
       next.cells.set(cell(2, 1), { input: '+A2' });
       const projected = sheetInputs(
         next.rows.toArray(),
@@ -354,7 +354,7 @@ describe('sheet state', () => {
         '-5',
         '+3',
         '20',
-        '+B3',
+        '+A2',
       ]);
       expect(await evaluateSheet({ kind: 'evaluate', inputs: projected })).toEqual([
         '20',
@@ -363,7 +363,7 @@ describe('sheet state', () => {
         '-5',
         '3',
         '20',
-        '20',
+        '0',
       ]);
     } finally {
       doc.destroy();
