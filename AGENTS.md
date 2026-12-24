@@ -35,14 +35,14 @@ For live edit failures, optional `error.committedProgress` gives the number of o
 | Code | Name | Meaning | Retry |
 | --- | --- | --- | --- |
 | 0 | success | One JSON document on stdout. | n/a |
-| 1 | unexpected | `INTERNAL_ERROR`. An unhandled fault. | No. Report it. |
+| 1 | unexpected | `INTERNAL_ERROR`. An unhandled fault, an unreadable reply, or a reply above the size limit. | No. Report it. |
 | 2 | usage | Bad flags, missing context, unconfigured profile, unreadable path. | No. Fix the command. |
 | 3 | authentication | `AUTHENTICATION_REQUIRED`. Token missing, expired, or rejected. | No. Fix the credential. |
 | 4 | authorization | `AUTHORIZATION_DENIED`. Token is valid but lacks authority here. | No. |
 | 5 | validation | `INVALID_REQUEST`, `LIVE_TYPE_UNAVAILABLE`, non-retryable `LIVE_EDIT_CONFLICT`, `LIVE_STATE_TOO_LARGE`, `LIVE_ARTIFACT_LOCKED`, `IDEMPOTENCY_CONFLICT`, `ARTIFACT_NOT_FOUND`, `ARTIFACT_RECOVERY_EXPIRED`, `REVISION_NOT_FOUND`, `SHARE_NOT_FOUND`, `ACCESS_CREDENTIAL_NOT_FOUND`, `WORKSPACE_ALREADY_EXISTS`, `WORKSPACE_NOT_EMPTY`, `RANGE_NOT_SATISFIABLE`, `MULTI_RANGE_UNSUPPORTED`. | No. Change the request. |
 | 6 | transient | `REQUEST_CANCELLED`, `CONTENT_UNAVAILABLE`, `SERVICE_UNAVAILABLE`, retryable `LIVE_EDIT_CONFLICT`. | Yes. Retry is safe. |
 
-Branch on the exit code first. Exit `6` means the same command can be re-run as-is. For every other non-zero code, read `error.code` and decide.
+Branch on the exit code first. Exit `6` means the same command can be re-run as-is. It includes a proxy error page and a reply that stops partway. For every other non-zero code, read `error.code` and decide.
 
 Do not infer retry safety from the code alone. Every envelope carries `retryable` as a boolean; trust it. A `5` is never retryable, a `6` always is, and `retryable` tells you which envelopes in between are worth another attempt.
 
@@ -206,7 +206,7 @@ shelf shares create --artifact art_... --revision-access shared-history \
   --access protected --idempotency-key share-report-history
 ```
 
-With `--share` and no finite, session, or shared-history policy, Shelf returns the prepared permanent default for `--access` (protected when omitted) rather than creating a new link. Adding `--expires-in`, `--expires-at`, `--max-sessions`, or `--revision-access shared-history` creates a custom link instead. `--expires-in` and `--expires-at` conflict; use one.
+With `--share` and no finite, session, or shared-history policy, Shelf returns the prepared permanent default for `--access` (protected when omitted) rather than creating a new link. Adding `--expires-in`, `--expires-at`, `--max-sessions`, or `--revision-access shared-history` creates a custom link instead. `--expires-in` and `--expires-at` conflict; use one. `--expires-at` takes a UTC instant such as `2026-12-30T00:00:00Z`; milliseconds are optional.
 
 Prepared default links do not keep an automatic-retention artifact active. Any non-default custom
 share does until it is revoked, expires, or exhausts its Protected session budget. If no custom
@@ -288,6 +288,13 @@ shelf comments reopen  --artifact art_... --thread <thread-id>
 shelf comments hide    --artifact art_... --post <post-id>
 shelf comments unhide  --artifact art_... --post <post-id>
 ```
+
+After exit `6`, run the identical `create` or `reply` again. The CLI reuses its saved key, so a Shelf
+server that supports comment keys does not post twice. After a success, the same command posts a new
+comment.
+
+Comment list, summary, and thread status replies, and artifact history, can be up to 32 MiB. If a
+page is larger, use a lower `--limit`.
 
 Comment bodies cap at 20000 characters. `--display-name` is 1 to 128 characters. An authenticated
 actor may edit or delete only its own posts. Hiding changes visibility without rewriting a
@@ -506,10 +513,11 @@ These commands require `--idempotency-key`:
 | --- | --- |
 | `shelf folders publish` | Yes |
 | `shelf artifacts restore` or `shelf live restore` | Yes |
-| `shelf live edit` or `shelf live push` | No. The CLI journals a key when omitted. |
+| `shelf live create`, `shelf live edit`, or `shelf live push` | No. The CLI journals a key when omitted. |
+| `shelf comments create` or `shelf comments reply` | No. The CLI journals a key when omitted. |
 | `shelf shares create` | Yes |
 | `shelf publish <path>` (profile mode) | No. Optional override. |
-| `shelf artifacts recover` | No. Optional. |
+| `shelf artifacts recover` or `shelf trash recover` | No. The CLI journals a key when omitted. |
 | `shelf publish --url ... --file ...` (legacy mode) | Yes |
 
 Rules:
@@ -531,7 +539,7 @@ Consequences to rely on:
 - If a run is interrupted mid-upload, running the **identical command again** resumes it. It does not publish twice.
 - Changing the file content changes the fingerprint, so an edited file is a genuinely new operation with a new key. That is the behavior you want.
 - Two concurrent identical publishes serialize on a lock file. If the lock cannot be acquired, you get `SERVICE_UNAVAILABLE` with `retryable: true` at exit `6`. Back off and retry.
-- If the publish succeeds but the share step fails, the CLI emits a **partial** payload on stderr with `status: "partial"`, the completed `publish`, `share: null`, and the `error` object. The artifact exists. Do not re-publish. Create the share separately with `shelf shares create`.
+- If the publish succeeds but the share step fails, the CLI emits a **partial** payload on stderr with `status: "partial"`, the completed `publish`, `share: null`, and the `error` object. The artifact exists. Do not re-publish. Create the share separately with `shelf shares create`. If the share error is not retryable, the journal record is deleted, so the identical publish command creates a new revision.
 
 ## Safety rails
 
