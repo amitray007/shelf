@@ -2,7 +2,10 @@ import {
   Document,
   ExternalHyperlink,
   HeadingLevel,
+  type ILevelsOptions,
   ImageRun,
+  type IParagraphOptions,
+  LevelFormat,
   Packer,
   Paragraph,
   type ParagraphChild,
@@ -16,6 +19,7 @@ import { ShelfCoreError } from '@shelf/core';
 import { type JSONContent, slideRecord } from '@shelf/core/live/slides';
 import { Value } from 'typebox/value';
 import { type ExportImages, imageLabel, safeExportLink } from '../export-images.js';
+import { xmlText } from '../xml-text.js';
 
 const MAX_DOCX_TABLE_CELLS = 100_000;
 const MAX_DOCX_CHART_TEXT_BYTES = 32 * 1024 * 1024;
@@ -41,10 +45,11 @@ function inline(node: JSONContent, images: ExportImages): ParagraphChild[] {
   if (node.type === 'hardBreak') return [new TextRun({ break: 1 })];
   if (node.type === 'image') {
     const image = images.get(node);
-    if (image === undefined || image.type === 'webp') return [new TextRun(imageLabel(node))];
+    if (image === undefined || image.type === 'webp')
+      return [new TextRun(xmlText(imageLabel(node)))];
     const { data, type, width, height } = image;
     const scale = Math.min(1, 560 / width, 640 / height);
-    const alt = typeof node.attrs?.alt === 'string' ? node.attrs.alt : '';
+    const alt = typeof node.attrs?.alt === 'string' ? xmlText(node.attrs.alt) : '';
     return [
       new ImageRun({
         type,
@@ -62,7 +67,7 @@ function inline(node: JSONContent, images: ExportImages): ParagraphChild[] {
   const marks = new Set(node.marks?.map((mark) => mark.type));
   const link = safeExportLink(node.marks?.find((mark) => mark.type === 'link')?.attrs?.href);
   const run = new TextRun({
-    text,
+    text: xmlText(text),
     bold: marks.has('bold'),
     italics: marks.has('italic'),
     strike: marks.has('strike'),
@@ -73,8 +78,14 @@ function inline(node: JSONContent, images: ExportImages): ParagraphChild[] {
   return link === undefined ? [run] : [new ExternalHyperlink({ link, children: [run] })];
 }
 
-function chartNodes(node: JSONContent): JSONContent[] {
-  return node.type === 'chart' ? [node] : (node.content ?? []).flatMap(chartNodes);
+function codeLines(node: JSONContent): TextRun[] {
+  const code = (node.content ?? []).map((child) => child.text ?? '').join('');
+  return xmlText(code)
+    .split('\n')
+    .map(
+      (text, index) =>
+        new TextRun({ text, font: 'Courier New', ...(index === 0 ? {} : { break: 1 }) }),
+    );
 }
 
 function chartSlot(node: JSONContent): string {
@@ -113,13 +124,15 @@ function chartTable(node: JSONContent, rows: readonly LiveSlotRow[]): (Paragraph
   const tableRow = (values: string[], header = false) =>
     new TableRow({
       tableHeader: header,
-      children: values.map((text) => new TableCell({ children: [new Paragraph({ text })] })),
+      children: values.map(
+        (text) => new TableCell({ children: [new Paragraph({ text: xmlText(text) })] }),
+      ),
     });
   return [
     new Paragraph({
       text:
         typeof spec?.title === 'string' && spec.title.trim()
-          ? spec.title
+          ? xmlText(spec.title)
           : `Chart: ${chartSlot(node)}`,
       heading: HeadingLevel.HEADING_3,
     }),
@@ -165,55 +178,93 @@ function checkTableBudget(
   }
 }
 
-function blocks(
-  node: JSONContent,
-  slots: ReadonlyMap<string, readonly LiveSlotRow[]>,
-  images: ExportImages,
-): (Paragraph | Table)[] {
-  if (node.type === 'chart') return chartTable(node, slots.get(chartSlot(node)) ?? []);
-  const content = node.content ?? [];
-  if (node.type === 'table') {
-    return [
-      new Table({
-        rows: content.map(
-          (row) =>
-            new TableRow({
-              children: (row.content ?? []).map(
-                (cell) =>
-                  new TableCell({
-                    children: (cell.content ?? []).flatMap((child) => blocks(child, slots, images)),
-                  }),
-              ),
-            }),
-        ),
-      }),
-    ];
-  }
-  if (node.type === 'bulletList' || node.type === 'orderedList') {
-    const start = typeof node.attrs?.start === 'number' ? node.attrs.start : 1;
-    return content.flatMap((item, index) => [
-      new Paragraph({
-        children:
-          node.type === 'orderedList'
-            ? [new TextRun(`${start + index}. `), ...inline(item, images)]
-            : inline(item, images),
-        ...(node.type === 'bulletList' ? { bullet: { level: 0 } } : {}),
-      }),
-      ...chartNodes(item).flatMap((chart) => blocks(chart, slots, images)),
-    ]);
-  }
-  if (node.type === 'doc' || node.type === 'blockquote')
-    return content.flatMap((child) => blocks(child, slots, images));
+interface DocxContent {
+  slots: ReadonlyMap<string, readonly LiveSlotRow[]>;
+  images: ExportImages;
+  numberings: { reference: string; levels: ILevelsOptions[] }[];
+}
+
+interface ListPlacement {
+  level: number;
+  paragraph: IParagraphOptions;
+}
+
+const listIndent = (level: number) => 720 * (level + 1);
+
+// Each ordered list gets its own numbering, so that it counts from its own start.
+function listMarker(
+  list: JSONContent,
+  level: number,
+  { numberings }: DocxContent,
+): IParagraphOptions {
+  if (list.type === 'bulletList') return { bullet: { level } };
+  const reference = `ordered-${numberings.length}`;
+  numberings.push({
+    reference,
+    levels: [
+      {
+        level,
+        format: LevelFormat.DECIMAL,
+        text: `%${level + 1}.`,
+        start: typeof list.attrs?.start === 'number' ? list.attrs.start : 1,
+        style: { paragraph: { indent: { left: listIndent(level), hanging: 360 } } },
+      },
+    ],
+  });
+  return { numbering: { reference, level } };
+}
+
+function listBlocks(list: JSONContent, content: DocxContent, level: number): (Paragraph | Table)[] {
+  const marker = listMarker(list, level, content);
+  const continuation = { indent: { left: listIndent(level) } };
+  return (list.content ?? []).flatMap((item) =>
+    (item.content ?? []).flatMap((child, index) =>
+      blocks(child, content, { level, paragraph: index === 0 ? marker : continuation }),
+    ),
+  );
+}
+
+function tableBlock(node: JSONContent, content: DocxContent): Table {
+  return new Table({
+    rows: (node.content ?? []).map(
+      (row) =>
+        new TableRow({
+          children: (row.content ?? []).map(
+            (cell) =>
+              new TableCell({
+                children: (cell.content ?? []).flatMap((child) => blocks(child, content)),
+              }),
+          ),
+        }),
+    ),
+  });
+}
+
+function textBlock(node: JSONContent, images: ExportImages, list?: ListPlacement): Paragraph {
   const heading =
     node.type === 'heading' && typeof node.attrs?.level === 'number'
       ? headings[node.attrs.level - 1]
       : undefined;
-  return [
-    new Paragraph({
-      children: inline(node, images),
-      ...(heading === undefined ? {} : { heading }),
-    }),
-  ];
+  return new Paragraph({
+    ...list?.paragraph,
+    children: node.type === 'codeBlock' ? codeLines(node) : inline(node, images),
+    ...(heading === undefined ? {} : { heading }),
+  });
+}
+
+function blocks(
+  node: JSONContent,
+  content: DocxContent,
+  list?: ListPlacement,
+): (Paragraph | Table)[] {
+  if (node.type === 'chart') return chartTable(node, content.slots.get(chartSlot(node)) ?? []);
+  if (node.type === 'table') return [tableBlock(node, content)];
+  if (node.type === 'bulletList' || node.type === 'orderedList')
+    // Word has nine list levels.
+    return listBlocks(node, content, list === undefined ? 0 : Math.min(list.level + 1, 8));
+  if (node.type === 'doc' || node.type === 'blockquote')
+    return (node.content ?? []).flatMap((child) => blocks(child, content, list));
+  return [textBlock(node, content.images, list)];
 }
 
 export function exportDocx(
@@ -222,7 +273,9 @@ export function exportDocx(
   images: ExportImages,
 ): Promise<Buffer> {
   checkTableBudget(document, slots);
+  const content: DocxContent = { slots, images, numberings: [] };
+  const children = blocks(document, content);
   return Packer.toBuffer(
-    new Document({ sections: [{ children: blocks(document, slots, images) }] }),
+    new Document({ numbering: { config: content.numberings }, sections: [{ children }] }),
   );
 }
