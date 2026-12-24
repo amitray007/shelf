@@ -23,6 +23,7 @@ import './components/viewer-controls.css';
 import './components/viewer-loading.css';
 import './styles.css';
 import './components/sheet/sheet.css';
+import { prunePersistedContent } from './persistent-content.js';
 import { startShareBoot } from './share-boot.js';
 import { ViewerRecoveryView } from './viewer-recovery-view.js';
 import { consumeViewerRecovery } from './viewer-retry.js';
@@ -221,6 +222,7 @@ const root = document.querySelector('#root');
 if (root === null) throw new Error('Viewer root is unavailable');
 
 createRoot(root).render(<RouterProvider router={router} />);
+void prunePersistedContent();
 
 function recoverViewer() {
   // An unrelated speculative request must not restart a terminal route failure.
