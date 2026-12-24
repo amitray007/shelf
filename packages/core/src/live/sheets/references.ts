@@ -33,8 +33,13 @@ function columnIndex(letters: string) {
 const formulaTokens =
   /"(?:[^"]|"")*"|'(?:[^']|'')*'!?|\[[^\]]*\]|[\p{L}_][\p{L}\p{N}_.]*!|(?<![\p{L}\p{N}_.])(?:\$?[A-Z]{1,3}\$?[1-9]\d{0,6}|\$?[A-Z]{1,3}\s*:\s*\$?[A-Z]{1,3}|\$?[1-9]\d{0,6}\s*:\s*\$?[1-9]\d{0,6})(?![\p{L}\p{N}_.]|\s*\()/giu;
 
+/** A leading sign starts a formula too, such as "+A2" or "-SUM(A1:A3)". */
+export function mayBeFormula(input: string) {
+  return /^[=+-]/u.test(input);
+}
+
 function rewriteFormula(input: string, locate: Locate) {
-  if (!input.startsWith('=')) return input;
+  if (!mayBeFormula(input)) return input;
   let foreignRangeEnd = -1;
   let foreignQualifierEnd = -1;
   return input.replaceAll(formulaTokens, (token: string, offset: number) => {
@@ -63,7 +68,7 @@ function rewriteFormula(input: string, locate: Locate) {
 }
 
 export function bindFormula(input: string, axes: SheetAxes): FormulaReferences | undefined {
-  if (!input.startsWith('=')) return undefined;
+  if (!mayBeFormula(input)) return undefined;
   const links = { rows: new Map<number, string>(), columns: new Map<number, string>() };
   rewriteFormula(input, (axis, index) => {
     const anchor = Math.min(index, axes[axis].length - 1);
@@ -71,6 +76,8 @@ export function bindFormula(input: string, axes: SheetAxes): FormulaReferences |
     if (id !== undefined) links[axis].set(anchor, id);
     return index;
   });
+  // A signed number needs no references.
+  if (!input.startsWith('=') && links.rows.size + links.columns.size === 0) return undefined;
   return {
     rows: [...links.rows],
     columns: [...links.columns],
@@ -85,7 +92,7 @@ export function formulaProjection(axes: SheetAxes, legacy: SheetAxes) {
     columns: new Map(axes.columns.map((id, index) => [id, index])),
   };
   return (input: string, references: FormulaReferences | undefined) => {
-    if (!input.startsWith('=')) return input;
+    if (!mayBeFormula(input)) return input;
     if (!references && axes.rows === legacy.rows && axes.columns === legacy.columns) return input;
     const links = references && {
       rows: new Map(references.rows),

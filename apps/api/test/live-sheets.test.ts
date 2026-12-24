@@ -279,6 +279,93 @@ describe('sheet state', () => {
     }
   });
 
+  it('moves references in signed formulas and leaves signed numbers alone', async () => {
+    const doc = new Y.Doc();
+    const candidate = new Y.Doc();
+    try {
+      const model = initializeSheet(doc, 3, 6);
+      const cell = (row: number, column: number) =>
+        sheetCellId(model.rows.get(row), model.columns.get(column));
+      const inputs = ['=A2', '+A2', '-SUM(A2:A3)', '-5', '+3'];
+      Y.applyUpdate(candidate, Y.encodeStateAsUpdate(doc));
+      const next = sheetModel(candidate);
+      setSheetCells(
+        candidate,
+        next,
+        new Map([
+          [cell(1, 0), { input: '20' }],
+          ...inputs.map((input, index) => [cell(0, index + 1), { input }] as const),
+        ]),
+      );
+      expect(() => validateSheetTransition(doc, candidate, true)).not.toThrow();
+      expect(next.cells.get(cell(0, 4))).toEqual({ input: '-5' });
+      insertSheetAxis(next, 'rows', 1, [crypto.randomUUID()]);
+      insertSheetAxis(next, 'columns', 0, [crypto.randomUUID()]);
+      // Older clients stored signed formulas without references.
+      next.cells.set(cell(2, 1), { input: '+A2' });
+      const projected = sheetInputs(
+        next.rows.toArray(),
+        next.columns.toArray(),
+        next.cells,
+        next.inserted,
+      );
+      expect(projected.map(({ input }) => input)).toEqual([
+        '=B3',
+        '+B3',
+        '-SUM(B3:B4)',
+        '-5',
+        '+3',
+        '20',
+        '+B3',
+      ]);
+      expect(await evaluateSheet({ kind: 'evaluate', inputs: projected })).toEqual([
+        '20',
+        '20',
+        '-20',
+        '-5',
+        '3',
+        '20',
+        '20',
+      ]);
+    } finally {
+      doc.destroy();
+      candidate.destroy();
+    }
+  });
+
+  it.each([
+    ['+1 (555) 123-4567', true],
+    ['+15551234567', true],
+    ['-5 apples', true],
+    ['- bullet', true],
+    ['-n/a', true],
+    ['-A1 x', true],
+    ['-12,34', true],
+    ['-', true],
+    ['-5', false],
+    ['+3', false],
+    ['-1,234.50', false],
+    ['-1-2', false],
+    ['-1234567890123456*2', false],
+    ['+A1', false],
+    ['--$A$1 * 2%', false],
+    ['-(A1 + 2)/B2', false],
+    ['-IF(A1>=2,"a, b",Sheet!B2)', false],
+    ["+'Other sheet'!A1:B2", false],
+    ['-SUM(A:A, 2:3, {1,2}) & "x"', false],
+    ['+PI()', false],
+  ])('stores the typed value %s as text: %s', (input, literal) => {
+    const doc = new Y.Doc();
+    try {
+      const model = initializeSheet(doc, 1, 1);
+      const id = sheetCellId(model.rows.get(0), model.columns.get(0));
+      setSheetCells(doc, model, new Map([[id, { input }]]));
+      expect(model.cells.get(id)?.input).toBe(literal ? `'${input}` : input);
+    } finally {
+      doc.destroy();
+    }
+  });
+
   it('projects a concurrent formula edit on both replicas and exports the moved references', async () => {
     const left = new Y.Doc();
     const right = new Y.Doc();

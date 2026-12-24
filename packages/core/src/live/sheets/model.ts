@@ -5,13 +5,16 @@ import {
   type LiveSlotRow,
 } from '@shelf/contracts';
 import type * as Y from 'yjs';
+import { typedSheetInput } from './inputs.js';
 import {
   bindFormula,
   formulaProjection,
+  mayBeFormula,
   type FormulaReferences,
   type SheetAxes,
 } from './references.js';
 
+export { csvSheetInput } from './inputs.js';
 export { bindFormula, columnName, type SheetAxes } from './references.js';
 
 export const sheetCellLimit = 20_000;
@@ -223,8 +226,9 @@ export function setSheetCells(
     for (const [id, value] of changes) {
       if (value.input === '') model.cells.delete(id);
       else {
-        const references = bindFormula(value.input, axes);
-        model.cells.set(id, references ? { ...value, references } : value);
+        const input = typedSheetInput(value.input);
+        const references = bindFormula(input, axes);
+        model.cells.set(id, { ...value, input, ...(references ? { references } : {}) });
       }
     }
   });
@@ -389,7 +393,7 @@ function validReferences(
   axes: { rows: Set<string>; columns: Set<string> },
 ) {
   const refs = value.references;
-  if (!refs || !value.input.startsWith('=') || Object.keys(refs).length !== 4) return false;
+  if (!refs || !mayBeFormula(value.input) || Object.keys(refs).length !== 4) return false;
   return (
     validAxisReferences(refs.rows, refs.rowCount, axes.rows, value.input.length) &&
     validAxisReferences(refs.columns, refs.columnCount, axes.columns, value.input.length)
