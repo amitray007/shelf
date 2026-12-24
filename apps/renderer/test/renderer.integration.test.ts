@@ -255,6 +255,26 @@ describe('isolated HTML renderer', () => {
     );
   });
 
+  it('accepts the longest viewer token with a long non-Latin folder path', async () => {
+    let received: unknown;
+    const app = await createRendererApp({
+      appOrigin,
+      resolver: {
+        async resolveHtml(request) {
+          received = request;
+          return { status: 'unavailable' };
+        },
+      },
+    });
+    apps.push(app);
+    const longToken = 't'.repeat(4_096);
+    const path = `${`${'\u6587'.repeat(80)}/`.repeat(4)}index.html`;
+
+    await postRender(app, { path, viewerToken: longToken });
+
+    expect(received).toMatchObject({ path, viewerToken: longToken });
+  });
+
   it('passes an exact portable folder path through the opaque form boundary', async () => {
     const resolveHtml = vi.fn(async () => ({
       status: 'available' as const,
@@ -424,7 +444,7 @@ describe('isolated HTML renderer', () => {
         'content-type': 'application/x-www-form-urlencoded',
         origin: 'null',
       },
-      payload: `nonce=${'n'.repeat(22)}&padding=${'x'.repeat(3_000)}`,
+      payload: `nonce=${'n'.repeat(22)}&padding=${'x'.repeat(13_000)}`,
     });
 
     expect(response.statusCode).toBe(404);

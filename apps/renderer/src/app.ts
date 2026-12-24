@@ -102,6 +102,8 @@ const REVISION_ID_PATTERN = /^rev_[A-Za-z0-9_-]{22}$/u;
 const FOLDER_SESSION_ROUTE = /^\/f\/([^/?#]+)\/([^?#]*)(?:\?[^#]*)?$/u;
 const RENDERER_HOST_PATTERN = /^(?:[A-Za-z0-9.-]{1,253}|\[[0-9A-Fa-f:.]{2,45}\])(?::\d{1,5})?$/u;
 const FOLDER_INDEX_FILE = 'index.html';
+// Fits the longest viewer token with a folder path and fragment at three encoded bytes per byte.
+const RENDER_BODY_LIMIT = 12 * 1024;
 // RFC 3986 fragment characters, already percent-encoded by the document's URL parser.
 const FRAGMENT_PATTERN = /^[A-Za-z0-9\-._~!$&'()*+,;=:@/?%]{1,1024}$/u;
 
@@ -333,7 +335,7 @@ export async function createRendererApp(options: CreateRendererAppOptions): Prom
   // URL and cause it to be persisted by the renderer process.
   const app = Fastify({
     logger: false,
-    bodyLimit: 2_048,
+    bodyLimit: RENDER_BODY_LIMIT,
     handlerTimeout: options.handlerTimeoutMs ?? 30_000,
   });
   registerResponseCompression(app);
