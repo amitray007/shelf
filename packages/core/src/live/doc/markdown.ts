@@ -148,7 +148,8 @@ function renderHeading(markdown: string): string {
 
 function renderCode(node: JSONContent): string {
   const text = (node.content ?? []).map((child) => child.text ?? '').join('');
-  const longest = Math.max(2, ...(text.match(/`+/gu) ?? []).map((run) => run.length));
+  let longest = 2;
+  for (const run of text.match(/`+/gu) ?? []) longest = Math.max(longest, run.length);
   const fence = '`'.repeat(longest + 1);
   return `${fence}${String(node.attrs?.language ?? '')}\n${text}\n${fence}`;
 }
