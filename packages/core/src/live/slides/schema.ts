@@ -1,7 +1,12 @@
 import { getSchema, type JSONContent, Node, mergeAttributes } from '@tiptap/core';
 import type { UniqueID } from '@tiptap/extension-unique-id';
 
-import { liveDocExtensions, type LiveImage, MarkdownManager } from '../doc/schema.js';
+import {
+  liveDocExtensions,
+  type LiveImage,
+  liveMarkdown,
+  parseLiveMarkdown,
+} from '../doc/schema.js';
 import { SlotChartNode } from '../doc/chart-node.js';
 
 export { SlotChartNode as SlideChartNode } from '../doc/chart-node.js';
@@ -68,19 +73,23 @@ export function liveSlidesSchema() {
   return getSchema(liveSlidesExtensions());
 }
 
-function markdownManager() {
-  return new MarkdownManager({ extensions: liveDocExtensions() });
+export function parseSlideMarkdown(markdown: string): JSONContent[] {
+  return parseLiveMarkdown(markdown);
 }
 
-export function parseSlideMarkdown(markdown: string): JSONContent[] {
-  return markdownManager().parse(markdown).content ?? [];
+function renderSlideMarkdown(slide: JSONContent): string {
+  const markdown = liveMarkdown().serialize({ type: 'doc', content: slide.content ?? [] });
+  // Blank lines beside a separator are not content, so edge paragraphs need a marker.
+  return (
+    markdown
+      .replace(/^(?:\n\n)+/u, (blank) => '&nbsp;\n\n'.repeat(blank.length / 2))
+      .replace(/(?:\n\n)+$/u, (blank) => '\n\n&nbsp;'.repeat(blank.length / 2))
+      .trim() || '&nbsp;'
+  );
 }
 
 export function renderSlidesMarkdown(deck: JSONContent): string {
-  const markdown = markdownManager();
-  return (deck.content ?? [])
-    .map((slide) => markdown.serialize({ type: 'doc', content: slide.content ?? [] }).trim())
-    .join('\n\n---\n\n');
+  return (deck.content ?? []).map(renderSlideMarkdown).join('\n\n---\n\n');
 }
 
 export { slideChartSlots, slideRecord, validateSlideChart } from './chart.js';
