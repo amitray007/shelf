@@ -3,6 +3,7 @@ import { createHash } from 'node:crypto';
 import { describe, expect, it, vi } from 'vitest';
 
 import {
+  ArtifactNotFoundError,
   createShareLifecycleService,
   type ShareRepository,
   type StoredShare,
@@ -848,6 +849,15 @@ describe('share access policies', () => {
 
       expect(result).toMatchObject({ shareId: ids.share, replayed: false });
       expect(recover).toHaveBeenCalledOnce();
+    });
+
+    it('creates the share when another request recovered the artifact first', async () => {
+      const recover = vi.fn().mockRejectedValue(new ArtifactNotFoundError());
+      const result = await service(repository()).createShare({
+        ...request,
+        trashed: { artifact: artifact(), recover },
+      });
+      expect(result).toMatchObject({ shareId: ids.share, replayed: false });
     });
 
     it.each([

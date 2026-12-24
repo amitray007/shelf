@@ -670,7 +670,12 @@ export function createShareLifecycleService(dependencies: {
     }
 
     if (request.trashed !== undefined) {
-      await request.trashed.recover();
+      try {
+        await request.trashed.recover();
+      } catch (error) {
+        // Another request may have recovered it first. The lookup below decides.
+        if (!(error instanceof ArtifactNotFoundError)) throw error;
+      }
       artifact = await findShareArtifact(request);
     }
 
