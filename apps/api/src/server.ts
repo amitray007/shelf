@@ -91,6 +91,7 @@ export function createArtifactRetentionCleanupScheduler(
     const queued = await persistence.revisionRepository.listQueuedContentPurges(limit);
     let purged = 0;
     for (const item of queued) {
+      if (stopping) break;
       try {
         await persistence.contentStore.deleteSealed(item.content_id);
         await persistence.revisionRepository.completeContentPurge(item.content_id);
