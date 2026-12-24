@@ -331,7 +331,8 @@ describePostgres('session cookies for a framed deployment', () => {
       await vi.waitFor(() =>
         expect(log).toHaveBeenCalledWith('Shelf lost an idle authentication connection.', '57P01'),
       );
-      await expect(shelf.signIn().then((response) => response.status)).resolves.toBe(200);
+      // Sign-in can open several connections, and the pool notices each loss separately.
+      await vi.waitFor(async () => expect((await shelf.signIn()).status).toBe(200));
     } finally {
       log.mockRestore();
       await admin.end();
