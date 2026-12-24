@@ -689,6 +689,66 @@ describePostgres('PostgresRevisionRepository', () => {
     await database.destroy();
   });
 
+  it('recovers again when a used key meets an artifact that went back to Trash', async () => {
+    const database = createPostgresDatabase({ connectionString });
+    const repository = new PostgresRevisionRepository(database);
+    const actorId = 'actor-repeat-recovery';
+    await database
+      .insertInto('shelf_actors')
+      .values({
+        actor_id: actorId,
+        installation_id: 'installation-main',
+        actor_kind: 'service',
+        actor_name: 'Repeat recovery actor',
+        auth_user_id: null,
+        created_by_actor_id: null,
+        created_at: new Date('2026-08-18T12:00:00.000Z'),
+        disabled_at: null,
+      })
+      .execute();
+    const artifact = stored('rev_repeat_AAAAAAAAAAAAAAAA', 'art_repeat_AAAAAAAAAAAAAAAA');
+    await repository.commitPublish(commitInput(artifact, 'repeat-recovery-publish'));
+    const trash = (deletedAt: string) =>
+      repository.deleteArtifact({
+        installationId: artifact.installationId,
+        workspaceId: artifact.workspaceId,
+        artifactId: artifact.artifactId,
+        actorId,
+        deletedAt,
+        recoverableUntil: new Date(Date.parse(deletedAt) + 30 * 24 * 60 * 60 * 1_000).toISOString(),
+        reason: 'manual',
+      });
+    const recover = (recoveredAt: string) =>
+      repository.recoverArtifact({
+        namespace: {
+          installationId: artifact.installationId,
+          workspaceId: artifact.workspaceId,
+          actorId,
+          operation: 'artifact.recover',
+          key: 'recover-repeatedly',
+        },
+        fingerprint: `artifact-recovery-request/v1:sha256:${'3'.repeat(64)}`,
+        artifactId: artifact.artifactId,
+        recoveredAt,
+      });
+
+    await trash('2026-08-18T12:00:00.000Z');
+    await expect(recover('2026-08-19T12:00:00.000Z')).resolves.toMatchObject({
+      status: 'recovered',
+    });
+    await trash('2026-08-20T12:00:00.000Z');
+    await expect(recover('2026-08-21T12:00:00.000Z')).resolves.toMatchObject({
+      status: 'recovered',
+      artifact: { updatedAt: '2026-08-21T12:00:00.000Z' },
+    });
+    await expect(repository.findArtifact(artifact.artifactId)).resolves.toBeDefined();
+    await expect(recover('2026-08-22T12:00:00.000Z')).resolves.toMatchObject({
+      status: 'replayed',
+      artifact: { updatedAt: '2026-08-21T12:00:00.000Z' },
+    });
+    await database.destroy();
+  });
+
   it('moves due artifacts through Trash and never purges content still referenced elsewhere', async () => {
     const database = createPostgresDatabase({ connectionString });
     const repository = new PostgresRevisionRepository(database);

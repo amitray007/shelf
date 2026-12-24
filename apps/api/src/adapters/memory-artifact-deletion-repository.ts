@@ -98,9 +98,11 @@ export class MemoryArtifactDeletionRepository implements ArtifactDeletionReposit
     ].join('\u0000');
     const existing = this.#recoveryIdempotency.get(key);
     if (existing !== undefined) {
-      return existing.fingerprint === request.fingerprint
-        ? { status: 'replayed', artifact: structuredClone(existing.artifact) }
-        : { status: 'conflict' };
+      if (existing.fingerprint !== request.fingerprint) return { status: 'conflict' };
+      const state = this.#artifacts.findArtifactDeletionState(request.artifactId);
+      if (state === undefined || state.deletedAt === null) {
+        return { status: 'replayed', artifact: structuredClone(existing.artifact) };
+      }
     }
     const outcome = this.#artifacts.recoverArtifactState({
       installationId: request.namespace.installationId,

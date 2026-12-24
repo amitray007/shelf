@@ -249,6 +249,43 @@ describe('share HTTP boundary', () => {
     expect(stillRevoked.statusCode).toBe(404);
   });
 
+  it('recovers again with a used key once the artifact is back in Trash', async () => {
+    const app = await fixture();
+    const published = await publishFile(app, 'again', 'publish-recovery-again');
+    const artifactId = published.json().artifactId as string;
+    const remove = () =>
+      app.inject({
+        method: 'DELETE',
+        url: `/api/v1/artifacts/${artifactId}`,
+        headers: { authorization: 'Bearer test' },
+      });
+    const recover = () =>
+      app.inject({
+        method: 'POST',
+        url: `/api/v1/artifacts/${artifactId}/recovery`,
+        headers: { authorization: 'Bearer test', 'idempotency-key': 'recover-again' },
+      });
+
+    await remove();
+    const first = await recover();
+    await remove();
+    const second = await recover();
+    const retried = await recover();
+    const visible = await app.inject({
+      method: 'GET',
+      url: `/api/v1/artifacts/${artifactId}`,
+      headers: { authorization: 'Bearer test' },
+    });
+    const lease = second.json().recoveryShare;
+    const session = await establishSession(app, lease.shareId, lease.url.split('#')[1]);
+
+    expect(second.statusCode, second.body).toBe(200);
+    expect(lease.shareId).not.toBe(first.json().recoveryShare.shareId);
+    expect(visible.statusCode).toBe(200);
+    expect(session.statusCode, session.body).toBe(200);
+    expect(retried.json().recoveryShare).toMatchObject({ shareId: lease.shareId, replayed: true });
+  });
+
   it('rejects recovery idempotency reuse for a different artifact', async () => {
     const app = await fixture();
     const first = await publishFile(app, 'first', 'publish-recovery-first');

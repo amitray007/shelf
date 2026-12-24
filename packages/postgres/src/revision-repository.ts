@@ -1603,7 +1603,13 @@ export class PostgresRevisionRepository
       }
 
       const existing = await findRecoveryIdempotency(transaction, request.namespace);
-      if (existing !== undefined) return replayRecovery(existing, request.fingerprint);
+      // A used key replays only while the artifact is active; back in Trash, it recovers again.
+      if (
+        existing !== undefined &&
+        (artifact.deleted_at === null || existing.fingerprint !== request.fingerprint)
+      ) {
+        return replayRecovery(existing, request.fingerprint);
+      }
       if (artifact.deleted_at === null) return { status: 'not-found' as const };
       if (
         artifact.recoverable_until === null ||
@@ -1636,6 +1642,7 @@ export class PostgresRevisionRepository
               throughSequence: await live.lastGroupedSequence(settings),
             };
       const boundary = liveBoundary === undefined ? {} : { liveBoundary };
+      const result = { ...recoveredArtifact, ...boundary };
       const claim = await transaction
         .insertInto('shelf_artifact_recovery_idempotency')
         .values({
@@ -1646,13 +1653,14 @@ export class PostgresRevisionRepository
           client_key: request.namespace.key,
           fingerprint: request.fingerprint,
           artifact_id: request.artifactId,
-          result: { ...recoveredArtifact, ...boundary },
+          result,
           created_at: sql`transaction_timestamp()`,
         })
         .onConflict((conflict) =>
           conflict
             .columns(['installation_id', 'workspace_id', 'actor_id', 'operation', 'client_key'])
-            .doNothing(),
+            .doUpdateSet({ result })
+            .where('shelf_artifact_recovery_idempotency.fingerprint', '=', request.fingerprint),
         )
         .returning('artifact_id')
         .executeTakeFirst();
