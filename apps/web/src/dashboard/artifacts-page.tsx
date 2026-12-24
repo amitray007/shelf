@@ -244,9 +244,6 @@ export function ArtifactsPage() {
     result: ArtifactDeletionResult;
     recoveryKey: string;
   }>();
-  const [recoveredArtifacts, setRecoveredArtifacts] = useState<ReadonlyMap<string, Artifact>>(
-    new Map(),
-  );
   const [recovering, setRecovering] = useState(false);
   const [recoveryError, setRecoveryError] = useState<string>();
   useEffect(() => {
@@ -296,14 +293,8 @@ export function ArtifactsPage() {
       sourceName,
     ].some((value) => value?.toLocaleLowerCase().includes(normalizedSearch) === true);
   };
-  const loadedArtifactIds = new Set(page.items.map((artifact) => artifact.artifactId));
-  const visibleArtifacts = [
-    ...[...recoveredArtifacts.values()].filter(
-      (artifact) => !loadedArtifactIds.has(artifact.artifactId) && matchesSearch(artifact),
-    ),
-    ...page.items.filter(matchesSearch),
-  ]
-    .filter((artifact) => !hiddenArtifactIds.has(artifact.artifactId))
+  const visibleArtifacts = page.items
+    .filter((artifact) => matchesSearch(artifact) && !hiddenArtifactIds.has(artifact.artifactId))
     .sort((left, right) => {
       const leftTimestamp = sort === 'created' ? left.createdAt : left.updatedAt;
       const rightTimestamp = sort === 'created' ? right.createdAt : right.updatedAt;
@@ -311,8 +302,7 @@ export function ArtifactsPage() {
         (order === 'asc' ? 1 : -1) * leftTimestamp.localeCompare(rightTimestamp) ||
         left.artifactId.localeCompare(right.artifactId)
       );
-    })
-    .slice(0, 10);
+    });
   const visibleArtifactKey = visibleArtifacts.map((artifact) => artifact.artifactId).join('\u0000');
   const visibleArtifactIds = useMemo(
     () => (visibleArtifactKey.length === 0 ? [] : visibleArtifactKey.split('\u0000')),
@@ -361,11 +351,10 @@ export function ArtifactsPage() {
   const nextPath = nextPagePath();
   const currentPath = `${location.pathname}${location.search}`;
   const previousPath = cursorTrail.at(-1);
-  const showRecoveredArtifact = (artifact: Artifact) => {
-    setRecoveredArtifacts((current) => new Map(current).set(artifact.artifactId, artifact));
+  const showRecoveredArtifact = (artifactId: string) => {
     setHiddenArtifactIds((current) => {
       const next = new Set(current);
-      next.delete(artifact.artifactId);
+      next.delete(artifactId);
       return next;
     });
     setRecentDeletion(undefined);
@@ -376,15 +365,13 @@ export function ArtifactsPage() {
     setRecovering(true);
     setRecoveryError(undefined);
     try {
-      const recovered = await recoverArtifact(
-        recentDeletion.artifact.artifactId,
-        recentDeletion.recoveryKey,
-      );
-      showRecoveredArtifact(recovered.artifact);
+      await recoverArtifact(recentDeletion.artifact.artifactId, recentDeletion.recoveryKey);
+      showRecoveredArtifact(recentDeletion.artifact.artifactId);
     } catch (caught) {
       if (caught instanceof DashboardApiError && caught.code === 'ARTIFACT_NOT_FOUND') {
         try {
-          showRecoveredArtifact(await loadArtifact(recentDeletion.artifact.artifactId));
+          await loadArtifact(recentDeletion.artifact.artifactId);
+          showRecoveredArtifact(recentDeletion.artifact.artifactId);
           return;
         } catch {
           // Preserve the original recovery failure when the artifact is still unavailable.

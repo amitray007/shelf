@@ -64,7 +64,7 @@ export function TrashPage() {
         `dashboard-trash-recover-${crypto.randomUUID()}`,
       );
       setRemoved((current) => new Set(current).add(artifactId));
-      setRecoveryLink(result.recoveryShare.url);
+      setRecoveryLink(new URL(result.recoveryShare.url, window.location.origin).href);
       void revalidator.revalidate();
     } catch (caught) {
       setError(caught instanceof DashboardApiError ? caught.message : 'Artifact recovery failed.');
