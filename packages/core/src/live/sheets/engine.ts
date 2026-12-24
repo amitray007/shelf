@@ -39,6 +39,34 @@ export function ironCalcEngine(Model: Workbook, Xlsx?: XlsxWorkbook): SheetEngin
     if (format)
       book.updateRangeStyle({ sheet: 0, row, column, width: 1, height: 1 }, 'num_fmt', format);
   }
+  function literalInput(text: string) {
+    if (text.startsWith('=')) return `'${text}`;
+    book.setUserInput(0, 1, 1, text);
+    const keepsText =
+      book.getCellType(0, 1, 1) === textCellType && book.getFormattedCellValue(0, 1, 1) === text;
+    return keepsText ? text : `'${text}`;
+  }
+  function importedCell(imported: InstanceType<XlsxWorkbook>, row: number, column: number) {
+    const { num_fmt: format } = imported.getCellStyle(0, row, column).style;
+    const general = format.toLowerCase() === 'general';
+    // Cell content follows the number format, so read dates and formatted text without it.
+    if (!general)
+      imported.updateRangeStyle(
+        { sheet: 0, row, column, width: 1, height: 1 },
+        'num_fmt',
+        'general',
+      );
+    const content = imported.getCellContent(0, row, column);
+    const isText =
+      imported.getCellType(0, row, column) === textCellType &&
+      imported.getFormattedCellValue(0, row, column) === content;
+    return {
+      row,
+      column,
+      input: content && isText ? literalInput(content) : content,
+      ...(general ? {} : { format }),
+    };
+  }
   return {
     load(inputs) {
       assertSheetCap(inputs.length);
@@ -65,18 +93,12 @@ export function ironCalcEngine(Model: Workbook, Xlsx?: XlsxWorkbook): SheetEngin
         const inputs: EngineCell[] = [];
         for (let column = 1; column <= 16384; column++) {
           for (const row of imported.getRowsWithData(0, column)) {
-            const input = imported.getCellContent(0, row, column);
-            if (!input) continue;
+            const cell = importedCell(imported, row, column);
+            if (!cell.input) continue;
             if (row > sheetRowLimit || column > sheetColumnLimit)
               throw new Error('The workbook exceeds the sheet dimensions.');
             assertSheetCap(inputs.length + 1);
-            const { num_fmt: format } = imported.getCellStyle(0, row, column).style;
-            inputs.push({
-              row,
-              column,
-              input,
-              ...(format.toLowerCase() === 'general' ? {} : { format }),
-            });
+            inputs.push(cell);
           }
         }
         return inputs;

@@ -14,6 +14,19 @@ import * as Y from 'yjs';
 import { evaluateSheet } from './evaluation.js';
 import { invalidSheet, sheetError } from './operations.js';
 
+const signedNumber =
+  /^[+-][$€]?(?:(?:\d{1,3}(?:,\d{3})+|\d+)(?:\.\d*)?|\.\d+)(?:e[+-]?\d+)?[%€]?$/iu;
+// The engine would drop leading zeros, digits past the fifteenth, or a phone number's plus sign.
+const lossyNumber = /^(?:[+-]?0\d[\d.,e%]*$|[+-]?\d{16}|\+\d{8,}$)/iu;
+
+function csvInput(value: string) {
+  const literal =
+    /^[=']/u.test(value) ||
+    (/^[+-]/u.test(value) && !signedNumber.test(value)) ||
+    lossyNumber.test(value.trim());
+  return literal ? `'${value}` : value;
+}
+
 function csvInputs(source: string): EngineCell[] {
   const input = source.replace(/^\uFEFF/u, '');
   const field = /(?:"((?:[^"]|"")*)"|([^",\r\n]*))(,|\r\n|\n|\r|$)/uy;
@@ -35,7 +48,7 @@ function csvInputs(source: string): EngineCell[] {
       cells.push({
         row,
         column,
-        input: value.startsWith('=') || value.startsWith("'") ? `'${value}` : value,
+        input: csvInput(value),
       });
     }
     offset = field.lastIndex;

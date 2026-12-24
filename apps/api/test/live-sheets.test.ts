@@ -1,4 +1,6 @@
+import { readFile } from 'node:fs/promises';
 import {
+  type EngineCell,
   initializeSheet,
   insertSheetAxis,
   setSheetCells,
@@ -13,6 +15,7 @@ import * as Y from 'yjs';
 import { evaluateSheet } from '../dist/live/sheets/evaluation.js';
 import type { LiveRepositories, LiveSettings } from '@shelf/core';
 import { createSheetSnapshotSource, readWorkingSheet } from '../src/live/sheets/content.js';
+import { importSheet } from '../dist/live/sheets/import.js';
 
 describe('sheet state', () => {
   it('uses one slot read for repeated bindings and applies the aggregate projection limit', async () => {
@@ -416,6 +419,88 @@ describe('sheet worker', () => {
       code: 'INVALID_REQUEST',
       message: expect.stringContaining('exceeds the sheet dimensions'),
     });
+  });
+
+  it('imports XLSX dates, times and text without changing their values', async () => {
+    const bytes = await readFile(new URL('fixtures/typed-cells.xlsx', import.meta.url));
+    const inputs = await evaluateSheet<EngineCell[]>({ kind: 'import', bytes });
+    expect(inputs.map(({ input, format }) => [input, format])).toEqual([
+      ['45296', 'dd/mm/yyyy'],
+      ['45296', 'dd.mm.yyyy'],
+      ['45296.5625', 'yyyy-mm-dd hh:mm'],
+      ['45296', 'mmm-yy'],
+      ['1.5', '[h]:mm'],
+      ["'00123", undefined],
+      ["'00124", '@'],
+      ["'12345678901234567890", undefined],
+      ["'=1+1", undefined],
+      ["'+1 (555) 123-4567", undefined],
+      ["'-n/a", undefined],
+      ["''quoted", undefined],
+      ["'1/5/2024", undefined],
+      ['plain text', undefined],
+      ['=A1+1', undefined],
+      ['="a"&"b"', undefined],
+      ['1234.5', '#,##0.00'],
+      ['-5', undefined],
+      ['TRUE', undefined],
+    ]);
+    expect(await evaluateSheet({ kind: 'evaluate', inputs })).toEqual([
+      '05/01/2024',
+      '05.01.2024',
+      '2024-01-05 13:30',
+      'Jan-24',
+      '36:00',
+      '00123',
+      '00124',
+      '12345678901234567890',
+      '=1+1',
+      '+1 (555) 123-4567',
+      '-n/a',
+      "'quoted",
+      '1/5/2024',
+      'plain text',
+      '06/01/2024',
+      'ab',
+      '1,234.50',
+      '-5',
+      'TRUE',
+    ]);
+    const exported = await evaluateSheet<Uint8Array>({ kind: 'export', inputs });
+    expect(await evaluateSheet({ kind: 'import', bytes: exported })).toEqual(
+      inputs.map((cell) => (cell.input === '=A1+1' ? { ...cell, format: 'dd/mm/yyyy' } : cell)),
+    );
+  });
+
+  it.each([
+    ['+1 (555) 123-4567', '+1 (555) 123-4567', "'"],
+    ['+15551234567', '+15551234567', "'"],
+    ['-n/a', '-n/a', "'"],
+    ['- bullet', '- bullet', "'"],
+    ['-5 apples', '-5 apples', "'"],
+    ['00123', '00123', "'"],
+    ['12345678901234567890', '12345678901234567890', "'"],
+    ['=1+1', '=1+1', "'"],
+    ['12', '12', ''],
+    ['-5', '-5', ''],
+    ['+3', '3', ''],
+    ['1.5', '1.5', ''],
+    ['0.5', '0.5', ''],
+    ['1e3', '1.00E+03', ''],
+    ['-1e3', '-1.00E+03', ''],
+    ['-$1234.50', '-$1,234.50', ''],
+    ['01/05/2024', '01/05/2024', ''],
+  ])('imports the CSV value %s as %s', async (source, value, prefix) => {
+    const doc = new Y.Doc();
+    try {
+      Y.applyUpdate(doc, await importSheet('csv', `${source}\n`));
+      const model = sheetModel(doc);
+      const inputs = sheetInputs(model.rows.toArray(), model.columns.toArray(), model.cells);
+      expect(inputs).toEqual([{ row: 1, column: 1, input: `${prefix}${source}` }]);
+      expect(await evaluateSheet({ kind: 'evaluate', inputs })).toEqual([value]);
+    } finally {
+      doc.destroy();
+    }
   });
 
   it('computes a diamond with a shared dependency, then round-trips XLSX', async () => {
