@@ -4,6 +4,7 @@ import type { CommentAnchor, CommentThread, FolderEntry } from '@shelf/contracts
 import { type ReactNode, useCallback, useEffect, useMemo, useRef, useState } from 'react';
 
 import type { ViewerAuthority } from '../api.js';
+import { folderDefaultPath } from '../folder-landing.js';
 import {
   MAX_IMAGE_PREVIEW_BYTES,
   requiresClientBytes,
@@ -175,10 +176,10 @@ export function FolderBrowser({
       paths: nextPaths,
     };
   }, [entries]);
-  const landingPath = ['index.html', 'index.htm', 'README.md', 'readme.md'].find((path) =>
-    filePaths.has(path),
-  );
-  const defaultPath = controls === undefined ? firstFile?.path : (landingPath ?? firstFile?.path);
+  const defaultPath =
+    controls === undefined
+      ? firstFile?.path
+      : folderDefaultPath(filePaths, firstFile?.path, entries.at(-1)?.path, treeComplete);
   const filePathsRef = useRef(filePaths);
   // oxlint-disable-next-line react/refs -- The existing callbacks read current values through this ref without changing their identity.
   filePathsRef.current = filePaths;
